@@ -316,12 +316,15 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
         return new BrowserRoot(ROOT, extras);
     }
 
+    private static final java.util.concurrent.ExecutorService browseWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "awc-browse"));
+
     @Override
     public void onLoadChildren(final String parentId, final Result<List<MediaBrowser.MediaItem>> result) {
         result.detach();                                              // decoding the logos takes a moment: not on the main thread
         final Context ctx = getApplicationContext();
         PackStore.refresh(ctx, null);                                 // new files show up through onStationsChanged
-        new Thread(() -> result.sendResult(children(parentId)), "awc-browse").start();
+        browseWorker.execute(() -> result.sendResult(children(parentId)));
     }
 
     /** What the car shows below an entry: stations, "Podcasts" and "Score" at the top, then what is inside them. */

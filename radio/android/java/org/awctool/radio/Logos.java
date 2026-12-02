@@ -8,6 +8,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.util.LruCache;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -15,7 +16,7 @@ import java.util.zip.CRC32;
 
 /** Station logos from the packs; a coloured square with the initials where a station has none (like the PC version). */
 final class Logos {
-    private static final Map<String, Bitmap> CACHE = new HashMap<>();
+    private static final LruCache<String, Bitmap> CACHE = new LruCache<>(128);
     private static final Map<String, StationColor> COLORS = new HashMap<>();
 
     private Logos() {
@@ -30,7 +31,14 @@ final class Logos {
             try {
                 byte[] png = pack.read(st.logo);
                 Bitmap raw = BitmapFactory.decodeByteArray(png, 0, png.length);
-                if (raw != null) b = raw.getWidth() == size ? raw : Bitmap.createScaledBitmap(raw, size, size, true);
+                if (raw != null) {
+                    if (raw.getWidth() == size && raw.getHeight() == size) {
+                        b = raw;
+                    } else {
+                        b = Bitmap.createScaledBitmap(raw, size, size, true);
+                        raw.recycle();
+                    }
+                }
             } catch (Exception ignored) {
             }
         }
@@ -40,7 +48,7 @@ final class Logos {
     }
 
     static synchronized void clear() {
-        CACHE.clear();
+        CACHE.evictAll();
         COLORS.clear();
     }
 
@@ -49,9 +57,11 @@ final class Logos {
         String key = st.name + "@" + System.identityHashCode(st.pack);
         StationColor c = COLORS.get(key);
         if (c != null) return c;
-        Bitmap small = Bitmap.createScaledBitmap(get(st, 256), 48, 48, true);
+        Bitmap src = get(st, 256);
+        Bitmap small = Bitmap.createScaledBitmap(src, 48, 48, true);
         int[] pixels = new int[48 * 48];
         small.getPixels(pixels, 0, 48, 0, 0, 48, 48);
+        if (small != src) small.recycle();
         c = StationColor.of(pixels);
         COLORS.put(key, c);
         return c;

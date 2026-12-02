@@ -72,6 +72,7 @@ class ScoreWindow(tk.Toplevel):
         self.archive = tk.StringVar(value=default_archive(app))
         self.search = tk.StringVar()
         self.minsec = tk.StringVar(value=str(int(score_min())))
+        self.fmt = tk.StringVar(value=tr("score_fmt_opus"))
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.after(150, self._poll)
@@ -115,6 +116,10 @@ class ScoreWindow(tk.Toplevel):
         self.btn_sel.pack(side="left")
         self.btn_all = ttk.Button(act, text=tr("score_extract_all"), command=lambda: self.extract(True))
         self.btn_all.pack(side="left", padx=6)
+        ttk.Label(act, text=tr("lbl_format")).pack(side="left", padx=(6, 4))
+        self.cmb_fmt = ttk.Combobox(act, textvariable=self.fmt, state="readonly", width=22,
+                                    values=(tr("score_fmt_opus"), tr("score_fmt_audacity")))
+        self.cmb_fmt.pack(side="left", padx=(0, 8))
         self.btn_packs = ttk.Button(act, text=tr("score_packs"), command=self.packs)
         self.btn_packs.pack(side="left")
         self.btn_cancel = ttk.Button(act, text=tr("btn_cancel"), command=self.cancel.set, state="disabled")
@@ -157,6 +162,7 @@ class ScoreWindow(tk.Toplevel):
             w.config(state=ready)
         for w in (self.btn_pick, self.btn_read):
             w.config(state="disabled" if busy else "normal")
+        self.cmb_fmt.config(state="disabled" if busy else "readonly")
         self.btn_play.config(state="normal" if self.pieces else "disabled")
         self.btn_cancel.config(state="normal" if busy else "disabled")
 
@@ -325,6 +331,7 @@ class ScoreWindow(tk.Toplevel):
             return
         out = os.path.join(self.app.outdir.get().strip(), "Score")
         path, ffmpeg = self.archive.get().strip(), self.app.ffmpeg
+        as_audacity = self.fmt.get() == tr("score_fmt_audacity")
         if not ffmpeg:
             messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
             return
@@ -335,16 +342,24 @@ class ScoreWindow(tk.Toplevel):
             def one(p):
                 if self.cancel.is_set():
                     return
-                dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + ".opus")
-                if os.path.isfile(dst):
-                    kept[0] += 1
+                if as_audacity:
+                    dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
+                    lof = os.path.join(dst_dir, score._safe_stem(p.get("title") or p.get("name") or "project") + ".lof")
+                    if os.path.isfile(lof):
+                        kept[0] += 1
+                    else:
+                        score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set)
                 else:
-                    score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set,
-                                 tags={"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
-                                       "COMMENT": p["name"]})
+                    dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + ".opus")
+                    if os.path.isfile(dst):
+                        kept[0] += 1
+                    else:
+                        score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set,
+                                     tags={"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
+                                           "COMMENT": p["name"]})
                 done[0] += 1
                 self.q.put(("count", done[0], len(pieces)))
-            with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1))) as pool:
+            with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
                 futures = [pool.submit(one, p) for p in pieces]
                 try:
                     for f in futures:

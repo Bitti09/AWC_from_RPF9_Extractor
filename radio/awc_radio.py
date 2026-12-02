@@ -206,7 +206,7 @@ def _render(ref, tr_, dst):
             cmd += ["-i", path]
         if len(parts) > 1:
             cmd += ["-filter_complex", "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(parts)]
-        r = subprocess.run(cmd + ["-c:a", "libopus", "-b:a", "160k", "-f", "ogg", dst], capture_output=True,
+        r = subprocess.run(cmd + ["-c:a", "libopus", "-b:a", "510k", "-f", "ogg", dst], capture_output=True,
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=600)
         if r.returncode != 0 or not os.path.isfile(dst):
             raise OSError("ffmpeg: " + r.stderr.decode("utf-8", "replace")[-300:])
@@ -1902,4 +1902,6 @@ def main():
 
 
 if __name__ == "__main__":
+    core.setup_logging("AWC-Radio")
+    core.attach_kill_on_close()
     main()

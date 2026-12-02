@@ -46,6 +46,7 @@ FORMATS = {
     "flac": ("flac", ["-c:a", "flac"], 170000),
     "wav": ("wav", ["-c:a", "pcm_s16le"], 192000),
     "mp3": ("mp3", ["-c:a", "libmp3lame", "-b:a", "320k"], 40000),
+    "audacity": ("lof", ["-c:a", "pcm_s16le"], 384000),
 }
 FORMAT_IDS = list(FORMATS)
 
@@ -1554,6 +1555,7 @@ class App(tk.Tk):
             made = 0
             used, lists = set(), {}        # file names handed out per folder / playlist entries per folder
             later = []                     # pieces of the score: mixed at the end, several at once
+            converts = []                  # FFmpeg conversion tasks run in parallel across CPU cores
             for gi, k in enumerate(order):
                 ref, streams = groups[k]
                 w = max(1, ref.size) / float(total)
@@ -1590,8 +1592,9 @@ class App(tk.Tk):
                             tags[s.index] = names.make_tags(rec, station or self._station(ref, s), len(entries))
                     jobs[s.index] = final[s.index] if ext == "opus" else os.path.join(
                         self.cache_dir, "x_%d_%d_%d.opus" % (os.getpid(), gi, s.index))
-                if ext == "opus" and getattr(ref, "score", False):
-                    later.append((ref, final[0], tags.get(0)))
+                if ext in ("opus", "lof") and getattr(ref, "score", False):
+                    target = os.path.splitext(final[0])[0] if ext == "lof" else final[0]
+                    later.append((ref, target, tags.get(0)))
                     continue
                 self.q.put(("statuskey", "st_group", {"i": gi + 1, "n": len(order), "name": ref.name,
                                                       "k": len(streams)}))
@@ -1608,31 +1611,48 @@ class App(tk.Tk):
                 if need:
                     ref.extract(need, progress=lambda f, d=done, sh=share: self.q.put(("progress", d + f * sh)),
                                 cancel=lambda: self.cancel_flag, tags=tags)
-                if ext != "opus":
+                if ext == "lof":
+                    dst_dir = os.path.splitext(final[streams[0].index])[0]
+                    raw_dir = os.path.join(dst_dir, "raw")
+                    os.makedirs(raw_dir, exist_ok=True)
+                    lof_lines = ["window"]
+                    for idx, s in enumerate(streams, 1):
+                        wav_name = "%02d_%s.wav" % (idx, score._safe_stem(os.path.splitext(os.path.basename(final[s.index]))[0]))
+                        wav_path = os.path.join(dst_dir, wav_name)
+                        lof_lines.append('file "%s" offset 0.000000' % wav_name)
+                        src_path = jobs[s.index]
+                        args = ff_args + names.ffmpeg_meta_args(tags.get(s.index))
+                        raw_path = os.path.join(raw_dir, wav_name)
+                        converts.append((src_path, wav_path, args, s.est_seconds, "", raw_path, (), None, None))
+                    lof_path = os.path.join(dst_dir, os.path.basename(dst_dir) + ".lof")
+                    with open(lof_path, "w", encoding="utf-8") as fh:
+                        fh.write("\n".join(lof_lines) + "\n")
+                elif ext != "opus":
                     for s in streams:
                         shown = (places or {}).get((ref.key, s.index))
                         station = shown[0][1] if shown else self._station(ref, s)
                         cover = icons.icon_path(station) if ext in ("flac", "mp3") and ref.in_rpf else ""
-                        self._ffmpeg_convert(jobs[s.index], final[s.index],
-                                             ff_args + names.ffmpeg_meta_args(tags.get(s.index)), s.est_seconds,
-                                             done + share, w * 0.5 / len(streams), cover=cover)
-                        if os.path.basename(jobs[s.index]).startswith("x_"):
-                            try:
-                                os.remove(jobs[s.index])
-                            except OSError:
-                                pass
-                for index, targets in copies.items():
-                    for target in targets:
-                        shutil.copyfile(final[index], target)
-                if split and ref.cues:
-                    for s in streams:
-                        self._split_mix(final[s.index], ref, s)
+                        src_path = jobs[s.index]
+                        args = ff_args + names.ffmpeg_meta_args(tags.get(s.index))
+                        s_copies = tuple(copies.get(s.index, ()))
+                        converts.append((src_path, final[s.index], args, s.est_seconds, cover, None, s_copies,
+                                         ref if (split and ref.cues) else None, s if (split and ref.cues) else None))
+                else:
+                    for index, targets in copies.items():
+                        for target in targets:
+                            shutil.copyfile(final[index], target)
+                    if split and ref.cues:
+                        for s in streams:
+                            self._split_mix(final[s.index], ref, s)
                 made += len(streams)
-                done += w
+                done += share
                 self.q.put(("progress", done))
+            if converts:
+                self._run_converts(converts, done, (1.0 - done) * (0.5 if later else 1.0))
+                done += (1.0 - done) * (0.5 if later else 1.0)
             if later:
-                made += self._mix_pieces(later, done)
-            if playlist:
+                made += self._mix_pieces(later, done, as_audacity=(ext == "lof"))
+            if playlist and ext != "lof":
                 for folder, entries in lists.items():
                     names.write_m3u8(folder, entries)
             self.q.put(("done", "st_extract_done", {"n": made, "out": out}))
@@ -1641,15 +1661,47 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self.q.put(("error", str(e)))
 
-    def _mix_pieces(self, pieces, done):
-        """Mix [(ScoreRef, file, tags)] on several processors; `done` is the share of the progress bar already filled."""
+    def _run_converts(self, converts, done, span):
+        """Run queued FFmpeg conversion tasks in parallel across CPU cores."""
+        def one(job):
+            src, dst, args, dur, cover, raw_path, s_copies, split_ref, split_s = job
+            if self.cancel_flag:
+                raise InterruptedError()
+            self._ffmpeg_convert(src, dst, args, dur, done, 0.0, cover=cover)
+            if raw_path:
+                shutil.copy2(dst, raw_path)
+            for target in s_copies:
+                shutil.copyfile(dst, target)
+            if split_ref is not None:
+                self._split_mix(dst, split_ref, split_s)
+            if os.path.basename(src).startswith("x_"):
+                try:
+                    os.remove(src)
+                except OSError:
+                    pass
+        with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
+            futures = [pool.submit(one, job) for job in converts]
+            try:
+                for n, future in enumerate(futures, 1):
+                    future.result()
+                    self.q.put(("progress", done + span * n / len(converts)))
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+
+    def _mix_pieces(self, pieces, done, as_audacity=False):
+        """Mix [(ScoreRef, file_or_dir, tags)] on several processors; `done` is the share of the progress bar already filled."""
         def one(job):
             ref, target, tags = job
             if self.cancel_flag:
                 raise InterruptedError()
-            ref.extract({0: target}, cancel=lambda: self.cancel_flag, tags={0: tags} if tags else None)
+            if as_audacity:
+                score.export_audacity(ref.path, ref.piece, target, ref.ffmpeg, cancel=lambda: self.cancel_flag)
+            else:
+                ref.extract({0: target}, cancel=lambda: self.cancel_flag, tags={0: tags} if tags else None)
         self.q.put(("statuskey", "score_saving", {"i": 0, "n": len(pieces)}))
-        with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1))) as pool:
+        with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
             futures = [pool.submit(one, job) for job in pieces]
             try:
                 for n, future in enumerate(futures, 1):
@@ -1959,4 +2011,6 @@ def main():
 
 
 if __name__ == "__main__":
+    core.setup_logging("AWC-Tool")
+    core.attach_kill_on_close()
     main()

@@ -460,7 +460,7 @@ def _write_score(writer, pieces, min_sec, rpf, work, cancel, step):
         step()
 
     try:
-        with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1))) as pool:
+        with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
             futures = [pool.submit(mix, x) for x in pieces]
             try:
                 for fu in futures:
@@ -506,7 +506,7 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
     work = os.path.join(folder, ".awc_pack_work")
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    workers = max(1, min(8, os.cpu_count() or 2))
+    workers = max(1, (os.cpu_count() or 2) - 1)
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for name in write:

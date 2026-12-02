@@ -25,6 +25,115 @@ class AwcError(Exception):
     pass
 
 
+_WIN_JOB = None
+_LOG_FH = None
+
+
+def setup_logging(app_name="AWC-Tool"):
+    """Log uncaught exceptions, thread exceptions, Tkinter stderr tracebacks, and hard C crashes
+    (via faulthandler) to %APPDATA%\\AWC-Tool\\<app_name>.log."""
+    global _LOG_FH
+    if _LOG_FH is not None:
+        return
+    try:
+        import datetime
+        import faulthandler
+        import sys
+        import threading
+        import traceback
+
+        log_dir = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "AWC-Tool")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "%s.log" % app_name)
+        if os.path.isfile(log_path) and os.path.getsize(log_path) > 2 * 1024 * 1024:
+            try:
+                os.replace(log_path, log_path + ".old")
+            except OSError:
+                pass
+        fh = open(log_path, "a", encoding="utf-8", buffering=1)
+        _LOG_FH = fh
+        fh.write("\n=== %s started %s (PID %d) ===\n" % (
+            app_name, datetime.datetime.now().isoformat(timespec="seconds"), os.getpid()))
+        try:
+            faulthandler.enable(file=fh, all_threads=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+        def _log_exc(kind, exc_type, exc_value, exc_tb):
+            ts = datetime.datetime.now().isoformat(timespec="seconds")
+            fh.write("\n[%s] UNCAUGHT %s:\n" % (ts, kind))
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=fh)
+            fh.flush()
+
+        sys.excepthook = lambda t, v, tb: _log_exc("MAIN", t, v, tb)
+        threading.excepthook = lambda args: _log_exc(
+            "THREAD %s" % getattr(args.thread, "name", "?"), args.exc_type, args.exc_value, args.exc_traceback)
+
+        if sys.stderr is None or getattr(sys, "frozen", False):
+            sys.stderr = fh
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def attach_kill_on_close():
+    """On Windows, bind this process to a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so that
+    child processes (ffplay/ffmpeg) are automatically terminated if the app crashes or is force-killed."""
+    global _WIN_JOB
+    if os.name != "nt" or _WIN_JOB is not None:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class _BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _EXTENDED_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BASIC_LIMIT),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        info = _EXTENDED_LIMIT()
+        info.BasicLimitInformation.LimitFlags = 0x2000       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            if kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+                _WIN_JOB = job
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # --------------------------------------------------------------------------- Ogg
 def _crc_table():
     t = []

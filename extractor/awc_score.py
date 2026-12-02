@@ -32,22 +32,25 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import wave
+from concurrent.futures import ThreadPoolExecutor
 
 import awc_core as core
 import awc_gamedata as gamedata
 from awc_names import STREAM_ID_MASK
 
-VERSION = 5                                  # of the cached catalog
+VERSION = 6                                  # of the cached catalog
 RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
 UNIT = 0x800
-BITRATE = "128k"
+BITRATE = "510k"
 QUIET = 64                                   # samples up to this (-54 dB) count as silence at the end of a piece
 TAIL = 1.5                                   # seconds kept after the last sound
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 NONE = 0xFFFFFFFF
-T_PROJECT, T_NAMES, T_SECTION, T_STEM, T_CLIP, T_FOLLOW = 95, 103, 104, 105, 107, 109
+T_PROJECT, T_NAMES, T_SECTION, T_STEM, T_CLIP, T_FOLLOW, T_FADE = 95, 103, 104, 105, 107, 109, 68
 S_WRAPPER = 6
 GROUPS = ("openworld", "mission", "compound", "activity", "places", "menu")
 ACTIVITY = ((re.compile(r"^(?:MEDITATION|MED)_"), "Meditation", 1), (re.compile(r"^DANCINGMINIGAME_"), "Dancing Minigame", 1),
@@ -202,8 +205,12 @@ def parse_sections(cfg):
                 continue
             layer = stem[5:69].split(b"\0")[0].decode("latin-1")
             listed.append(layer)                                 # listed without a clip: the layer stops here
+            fade = cfg.obj(_u32(d, 44 + 12 * k), T_FADE)
+            fade_out = _u32(fade, 40) if fade and len(fade) >= 52 and _u32(fade, 40) < 60000 else 0
+            fade_in = _u32(fade, 48) if fade and len(fade) >= 52 and _u32(fade, 48) < 60000 else 0
             for begin, wave, loop, until in _clip_chain(cfg, _u32(d, 48 + 12 * k)):
-                clips.append({"stem": layer, "wave": wave, "loop": loop, "from": begin, "until": until})
+                clips.append({"stem": layer, "wave": wave, "loop": loop, "from": begin, "until": until,
+                              "fade_in": fade_in, "fade_out": fade_out})
         follow = None
         f = cfg.obj(_u32(d, 20), T_FOLLOW)
         if f and len(f) >= 28 and _u32(f, 12) >= 1 and 0 < _f32(f, 8) <= 100000:
@@ -364,7 +371,8 @@ def _section_data(sec, places):
         src = places.get(c["wave"])
         if src:
             clips.append([src[0], src[1], src[2], src[3], int(c["loop"]), c["stem"], round(c["from"] * beat, 4),
-                          round(c["until"] * beat, 4) if c["until"] else 0])
+                          round(c["until"] * beat, 4) if c["until"] else 0,
+                          c.get("fade_in", 0), c.get("fade_out", 0)])
     if sec["follow"]:
         seconds = sec["follow"][0] * beat
         clips = [c for c in clips if c[6] < seconds]
@@ -519,7 +527,7 @@ def _copy(path, piece, out, ffmpeg, cancel, tags):
             cmd += ["-filter_complex",
                     "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(layers)]
             done = os.path.join(work, "out.opus")
-            _run(cmd + ["-c:a", "libopus", "-b:a", "160k"] + extra + ["-f", "ogg", done], cancel)
+            _run(cmd + ["-c:a", "libopus", "-b:a", BITRATE] + extra + ["-f", "ogg", done], cancel)
         elif extra and ffmpeg:
             done = os.path.join(work, "out.opus")
             _run([ffmpeg, "-v", "error", "-y", "-i", parts[layers[0]], "-c", "copy"] + extra + ["-f", "ogg", done],
@@ -612,20 +620,50 @@ def _write_stream(rpf, position, size, out):
         writer.close()
 
 
+_FFMPEG_SEM = None
+
+
+def worker_count():
+    """Number of parallel worker threads to use across CPU cores."""
+    return max(1, (os.cpu_count() or 2) - 1)
+
+
+def _ffmpeg_sem():
+    global _FFMPEG_SEM
+    if _FFMPEG_SEM is None:
+        _FFMPEG_SEM = threading.Semaphore(worker_count())
+    return _FFMPEG_SEM
+
+
 def _run(cmd, cancel=None):
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                         creationflags=NO_WINDOW)
-    while True:
-        try:
-            _out, err = p.communicate(timeout=0.3)
-            break
-        except subprocess.TimeoutExpired:
-            if cancel and cancel():
-                p.kill()
-                p.communicate()
-                raise InterruptedError() from None
-    if p.returncode != 0:
-        raise ScoreError("FFmpeg: " + err.decode("utf-8", "replace").strip()[-600:])
+    with _ffmpeg_sem():
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                             creationflags=NO_WINDOW)
+        while True:
+            try:
+                _out, err = p.communicate(timeout=0.3)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel and cancel():
+                    p.kill()
+                    p.communicate()
+                    raise InterruptedError() from None
+        if p.returncode != 0:
+            raise ScoreError("FFmpeg: " + err.decode("utf-8", "replace").strip()[-600:])
+
+
+def _fade_in(data, frames=240):
+    """Soften the start of a clip with a linear fade-in (16 bit stereo)."""
+    n = min(frames, len(data) // FRAME)
+    if not n:
+        return data
+    head = array.array("h")
+    head.frombytes(data[:FRAME * n])
+    for i in range(n):
+        g = (i + 1) / float(n)
+        head[2 * i] = int(head[2 * i] * g)
+        head[2 * i + 1] = int(head[2 * i + 1] * g)
+    return head.tobytes() + data[FRAME * n:]
 
 
 def _fade_out(data, frames=240):
@@ -662,6 +700,88 @@ def _need_space(folder, bytes_):
         raise ScoreError("not enough free disk space in %s (about %d MB needed for mixing)" % (folder, bytes_ // 1000000 + 50))
 
 
+def _safe_stem(name):
+    out = "".join(c if c not in '<>:"/\\|?*' and ord(c) >= 32 else "_" for c in (name or "STEM")).strip(" .")
+    return out[:60] or "STEM"
+
+
+def _write_wav(path, pcm_bytes):
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(RATE)
+        wf.writeframes(pcm_bytes)
+
+
+def _decode_sources(path, piece, work, ffmpeg, cancel=None):
+    """Extract and decode all unique clips of `piece` to 48 kHz 16-bit stereo PCM in `work`.
+
+    Returns (sources, audio) where sources is {data_pos: (idx, size, frames)} and audio(pos) -> bytes."""
+    sources = {}                                             # data position -> (number, size, frames)
+    for part in piece["parts"]:
+        for c in part["clips"]:
+            sources.setdefault(c[0], (len(sources), c[1], c[2]))
+    _need_space(work, FRAME * sum(v[2] for v in sources.values()))
+    with open(path, "rb") as rpf:
+        for position, (i, size, _frames) in sources.items():
+            _cancelled(cancel)
+            _write_stream(rpf, position, size, os.path.join(work, "w%d.opus" % i))
+    workers = worker_count()
+    n_src = len(sources)
+    batch_size = max(1, min(16, (n_src + workers - 1) // workers)) if n_src else 1
+    batches = [range(first, min(first + batch_size, n_src)) for first in range(0, n_src, batch_size)]
+
+    def decode_batch(batch):
+        _cancelled(cancel)
+        decode = [ffmpeg, "-v", "error", "-y"]
+        for i in batch:
+            decode += ["-i", os.path.join(work, "w%d.opus" % i)]
+        for n, i in enumerate(batch):
+            decode += ["-map", "%d:a" % n, "-f", "s16le", "-ac", "2", "-ar", str(RATE), os.path.join(work, "w%d.pcm" % i)]
+        _run(decode, cancel)
+
+    if len(batches) == 1:
+        decode_batch(batches[0])
+    elif batches:
+        with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as pool:
+            futures = [pool.submit(decode_batch, b) for b in batches]
+            try:
+                for f in futures:
+                    f.result()
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
+
+    @functools.lru_cache(maxsize=48)                         # some pieces use hundreds of recordings
+    def audio(position):
+        i, _size, frames = sources[position]
+        with open(os.path.join(work, "w%d.pcm" % i), "rb") as fh:
+            data = fh.read(FRAME * frames)                   # the exact length: the packets cover a little more
+        return data + bytes(FRAME * frames - len(data))
+
+    return sources, audio
+
+
+def _clip_pcm(data, length, is_loop, fade_in_ms=0, fade_out_ms=0):
+    """Trim or loop-tile `data` to `length` frames, applying fade-in and fade-out transitions."""
+    want, one = FRAME * length, len(data)
+    if is_loop:                                              # repeat the loop as often as it takes
+        cut = min(want % one, one - want % one) > FRAME * 480        # in the middle (not just rounding)
+        data = (data * (want // one + 1))[:want]
+    else:
+        cut = one - want > FRAME * 480
+        data = data[:want]
+    total_frames = len(data) // FRAME
+    if fade_in_ms > 0 and total_frames > 0:
+        data = _fade_in(data, min(int(fade_in_ms * RATE / 1000), total_frames // 2))
+    if fade_out_ms > 0 and total_frames > 0 and (cut or is_loop):
+        data = _fade_out(data, min(int(fade_out_ms * RATE / 1000), total_frames // 2))
+    elif cut:
+        data = _fade_out(data)
+    return data
+
+
 def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE):
     """Mix the piece into the Ogg Opus file `out`. Returns its length in seconds (silence at its end is left out,
     so it can be shorter than piece["sec"])."""
@@ -674,29 +794,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
     os.makedirs(folder, exist_ok=True)
     work = tempfile.mkdtemp(prefix=".score_", dir=folder)
     try:
-        sources = {}                                             # data position -> (number, size, frames)
-        for part in piece["parts"]:
-            for c in part["clips"]:
-                sources.setdefault(c[0], (len(sources), c[1], c[2]))
-        _need_space(work, FRAME * sum(v[2] for v in sources.values()))
-        with open(path, "rb") as rpf:
-            for position, (i, size, _frames) in sources.items():
-                _cancelled(cancel)
-                _write_stream(rpf, position, size, os.path.join(work, "w%d.opus" % i))
-        for first in range(0, len(sources), 40):                  # in batches: a command line has a limit
-            batch = range(first, min(first + 40, len(sources)))
-            decode = [ffmpeg, "-v", "error", "-y"]
-            for i in batch:
-                decode += ["-i", os.path.join(work, "w%d.opus" % i)]
-            for n, i in enumerate(batch):
-                decode += ["-map", "%d:a" % n, "-f", "s16le", "-ac", "2", "-ar", str(RATE), os.path.join(work, "w%d.pcm" % i)]
-            _run(decode, cancel)
-        @functools.lru_cache(maxsize=48)                          # some pieces use hundreds of recordings
-        def audio(position):
-            i, _size, frames = sources[position]
-            with open(os.path.join(work, "w%d.pcm" % i), "rb") as fh:
-                data = fh.read(FRAME * frames)                   # the exact length: the packets cover a little more
-            return data + bytes(FRAME * frames - len(data))
+        _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
         placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
                          timeline(piece["parts"])[0]), key=lambda x: x[0])
         ends, lane_of = [], []                                   # clips that do not overlap share one lane
@@ -711,16 +809,8 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         try:
             for (first, length, c), k in zip(placed, lane_of):
                 _cancelled(cancel)
-                data = audio(c[0])
-                want, one = FRAME * length, len(data)
-                if c[4]:                                         # repeat the loop as often as it takes
-                    cut = min(want % one, one - want % one) > FRAME * 480        # in the middle (not just rounding)
-                    data = (data * (want // one + 1))[:want]
-                else:
-                    cut = one - want > FRAME * 480
-                    data = data[:want]
-                if cut:
-                    data = _fade_out(data)
+                data = _clip_pcm(audio(c[0]), length, c[4],
+                                 c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
                 lane = lanes[k]
                 gap = first - lane[0]
                 while gap > 0:
@@ -741,7 +831,8 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         chain = "volume=-3dB,alimiter=limit=0.8:level=disabled"      # headroom: the encoder overshoots a little
         if len(lanes) > 1:
             chain = "".join("[%d:a]" % i for i in range(len(lanes))) + "amix=inputs=%d:normalize=0:duration=longest," % len(lanes) + chain
-        mix += ["-filter_complex", chain, "-t", "%.4f" % seconds, "-c:a", "libopus", "-b:a", bitrate, "-ar", str(RATE)]
+        mix += ["-filter_complex", chain, "-t", "%.4f" % seconds, "-c:a", "libopus", "-b:a", bitrate,
+                "-compression_level", "5", "-ar", str(RATE)]
         for k, v in (tags or {}).items():
             if v:
                 mix += ["-metadata", "%s=%s" % (k, v)]
@@ -749,5 +840,136 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         _run(mix + ["-f", "ogg", done], cancel)
         os.replace(done, out)
         return seconds
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
+    """Export `piece` as an Audacity .lof project folder:
+    - assembled stem WAVs with exact timings + `<title>.lof` (offset per stem)
+    - `raw/` subfolder containing the untouched decoded original stem/clip WAVs
+    - `sections_labels.txt` for Audacity's Label Track import (interactive pieces)
+
+    Returns the path to the generated `.lof` file."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if not ffmpeg:
+        raise ScoreError("FFmpeg is needed to export Audacity projects (see the FFmpeg note of the program)")
+    out_dir = os.path.abspath(out_dir)
+    parent = os.path.dirname(out_dir)
+    os.makedirs(parent, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".audacity_", dir=parent)
+    stage = os.path.join(work, "out")
+    raw_dir = os.path.join(stage, "raw")
+    os.makedirs(raw_dir, exist_ok=True)
+    lof_name = _safe_stem(piece.get("title") or piece.get("name") or "project") + ".lof"
+    try:
+        lof_lines = ["window"]
+        if piece.get("copy"):
+            item, index = piece["copy"]
+            layers = index if isinstance(index, list) else [index]
+            _need_space(work, 4 * item["length"])
+            parts = {i: os.path.join(work, "plain%d.opus" % i) for i in layers}
+            core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
+            for idx, layer_i in enumerate(layers, 1):
+                _cancelled(cancel)
+                label = "Layer_%d" % idx if len(layers) > 1 else "Track"
+                fname = "%02d_%s.wav" % (idx, label)
+                wav_path = os.path.join(stage, fname)
+                _run([ffmpeg, "-v", "error", "-y", "-i", parts[layer_i], "-ac", "2", "-ar", str(RATE), wav_path], cancel)
+                shutil.copy2(wav_path, os.path.join(raw_dir, fname))
+                lof_lines.append('file "%s" offset 0.000000' % fname)
+        else:
+            sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+            placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
+                             timeline(piece["parts"])[0]), key=lambda x: x[0])
+
+            # 1) Save untouched raw original clips in raw/
+            raw_seen = {}
+            for _first, _length, c in placed:
+                pos = c[0]
+                if pos in raw_seen:
+                    continue
+                _cancelled(cancel)
+                raw_idx = len(raw_seen) + 1
+                raw_name = "%02d_%s.wav" % (raw_idx, _safe_stem(c[5]))
+                raw_seen[pos] = raw_name
+                _write_wav(os.path.join(raw_dir, raw_name), audio(pos))
+
+            # 1b) Write a raw-loops .lof referencing the original raw/*.wav files, repeated x times per loop
+            raw_lof_lines = ["window"]
+            for first, length, c in placed:
+                raw_name = raw_seen[c[0]]
+                clip_frames = c[2]
+                if c[4] and clip_frames > 0:
+                    pos_frame = first
+                    end_frame = first + length
+                    while pos_frame < end_frame:
+                        raw_lof_lines.append('file "raw/%s" offset %.6f' % (raw_name, pos_frame / float(RATE)))
+                        pos_frame += clip_frames
+                else:
+                    raw_lof_lines.append('file "raw/%s" offset %.6f' % (raw_name, first / float(RATE)))
+            raw_lof_name = _safe_stem(piece.get("title") or piece.get("name") or "project") + "_raw_loops.lof"
+            with open(os.path.join(stage, raw_lof_name), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(raw_lof_lines) + "\n")
+
+            # 2) Group placed clips by stem name (spilling overlapping clips on the same stem to extra lanes)
+            stem_lanes = []                                  # [(stem_name, [(first, length, c)])]
+            stem_end = []                                    # end frame of each lane
+            for first, length, c in placed:
+                stem = c[5] or "STEM"
+                k = next((i for i, (s, _) in enumerate(stem_lanes) if s == stem and stem_end[i] <= first), None)
+                if k is None:
+                    stem_lanes.append((stem, []))
+                    stem_end.append(0)
+                    k = len(stem_lanes) - 1
+                stem_lanes[k][1].append((first, length, c))
+                stem_end[k] = first + length
+
+            # 3) Write one assembled WAV per stem lane starting at its first clip's offset
+            _need_space(work, FRAME * sum(max(0, end - clips[0][0]) for (_, clips), end in zip(stem_lanes, stem_end) if clips))
+            stem_counts = collections.Counter()
+            for track_idx, (stem, clips) in enumerate(stem_lanes, 1):
+                _cancelled(cancel)
+                stem_counts[stem] += 1
+                suffix = "_%d" % stem_counts[stem] if stem_counts[stem] > 1 else ""
+                fname = "%02d_%s%s.wav" % (track_idx, _safe_stem(stem), suffix)
+                start_frame = clips[0][0]
+                cursor = start_frame
+                with wave.open(os.path.join(stage, fname), "wb") as wf:
+                    wf.setnchannels(2)
+                    wf.setsampwidth(2)
+                    wf.setframerate(RATE)
+                    for first, length, c in clips:
+                        _cancelled(cancel)
+                        gap = first - cursor
+                        while gap > 0:
+                            step = min(gap, RATE)
+                            wf.writeframes(bytes(FRAME * step))
+                            gap -= step
+                        data = _clip_pcm(audio(c[0]), length, c[4],
+                                 c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
+                        wf.writeframes(data)
+                        cursor = first + len(data) // FRAME
+                lof_lines.append('file "%s" offset %.6f' % (fname, start_frame / float(RATE)))
+
+            # 4) Write Audacity section labels
+            if piece["parts"]:
+                t = 0.0
+                bpm = piece.get("bpm")
+                bpm_txt = " (%g BPM)" % bpm if bpm else ""
+                labels = []
+                for idx, part in enumerate(piece["parts"], 1):
+                    labels.append("%.6f\t%.6f\tPart %d%s" % (t, t + part["sec"], idx, bpm_txt))
+                    t += part["sec"]
+                with open(os.path.join(stage, "sections_labels.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(labels) + "\n")
+
+        with open(os.path.join(stage, lof_name), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lof_lines) + "\n")
+
+        if os.path.isdir(out_dir):
+            shutil.rmtree(out_dir)
+        os.replace(stage, out_dir)
+        return os.path.join(out_dir, lof_name)
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -131,7 +131,7 @@ def beds(rpf, stations, items, ffmpeg, progress=None):
                     except OSError:
                         pass
 
-            with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 2))) as pool:
+            with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
                 for _ in pool.map(listen, sorted(wanted)):
                     done.append(None)
                     if progress:
@@ -149,7 +149,7 @@ def lay_bed(talk, bed, seconds, out, ffmpeg):
              "[t][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.89:level=disabled[o]"
              % (BED_GAIN, RAMP, max(0.0, seconds - RAMP), RAMP))
     r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", talk, "-stream_loop", "-1", "-i", bed, "-filter_complex", graph,
-                        "-map", "[o]", "-c:a", "libopus", "-b:a", "128k", "-f", "ogg", out],
+                        "-map", "[o]", "-c:a", "libopus", "-b:a", "510k", "-f", "ogg", out],
                        capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=300)
     if r.returncode != 0 or not os.path.isfile(out):
         raise OSError("ffmpeg: " + r.stderr.decode("utf-8", "replace")[-300:])
