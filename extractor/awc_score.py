@@ -295,7 +295,7 @@ def find_banks(path, wanted, progress=None, cancel=None):
                                 form = g.read(30)
                                 samples, rate, headroom, codec, channels = (
                                     _u32(form, 0), struct.unpack_from("<H", form, 8)[0],
-                                    struct.unpack_from("<H", form, 10)[0], form[28], form[29])
+                                    struct.unpack_from("<h", form, 10)[0], form[28], form[29])
                                 if codec == 0x0B and rate == RATE and channels in (1, 2):
                                     streams.append((sid, at + data[0], data[1], samples // channels, channels, stream_idx, at, headroom))
                             if streams:
@@ -757,7 +757,9 @@ def _write_stream(rpf, position, size, out, headroom=0):
     """One bank stream as an Ogg Opus file (the packets 1:1), applying 0x76 headroom attenuation via OpusHead output_gain."""
     rpf.seek(position)
     data = rpf.read(size)
-    gain_q78 = int(round(-headroom / 100.0 * 256.0)) if headroom else 0
+    if headroom >= 32768:
+        headroom -= 65536                                        # signed i16 in centibels (cached v9/v10 may store u16)
+    gain_q78 = max(-32768, min(32767, int(round(-headroom / 100.0 * 256.0)))) if headroom else 0
     writer = core.OggOpusWriter(out, 0x5343, RATE, output_gain=gain_q78)
     try:
         for unit in range(0, len(data), UNIT):
