@@ -250,7 +250,9 @@ README.md      diese Übersicht auf Englisch (README.de.md auf Deutsch)
 
 Das AWC-Block-Layout wurde mit Hilfe von [**vgmstream**](https://github.com/vgmstream/vgmstream) erarbeitet; allgemeines
 AWC/RPF-Wissen stammt aus der Community, v. a. von [**CodeWalker**](https://github.com/dexyfex/CodeWalker). Das Layout der
-Audio-Konfiguration folgt den Notizen des Projekts **Leonida** (ItsNotRexed). Abspielen und
-Konvertieren übernimmt [FFmpeg](https://ffmpeg.org/).
+Audio-Konfiguration folgt den Notizen des Projekts **Leonida** (ItsNotRexed). Zusätzliche GTA-VI-Codec-Hinweise und die
+optionale Unterstützung für vom Nutzer importierte `.tsv`-Namenlisten (`audio.tsv` / `banks.tsv`) orientieren sich an
+dem von [**SparkIV**](https://github.com/reditec/SparkIV) dokumentierten Format (weder Code noch Daten von SparkIV sind
+in diesem Repository enthalten). Abspielen und Konvertieren übernimmt [FFmpeg](https://ffmpeg.org/).
 
 [MIT](LICENSE) – gilt nur für den Quellcode, nicht für Spieldaten.
