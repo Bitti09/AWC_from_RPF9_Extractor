@@ -30,7 +30,7 @@ def _load_score_state(app) -> tuple[str, list]:
     sw = getattr(app, "score_window", None)
     if sw is not None and sw.winfo_exists() and getattr(sw, "pieces", None):
         return sw.archive.get().strip(), list(sw.pieces)
-    cache = score.cache_path()
+    cache = score.cache_file()
     if os.path.isfile(cache):
         try:
             with open(cache, "r", encoding="utf-8") as f:
