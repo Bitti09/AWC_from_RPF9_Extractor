@@ -619,21 +619,89 @@ class App(tk.Tk):
             self._stations_start()
         self._rebuild_tree()
 
+    @staticmethod
+    def _station_cache_path(path):
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "AWC-Tool", "cache")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "stations_" + hashlib.sha1(os.path.abspath(path).lower().encode("utf-8")).hexdigest() + ".json")
+
+    @staticmethod
+    def _station_fp(path):
+        st = os.stat(path)
+        dp = os.path.join(os.path.dirname(os.path.abspath(path)), "data.rpf")
+        if os.path.isfile(dp):
+            dst = os.stat(dp)
+            dfp = [dst.st_size, int(dst.st_mtime)]
+        else:
+            dfp = [0, 0]
+        return [st.st_size, int(st.st_mtime)] + dfp
+
+    def _load_station_cache(self, path):
+        if not self.use_cache.get():
+            return None
+        try:
+            cf = self._station_cache_path(path)
+            if not os.path.isfile(cf):
+                return None
+            with open(cf, "r", encoding="utf-8") as fh:
+                c = json.load(fh)
+            if c.get("v") != 1 or c.get("fp") != self._station_fp(path):
+                return None
+            data = c.get("data")
+            if data is None:
+                return None
+            # Restore tuple keys (path, base) and integer dict keys after JSON round-trip
+            norm_path = os.path.normcase(os.path.abspath(path))
+            stations = {}
+            for st_name, cats in data["stations"].items():
+                stations[st_name] = {
+                    cat: [((norm_path, e[0][1]), e[1], e[2], e[3], e[4], e[5]) for e in entries]
+                    for cat, entries in cats.items()
+                }
+            speech_items = data["speech"]
+            for it in speech_items:
+                it["path"] = path
+            titles = {int(k): tuple(v) for k, v in data.get("titles", {}).items()}
+            named = {int(k): tuple(v) for k, v in data.get("named", {}).items()}
+            return {"stations": stations, "speech": speech_items, "titles": titles, "named": named}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _save_station_cache(self, path, data):
+        if data is None:
+            return
+        try:
+            cf = self._station_cache_path(path)
+            with open(cf, "w", encoding="utf-8") as fh:
+                json.dump({"v": 1, "fp": self._station_fp(path), "data": data}, fh, separators=(",", ":"))
+        except OSError:
+            pass
+
     def _stations_start(self):
         todo = [c for c in self.loaded if c["kind"] == "rpf" and c["path"] not in self.station_data]
         if not todo:
             return
+        uncached = []
         for c in todo:
-            self.station_data[c["path"]] = None                 # being read
+            cached = self._load_station_cache(c["path"])
+            if cached is not None:
+                self._stations_done(c["path"], cached)
+            else:
+                self.station_data[c["path"]] = None             # being read
+                uncached.append(c)
+        if not uncached:
+            return
         self.set_status("st_stations_reading")
         titles = {rec.get("title", "") for rec in self.names.tracks.values()}
-        threading.Thread(target=self._stations_worker, args=(todo, titles), daemon=True).start()
+        threading.Thread(target=self._stations_worker, args=(uncached, titles), daemon=True).start()
 
     def _stations_worker(self, containers, titles):
         for c in containers:
             path = c["path"]
             try:
                 data = self._stations_read(path, c["items"], titles, cancel=lambda p=path: p not in self.containers)
+                if data is not None:
+                    self._save_station_cache(path, data)
             except Exception as e:  # noqa: BLE001  (an archive without this config keeps the view by position)
                 core.log_exc("read_stations " + path, e)
                 self.q.put(("status", str(e)))
