@@ -1082,7 +1082,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         mix = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
         for i in range(len(lanes)):
             mix += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", os.path.join(work, "l%d.pcm" % i)]
-        chain = "volume=-3dB,alimiter=limit=0.8:level=disabled"      # headroom: the encoder overshoots a little
+        chain = "volume=-3dB,alimiter=limit=0.95:level=disabled"     # headroom: -0.45 dBFS safety ceiling for Opus overshoot
         if len(lanes) > 1:
             chain = "".join("[%d:a]" % i for i in range(len(lanes))) + "amix=inputs=%d:normalize=0:duration=longest," % len(lanes) + chain
         mix += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex", chain,
