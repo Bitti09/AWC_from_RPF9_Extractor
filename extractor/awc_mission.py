@@ -22,10 +22,13 @@ import awc_score as score
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-# Native address in SixNG disassembly and native hash in SparkIV decompilation
+# Native address in SixNG disassembly and native names/hashes in SparkIV / OpenRAGE C output
 SIXNG_TRIGGER_MUSIC_NATIVE = "4bfa2b0"
-SPARK_TRIGGER_PATTERNS = (
-    re.compile(r"\b(?:_0x4B2BD70BFA29E6A0|TRIGGER_MUSIC_EVENT)\s*\(([^)]*)\)", re.IGNORECASE),
+C_TRIGGER_PATTERNS = (
+    re.compile(
+        r"\b(?:_0x4B2BD70BFA29E6A0|TRIGGER_MUSIC_EVENT|PREPARE_MUSIC_EVENT|native_(?:0x)?4bfa2b0)\s*\(([^)]*)\)",
+        re.IGNORECASE,
+    ),
 )
 
 RE_SIXNG_FUNC = re.compile(r"^function\s+0x([0-9a-fA-F]+)", re.MULTILINE)
@@ -33,9 +36,9 @@ RE_SIXNG_NATIVE = re.compile(rf"\bnative\s+0x{SIXNG_TRIGGER_MUSIC_NATIVE}\b", re
 RE_SIXNG_CALL = re.compile(r"\bcall(?:\.s)?\s+0x([0-9a-fA-F]+)")
 RE_SIXNG_CONST32 = re.compile(r"\bconst\.u32\s+0x([0-9a-fA-F]+)")
 
-RE_SPARK_FUNC_DEF = re.compile(r"(?:^|\n)[^\n]*\b(func_\d+)\s*\([^)]*\)\s*\{")
-RE_SPARK_HEX32 = re.compile(r"\b0x([0-9a-fA-F]{6,8})\b")
-RE_SPARK_HELPER_CALL = re.compile(r"\b(func_\d+)\s*\(")
+RE_C_FUNC_DEF = re.compile(r"(?:^|\n)[^\n]*\b(func_[0-9a-fA-F]+)\s*\([^)]*\)\s*\{")
+RE_C_HEX32 = re.compile(r"\b0x([0-9a-fA-F]{6,8})\b")
+RE_C_HELPER_CALL = re.compile(r"\b(func_[0-9a-fA-F]+)\s*\(")
 
 # Generic music cue suffixes combined dynamically with user's score.json prefixes
 GENERIC_SUFFIXES = (
@@ -265,11 +268,13 @@ def build_event_dict(pieces: list, extra_names: dict | None = None) -> tuple[dic
     return hash_to_event, dict(sub_to_pieces)
 
 
-def detect_format(text: str) -> str:
-    """Detect whether a script text dump is from SixNG or SparkIV."""
+def detect_format(text: str, suffix: str = "") -> str:
+    """Detect whether a script text dump is from SixNG, SparkIV, or OpenRAGE (.c)."""
     head = text[:8192]
     if RE_SIXNG_FUNC.search(head) or "native 0x" in head or "enter.w args=" in head or "enter args=" in head:
         return "sixng"
+    if suffix.lower() == ".c" or ("goto L_" in head and "func_" in head):
+        return "openrage"
     if "_0x4B2BD70BFA29E6A0" in text or "TRIGGER_MUSIC_EVENT" in text or "func_" in head:
         return "spark"
     return "unknown"
@@ -331,30 +336,29 @@ def _parse_sixng(text: str) -> tuple[int, list[int]]:
     return call_sites, ordered
 
 
-def _parse_spark(text: str) -> tuple[int, list[int]]:
-    """Extract (call_sites, ordered_unique_hashes) from a SparkIV decompilation."""
+def _parse_c_like(text: str) -> tuple[int, list[int]]:
+    """Extract (call_sites, ordered_unique_hashes) from SparkIV or OpenRAGE C-like output."""
     call_sites = 0
     direct_hashes = []
     helper_fns = set()
 
-    for pat in SPARK_TRIGGER_PATTERNS:
+    for pat in C_TRIGGER_PATTERNS:
         for m in pat.finditer(text):
             call_sites += 1
             arg = m.group(1)
-            mh = RE_SPARK_HELPER_CALL.search(arg)
+            mh = RE_C_HELPER_CALL.search(arg)
             if mh:
                 helper_fns.add(mh.group(1))
             else:
-                for hx in RE_SPARK_HEX32.findall(arg):
+                for hx in RE_C_HEX32.findall(arg):
                     val = int(hx, 16)
                     if val > 0xFFFF:
                         direct_hashes.append(val)
 
-    # Extract hex constants inside helper functions (e.g. func_268 switch table)
+    # Extract hex constants inside helper functions (e.g. func_268 / func_00d58e switch table)
     helper_hashes = []
     if helper_fns:
-        # Locate function bodies by brace matching
-        for m in RE_SPARK_FUNC_DEF.finditer(text):
+        for m in RE_C_FUNC_DEF.finditer(text):
             fname = m.group(1)
             if fname not in helper_fns:
                 continue
@@ -371,7 +375,7 @@ def _parse_spark(text: str) -> tuple[int, list[int]]:
                         end = i + 1
                         break
             body = text[start:end]
-            for hx in RE_SPARK_HEX32.findall(body):
+            for hx in RE_C_HEX32.findall(body):
                 val = int(hx, 16)
                 if val > 0xFFFF:
                     helper_hashes.append(val)
@@ -545,10 +549,12 @@ def scan_script_folder(
                 except ValueError:
                     pass
 
-    # Collect candidate script files (.txt, .zscript)
+    # Collect candidate script files (.txt, .zscript, .c)
     candidates = sorted(
         p for p in root.iterdir()
-        if p.is_file() and p.suffix.lower() in (".txt", ".zscript")
+        if p.is_file()
+        and p.suffix.lower() in (".txt", ".zscript", ".c")
+        and p.name.lower() != "_summary.txt"
     )
 
     # Pass 1: parse scripts & collect all needed hashes (so multi-million-row name folders load fast)
@@ -572,22 +578,20 @@ def scan_script_folder(
         except OSError:
             continue
 
-        fmt = detect_format(text)
+        fmt = detect_format(text, path.suffix)
         if fmt == "sixng":
             call_sites, hashes = _parse_sixng(text)
-        elif fmt == "spark":
-            call_sites, hashes = _parse_spark(text)
+        elif fmt in ("spark", "openrage"):
+            call_sites, hashes = _parse_c_like(text)
         else:
             continue
 
         if call_sites == 0 and not hashes:
             continue
 
-        if fmt != "spark":
-            try:
-                needed_hashes.add(int(sid_low, 16) & 0xFFFFFFFF)
-            except ValueError:
-                pass
+        hex_stem = sid_low[2:] if sid_low.startswith("0x") else sid_low
+        if len(hex_stem) == 8 and all(c in "0123456789abcdef" for c in hex_stem):
+            needed_hashes.add(int(hex_stem, 16) & 0xFFFFFFFF)
         needed_hashes.update(hashes)
         raw_scripts.append((path, stem, sid_low, meta, fmt, call_sites, hashes))
 
@@ -598,15 +602,11 @@ def scan_script_folder(
 
     missions = []
     for path, stem, sid_low, meta, fmt, call_sites, hashes in raw_scripts:
-        script_name = ""
-        if fmt == "spark":
-            script_name = stem
+        hex_stem = sid_low[2:] if sid_low.startswith("0x") else sid_low
+        if len(hex_stem) == 8 and all(c in "0123456789abcdef" for c in hex_stem):
+            script_name = extra_names.get(int(hex_stem, 16) & 0xFFFFFFFF, "")
         else:
-            try:
-                id_int = int(sid_low, 16) & 0xFFFFFFFF
-                script_name = extra_names.get(id_int, "")
-            except ValueError:
-                script_name = stem
+            script_name = stem
 
         matched_events = []
         sub_counts = defaultdict(int)
