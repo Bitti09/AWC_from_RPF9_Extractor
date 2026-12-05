@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from tkinter import filedialog, messagebox, ttk
 
 import awc_core as core
@@ -290,11 +290,14 @@ class ScoreWindow(tk.Toplevel):
                     seen.append(rec["title"])
         return ", ".join(dict.fromkeys(seen))
 
+    def _name_store(self):
+        return getattr(self.app, "names", None) or names.NameStore()
+
     def shown(self):
         """The pieces that pass the filters, in their order."""
         words = self.search.get().lower().split()
         low = self._min_seconds()
-        store = names.NameStore() if words else None
+        store = self._name_store() if words else None
         out = []
         for p in self.pieces:
             if p["sec"] < low:
@@ -325,7 +328,7 @@ class ScoreWindow(tk.Toplevel):
             fname = "%s (%s)" % (fname, piece["copy"][0]["name"])
         grp = "%s / %s" % (group_name(piece["group"]), piece["sub"])
         self.lbl_det.config(text=tr("score_det_meta", grp=grp, name=piece["name"], file=fname, n=len(streams)))
-        store = names.NameStore()
+        store = self._name_store()
         for s in streams:
             ch = "Stereo" if s["ch"] == 2 else ("Mono" if s["ch"] == 1 else str(s["ch"]))
             bank_txt = s["bank"]
@@ -432,7 +435,7 @@ class ScoreWindow(tk.Toplevel):
         if not path:
             return
         arch = os.path.basename(self.archive.get().strip()) or "audio.rpf"
-        store = names.NameStore()
+        store = self._name_store()
         try:
             with io.open(path, "w", encoding="utf-8-sig", newline="") as fh:
                 w = csv.writer(fh, delimiter=";")
@@ -456,7 +459,7 @@ class ScoreWindow(tk.Toplevel):
         self.tree.delete(*self.tree.get_children())
         self.nodes.clear()
         shown = self.shown()
-        store = names.NameStore()
+        store = self._name_store()
         groups, subs = {}, {}
         for p in shown:
             g = p["group"]
@@ -703,41 +706,107 @@ class ScoreWindow(tk.Toplevel):
         def job():
             done, kept = [0], [0]
 
-            def one(p):
-                if self.cancel.is_set():
-                    return
-                tags = {"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
-                        "COMMENT": p["name"]}
-                if as_audacity:
-                    dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
-                    lof = os.path.join(dst_dir, score._safe_stem(p.get("title") or p.get("name") or "project") + ".lof")
-                    if os.path.isfile(lof):
-                        kept[0] += 1
-                    else:
-                        score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set)
-                elif as_stems:
-                    dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
-                    if os.path.isdir(dst_dir) and any(f.lower().endswith("." + fmt) for f in os.listdir(dst_dir)):
-                        kept[0] += 1
-                    else:
-                        score.export_stems(path, p, dst_dir, fmt=fmt, ffmpeg=ffmpeg, cancel=self.cancel.is_set, tags=tags)
-                else:
+            if not as_audacity and not as_stems and len(pieces) > 1:
+                # Batch mode: skip existing, pre-decode unique clips per chunk, render in parallel
+                todo_mix, todo_copy = [], []
+                for p in pieces:
+                    if self.cancel.is_set():
+                        raise InterruptedError()
                     dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + "." + fmt)
                     if os.path.isfile(dst):
                         kept[0] += 1
+                        done[0] += 1
+                        self.q.put(("count", done[0], len(pieces)))
                     else:
-                        score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt)
-                done[0] += 1
-                self.q.put(("count", done[0], len(pieces)))
-            with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
-                futures = [pool.submit(one, p) for p in pieces]
-                try:
-                    for f in futures:
-                        f.result()
-                except BaseException:
-                    for f in futures:
-                        f.cancel()
-                    raise
+                        tags = {"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
+                                "COMMENT": p["name"]}
+                        (todo_copy if p.get("copy") else todo_mix).append((p, dst, tags))
+                workers = score.worker_count()
+                if todo_copy:
+                    def one_copy(item):
+                        p, dst, tags = item
+                        if not self.cancel.is_set():
+                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt, check_space=False)
+                    with ThreadPoolExecutor(max_workers=min(workers, len(todo_copy))) as pool:
+                        futures = [pool.submit(one_copy, x) for x in todo_copy]
+                        try:
+                            for f in as_completed(futures):
+                                f.result()
+                                done[0] += 1
+                                self.q.put(("count", done[0], len(pieces)))
+                        except BaseException:
+                            for f in futures:
+                                f.cancel()
+                            raise
+                if todo_mix:
+                    by_id = {p["id"]: (dst, tags) for p, dst, tags in todo_mix}
+                    chunks = android._chunk_score_pieces([p for p, _d, _t in todo_mix])
+                    pool_cls = ProcessPoolExecutor if not getattr(sys, "frozen", False) else ThreadPoolExecutor
+                    work_root = tempfile.mkdtemp(prefix=".score_batch_", dir=out if os.path.isdir(out) else None)
+                    try:
+                        with pool_cls(max_workers=min(workers, max(len(c) for c in chunks))) as pool:
+                            for idx_c, chunk in enumerate(chunks):
+                                if self.cancel.is_set():
+                                    raise InterruptedError()
+                                pcm_dir = os.path.join(work_root, "pcm_%d" % idx_c)
+                                try:
+                                    score.predecode_clips(path, chunk, pcm_dir, ffmpeg, cancel=self.cancel.is_set)
+                                    job_args = [
+                                        (path, p, by_id[p["id"]][0], ffmpeg, by_id[p["id"]][1], score.BITRATE, fmt, pcm_dir)
+                                        for p in chunk
+                                    ]
+                                    futures = [pool.submit(score._render_worker, a) for a in job_args]
+                                    try:
+                                        for f in as_completed(futures):
+                                            if self.cancel.is_set():
+                                                raise InterruptedError()
+                                            f.result()
+                                            done[0] += 1
+                                            self.q.put(("count", done[0], len(pieces)))
+                                    except BaseException:
+                                        for f in futures:
+                                            f.cancel()
+                                        raise
+                                finally:
+                                    shutil.rmtree(pcm_dir, ignore_errors=True)
+                    finally:
+                        shutil.rmtree(work_root, ignore_errors=True)
+            else:
+                def one(p):
+                    if self.cancel.is_set():
+                        return
+                    tags = {"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
+                            "COMMENT": p["name"]}
+                    if as_audacity:
+                        dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
+                        lof = os.path.join(dst_dir, score._safe_stem(p.get("title") or p.get("name") or "project") + ".lof")
+                        if os.path.isfile(lof):
+                            kept[0] += 1
+                        else:
+                            score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set)
+                    elif as_stems:
+                        dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
+                        if os.path.isdir(dst_dir) and any(f.lower().endswith("." + fmt) for f in os.listdir(dst_dir)):
+                            kept[0] += 1
+                        else:
+                            score.export_stems(path, p, dst_dir, fmt=fmt, ffmpeg=ffmpeg, cancel=self.cancel.is_set, tags=tags)
+                    else:
+                        dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + "." + fmt)
+                        if os.path.isfile(dst):
+                            kept[0] += 1
+                        else:
+                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt)
+                    done[0] += 1
+                    self.q.put(("count", done[0], len(pieces)))
+                with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
+                    futures = [pool.submit(one, p) for p in pieces]
+                    try:
+                        for f in futures:
+                            f.result()
+                    except BaseException:
+                        for f in futures:
+                            f.cancel()
+                        raise
             if self.cancel.is_set():
                 raise InterruptedError()
             self.q.put(("done", tr("score_saved", n=done[0] - kept[0], k=kept[0], p=out)))

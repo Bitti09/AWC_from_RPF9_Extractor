@@ -75,6 +75,7 @@ SCORE_NAMES = {"openworld": "Open World", "mission": "Missions", "compound": "Co
 SCORE_MIN = 0.0                             # include all score pieces regardless of length
 SCORE_MIX = 3                               # raise when awc_score.render() sounds different: the packs are made anew
 BYTES_PER_SEC = 16200                       # the game's Opus streams are about 129 kbit/s
+SCORE_BYTES_PER_SEC = 64000                 # mixed score pieces are encoded at 510 kbit/s
 
 
 class Cancelled(Exception):
@@ -172,8 +173,11 @@ def estimate_bytes(stations):
     total = 0
     for st in stations.values():
         total += 150_000
-        for tr in gamedata.tracks_of(st) + st.get("pieces", []) + st.get("news_items", []):
+        for tr in gamedata.tracks_of(st) + st.get("news_items", []):
             total += tr["sec"] * BYTES_PER_SEC + 200
+        for tr in st.get("pieces", []):
+            bps = BYTES_PER_SEC if tr.get("copy") else SCORE_BYTES_PER_SEC
+            total += tr["sec"] * bps + 200
         for tr in dj.station_lines(st):
             total += tr["sec"] * BYTES_PER_SEC // 2 + 200          # speech is mono
     return int(total)

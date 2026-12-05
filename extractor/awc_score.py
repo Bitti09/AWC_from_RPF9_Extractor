@@ -998,7 +998,7 @@ def _pcm_loader(pcm_dir, frames_by_pos):
     return audio
 
 
-def _clip_pcm(data, length, is_loop, fade_in_ms=0, fade_out_ms=0):
+def _clip_pcm(data, length, is_loop, fade_in_ms=0):
     """Trim or loop-tile `data` to `length` frames, applying a 5 ms de-click fade only when cut mid-waveform."""
     want, one = FRAME * length, len(data)
     if is_loop:                                              # repeat the loop as often as it takes
@@ -1050,8 +1050,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         try:
             for (first, length, c), k in zip(placed, lane_of):
                 _cancelled(cancel)
-                data = _clip_pcm(audio(c[0]), length, c[4],
-                                 c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
+                data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
                 lane = lanes[k]
                 gap = first - lane[0]
                 while gap > 0:
@@ -1329,8 +1328,7 @@ def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
                             step = min(gap, RATE)
                             wf.writeframes(_ZERO_SEC[:FRAME * step])
                             gap -= step
-                        data = _clip_pcm(audio(c[0]), length, c[4],
-                                 c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
+                        data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
                         wf.writeframes(data)
                         cursor = first + len(data) // FRAME
                 lof_lines.append('file "%s" offset %.6f' % (fname, start_frame / float(RATE)))
