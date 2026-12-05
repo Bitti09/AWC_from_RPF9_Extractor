@@ -73,6 +73,7 @@ class ScoreWindow(tk.Toplevel):
         self.pieces = []
         self.nodes = {}                    # tree row -> [pieces under it]
         self.proc = None
+        self._wipe_stale_previews()
         self.preview = tempfile.mkdtemp(prefix="awcscore_")
         self.preview_dur = {}              # piece id -> rendered duration in seconds
         self.wanted = None                 # the piece that should play when it is mixed
@@ -374,6 +375,19 @@ class ScoreWindow(tk.Toplevel):
                 self.q.put(("error", str(e)))
         threading.Thread(target=run, daemon=True).start()
 
+    def _wipe_stale_previews(self):
+        """Remove any leftover preview directories from previous runs so playback is always fresh."""
+        outdir = self.app.outdir.get().strip()
+        if outdir:
+            shutil.rmtree(os.path.join(outdir, ".score_preview"), ignore_errors=True)
+        tmp = tempfile.gettempdir()
+        try:
+            for name in os.listdir(tmp):
+                if name.startswith("awcscore_"):
+                    shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
+        except OSError:
+            pass
+
     def read(self, force=False):
         path = self.archive.get().strip()
         if self.busy:
@@ -381,6 +395,12 @@ class ScoreWindow(tk.Toplevel):
         if not os.path.isfile(path):
             self.status.config(text=tr("score_pick"))
             return
+        if force:
+            self.stop()
+            shutil.rmtree(self.preview, ignore_errors=True)
+            self._wipe_stale_previews()
+            self.preview = tempfile.mkdtemp(prefix="awcscore_")
+            self.preview_dur.clear()
         self.status.config(text=tr("score_reading"))
 
         def job():
@@ -440,6 +460,8 @@ class ScoreWindow(tk.Toplevel):
             folder = self.preview
             need = int(piece["sec"] * 2_500_000)          # generous: all layers of the piece unpacked
             if shutil.disk_usage(folder).free < need:     # the temporary folder is full: next to the output files
+                if self.preview != spare:
+                    shutil.rmtree(spare, ignore_errors=True)
                 os.makedirs(spare, exist_ok=True)
                 folder = self.preview = spare
             out = os.path.join(folder, piece["id"] + ".opus")
