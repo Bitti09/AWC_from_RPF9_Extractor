@@ -664,7 +664,7 @@ def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, c
             cmd = [ffmpeg, "-v", "error", "-y", "-threads", "1"] + [x for i in layers for x in ("-i", parts[i])]
             if len(layers) > 1:
                 cmd += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex",
-                        "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(layers)]
+                        "amix=inputs=%d:duration=longest:normalize=0,volume=-3dB,alimiter=limit=0.95:level=disabled" % len(layers)]
             done = os.path.join(work, "out." + ext)
             _run(cmd + codec_args + extra + ["-f", container, done], cancel)
         os.replace(done, out)
