@@ -588,9 +588,6 @@ def scan_container(path, progress=None, cancel=None):
                     if info is not None:
                         total += 1
                         length = info.get("length")
-                        if not isinstance(length, int) or length <= 4:
-                            log_info("scan_container: %s #%d @ 0x%016X has invalid/missing AWC length=%r (info=%r); skipping fast-jump"
-                                     % (base_name, total, a, length, info))
                         try:
                             awc = AwcFile(path, a, length, "%s_%d_at_%016X" % (base_name, total, a),
                                           fh=g, file_size=size)
