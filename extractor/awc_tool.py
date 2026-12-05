@@ -787,7 +787,8 @@ class App(tk.Tk):
             return                                              # cleared meanwhile
         self.station_data[path] = data
         if data is None:
-            self.set_status("st_stations_none")
+            if not any(self.station_data.values()):
+                self.set_status("st_stations_none")
             return
         for it in data["speech"]:
             ref = AwcRef(it)
