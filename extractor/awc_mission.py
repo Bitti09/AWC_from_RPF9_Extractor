@@ -28,7 +28,7 @@ SPARK_TRIGGER_PATTERNS = (
     re.compile(r"\b(?:_0x4B2BD70BFA29E6A0|TRIGGER_MUSIC_EVENT)\s*\(([^)]*)\)", re.IGNORECASE),
 )
 
-RE_SIXNG_FUNC = re.compile(r"^function\s+0x([0-9a-fA-F]+)")
+RE_SIXNG_FUNC = re.compile(r"^function\s+0x([0-9a-fA-F]+)", re.MULTILINE)
 RE_SIXNG_NATIVE = re.compile(rf"\bnative\s+0x{SIXNG_TRIGGER_MUSIC_NATIVE}\b", re.IGNORECASE)
 RE_SIXNG_CALL = re.compile(r"\bcall(?:\.s)?\s+0x([0-9a-fA-F]+)")
 RE_SIXNG_CONST32 = re.compile(r"\bconst\.u32\s+0x([0-9a-fA-F]+)")
@@ -104,6 +104,27 @@ def load_name_file(path: str) -> dict:
                 cand = line.strip()
                 if not cand or cand.startswith("#") or cand.startswith("//"):
                     continue
+                # Strip trailing confidence markers like ' ?' or ' ??'
+                if cand.endswith(" ??"):
+                    cand = cand[:-3].strip()
+                elif cand.endswith(" ?"):
+                    cand = cand[:-2].strip()
+                if not cand:
+                    continue
+                # Handle '@HASH Name' format
+                if cand.startswith("@"):
+                    parts = cand[1:].split(None, 1)
+                    if len(parts) == 2:
+                        try:
+                            out.setdefault(int(parts[0], 16), parts[1].strip())
+                        except ValueError:
+                            pass
+                        cand = parts[1].strip()
+                # Handle '$literal' format
+                elif cand.startswith("$"):
+                    cand = cand[1:].strip()
+                if not cand:
+                    continue
                 # Strip optional extension (e.g. foo.zscript -> foo)
                 if "." in cand and " " not in cand:
                     stem = cand.rsplit(".", 1)[0]
@@ -175,7 +196,7 @@ def build_event_dict(pieces: list, extra_names: dict | None = None) -> tuple[dic
 def detect_format(text: str) -> str:
     """Detect whether a script text dump is from SixNG or SparkIV."""
     head = text[:8192]
-    if RE_SIXNG_FUNC.search(head) or "native 0x" in head or "enter.w args=" in head:
+    if RE_SIXNG_FUNC.search(head) or "native 0x" in head or "enter.w args=" in head or "enter args=" in head:
         return "sixng"
     if "_0x4B2BD70BFA29E6A0" in text or "TRIGGER_MUSIC_EVENT" in text or "func_" in head:
         return "spark"
