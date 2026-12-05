@@ -617,6 +617,8 @@ class ScoreWindow(tk.Toplevel):
             start = 0.0
         cmd = [self.app.ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet",
                "-ss", "%.3f" % start, "-volume", str(int(self.vol.get())), path]
+        core.log_info("play(score): piece=%s title=%r start=%.2fs dur=%.2fs vol=%d file=%s"
+                      % (piece.get("name", ""), piece.get("title", label or ""), start, dur, int(self.vol.get()), path))
         try:
             self.proc = subprocess.Popen(cmd, creationflags=NO_WINDOW)
         except OSError as e:

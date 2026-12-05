@@ -632,6 +632,8 @@ def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, c
         raise ScoreError("FFmpeg is needed to mix or convert the score (see the FFmpeg note of the program)")
     folder = os.path.dirname(os.path.abspath(out))
     os.makedirs(folder, exist_ok=True)
+    core.log_info("score._copy: piece=%s title=%r layers=%d fmt=%s out=%s"
+                  % (piece.get("name"), piece.get("title"), len(layers), fmt or "opus", out))
     if check_space:
         _need_space(folder, 2 * item["length"])
     work = tempfile.mkdtemp(prefix=".score_", dir=folder)
@@ -1071,6 +1073,12 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         sound = max(lane[2] for lane in lanes) / float(RATE)
         seconds = min(total, max(1.0, sound + TAIL))             # no long silence at the end
         ext, codec_args, container = _fmt_spec(fmt, bitrate)
+        hrs = sorted({(c[5], (c[14] - 65536 if c[14] >= 32768 else c[14]) if len(c) >= 15 else 0)
+                      for part in piece["parts"] for c in part["clips"]})
+        core.log_info("score.render: piece=%s title=%r parts=%d clips=%d lanes=%d dur=%.2fs/%.2fs fmt=%s bitrate=%s cl=%s stems=%s"
+                      % (piece.get("name"), piece.get("title"), len(piece["parts"]), len(placed), len(lanes),
+                         seconds, total, ext, bitrate, COMPRESSION_LEVEL,
+                         ", ".join("%s(%+.2fdB)" % (s, -h / 100.0) for s, h in hrs)))
         mix = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
         for i in range(len(lanes)):
             mix += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", os.path.join(work, "l%d.pcm" % i)]
@@ -1085,6 +1093,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         done = os.path.join(work, "out." + ext)
         _run(mix + ["-f", container, done], cancel)
         os.replace(done, out)
+        core.log_info("score.render: done piece=%s sec=%.2fs out=%s" % (piece.get("name"), seconds, out))
         return seconds
     finally:
         shutil.rmtree(work, ignore_errors=True)

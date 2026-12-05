@@ -1934,6 +1934,8 @@ class App(tk.Tk):
             start = 0.0
         cmd = [self.ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", "%.3f" % start,
                "-volume", str(int(self.vol.get())), self.cur_path]
+        core.log_info("play(main): track=%r start=%.2fs dur=%.2fs vol=%d file=%s"
+                      % (self.cur[0].name if self.cur else "", start, self.duration, int(self.vol.get()), self.cur_path))
         try:
             self.proc = subprocess.Popen(cmd, creationflags=NO_WINDOW)
         except OSError as e:
