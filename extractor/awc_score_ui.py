@@ -203,12 +203,14 @@ class ScoreWindow(tk.Toplevel):
         dtop.pack(fill="x", padx=8, pady=(4, 2))
         self.lbl_det = ttk.Label(dtop, text=tr("score_det_empty"), foreground="gray35", anchor="w")
         self.lbl_det.pack(side="left", fill="x", expand=True)
+        self.btn_save_stem = ttk.Button(dtop, text=tr("score_btn_save_stem"), command=self.save_streams, state="disabled")
+        self.btn_save_stem.pack(side="right", padx=(6, 0))
         self.btn_play_stem = ttk.Button(dtop, text=tr("score_btn_play_stem"), command=self.play_stream, state="disabled")
         self.btn_play_stem.pack(side="right", padx=(8, 0))
         sframe = ttk.Frame(det)
         sframe.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         scols = ("num", "id", "stem", "ch", "dur", "bank")
-        self.stream_tree = ttk.Treeview(sframe, columns=scols, show="headings", height=5)
+        self.stream_tree = ttk.Treeview(sframe, columns=scols, show="headings", height=5, selectmode="extended")
         for c, key, w, anc in (
             ("num", "score_h_stream_num", 48, "center"),
             ("id", "score_h_stream_id", 95, "center"),
@@ -283,6 +285,7 @@ class ScoreWindow(tk.Toplevel):
         self.stream_tree.delete(*self.stream_tree.get_children())
         self.stream_rows.clear()
         self.btn_play_stem.config(state="disabled")
+        self.btn_save_stem.config(state="disabled")
         sel = self.tree.selection()
         if not sel or self.tree.get_children(sel[0]):
             self.lbl_det.config(text=tr("score_det_empty"))
@@ -310,8 +313,48 @@ class ScoreWindow(tk.Toplevel):
             self.stream_rows[iid] = (piece, s)
 
     def _on_stream_select(self, _e=None):
-        sel = self.stream_tree.selection()
-        self.btn_play_stem.config(state="normal" if sel and sel[0] in self.stream_rows else "disabled")
+        sel = [r for r in self.stream_tree.selection() if r in self.stream_rows]
+        st = "normal" if sel and not self.busy else "disabled"
+        self.btn_play_stem.config(state=st)
+        self.btn_save_stem.config(state=st)
+
+    def save_streams(self):
+        sel = [self.stream_rows[r] for r in self.stream_tree.selection() if r in self.stream_rows]
+        if not sel:
+            return
+        fmt = self._selected_fmt()
+        if fmt == "audacity":
+            fmt = "wav"
+        path, ffmpeg = self.archive.get().strip(), self.app.ffmpeg
+        if fmt != "opus" and not ffmpeg:
+            messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
+            return
+        piece0 = sel[0][0]
+        dst_dir = os.path.join(self.app.outdir.get().strip(), "Score",
+                               safe(group_name(piece0["group"])), safe(piece0["sub"]),
+                               safe(piece0["title"]) + "_stems")
+
+        def job():
+            done, kept = 0, 0
+            for idx, (piece, s) in enumerate(sel, 1):
+                if self.cancel.is_set():
+                    raise InterruptedError()
+                tag_id = ("_" + s["id"]) if s.get("id") else ""
+                fname = "%02d_%s%s.%s" % (idx, safe(s["stem"]), tag_id, fmt)
+                dst = os.path.join(dst_dir, fname)
+                if os.path.isfile(dst):
+                    kept += 1
+                else:
+                    tags = {"TITLE": "%s – %s" % (piece["title"], s["stem"]),
+                            "ALBUM": "%s – %s" % (group_name(piece["group"]), piece["sub"]),
+                            "COMMENT": s.get("id") or piece["name"]}
+                    score.extract_stream(path, s, dst, cancel=self.cancel.is_set, fmt=fmt, ffmpeg=ffmpeg, tags=tags)
+                done += 1
+                self.q.put(("count", done, len(sel)))
+            self.q.put(("done", tr("score_saved", n=done - kept, k=kept, p=dst_dir)))
+
+        self.status.config(text=tr("score_saving", i=0, n=len(sel)))
+        self._work(job)
 
     def _double_stream(self, e):
         row = self.stream_tree.identify_row(e.y)

@@ -578,26 +578,40 @@ def piece_streams(piece):
     return out
 
 
-def extract_stream(path, stream_info, out, cancel=None):
-    """Extract a single individual stem/stream directly to an Ogg Opus file (lossless, no FFmpeg needed)."""
+def extract_stream(path, stream_info, out, cancel=None, fmt="opus", ffmpeg=None, tags=None, bitrate=BITRATE):
+    """Extract a single individual stem/stream to `out` in `fmt` ('opus', 'flac', 'wav', 'mp3').
+    Opus extraction is lossless 1:1 (no FFmpeg needed unless tags are requested on bank streams)."""
+    ext, codec_args, container = _fmt_spec(fmt, bitrate)
+    if ext != "opus":
+        ffmpeg = ffmpeg or find_ffmpeg()
+        if not ffmpeg:
+            raise ScoreError("FFmpeg is needed to convert score layers (see the FFmpeg note of the program)")
     folder = os.path.dirname(os.path.abspath(out))
     os.makedirs(folder, exist_ok=True)
     tmp = out + ".part"
+    raw = out + ".raw.opus"
     try:
         if "copy_item" in stream_info:
             layer_i = stream_info["copy_layer"]
-            core.AwcRef(dict(stream_info["copy_item"], path=path)).extract({layer_i: tmp}, cancel=cancel)
+            core.AwcRef(dict(stream_info["copy_item"], path=path)).extract(
+                {layer_i: tmp if ext == "opus" else raw}, cancel=cancel,
+                tags={layer_i: tags} if (ext == "opus" and tags) else None)
         else:
             with open(path, "rb") as rpf:
-                _write_stream(rpf, stream_info["pos"], stream_info["size"], tmp)
+                _write_stream(rpf, stream_info["pos"], stream_info["size"], tmp if ext == "opus" else raw)
+        if ext != "opus":
+            extra = [x for k, v in (tags or {}).items() if v for x in ("-metadata", "%s=%s" % (k, v))]
+            _run([ffmpeg, "-v", "error", "-y", "-threads", "1", "-i", raw]
+                 + codec_args + extra + ["-f", container, tmp], cancel)
         os.replace(tmp, out)
         return stream_info.get("sec", 0.0)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    finally:
+        for p in (tmp, raw):
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
 
 def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, check_space=True):
