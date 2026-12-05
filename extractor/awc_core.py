@@ -586,14 +586,20 @@ def scan_container(path, progress=None, cancel=None):
                     info = _probe_adat(g, a, size)
                     if info is not None:
                         total += 1
-                        length = info["length"]
+                        length = info.get("length")
+                        if not isinstance(length, int) or length <= 4:
+                            log_info("scan_container: %s #%d @ 0x%016X has invalid/missing AWC length=%r (info=%r); skipping fast-jump"
+                                     % (base_name, total, a, length, info))
                         try:
                             awc = AwcFile(path, a, length, "%s_%d_at_%016X" % (base_name, total, a),
                                           fh=g, file_size=size)
                             items.append(item_from_awc(awc, total))
                         except (AwcError, struct.error, OSError, ValueError):
                             pass  # SFX/speech AWC or corrupt -> not a music stream
-                        if length and length > 4:
+                        except Exception as e:  # noqa: BLE001
+                            log_exc("scan_container: unexpected error on %s #%d @ 0x%016X (length=%r)"
+                                    % (base_name, total, a, length), e)
+                        if isinstance(length, int) and length > 4:
                             last_hit = a + length - 1
                             next_at = a + length
                             if next_at >= pos + len(buf):
