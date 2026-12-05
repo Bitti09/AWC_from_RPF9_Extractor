@@ -651,12 +651,11 @@ class App(tk.Tk):
             data = c.get("data")
             if data is None:
                 return None
-            # Restore tuple keys (path, base) and integer dict keys after JSON round-trip
-            norm_path = os.path.normcase(os.path.abspath(path))
+            # Rebase string AWC keys ("path@base") and restore integer dict keys after JSON round-trip
             stations = {}
             for st_name, cats in data["stations"].items():
                 stations[st_name] = {
-                    cat: [((norm_path, e[0][1]), e[1], e[2], e[3], e[4], e[5]) for e in entries]
+                    cat: [("%s@%s" % (path, e[0].rpartition("@")[2]), e[1], e[2], e[3], e[4], e[5]) for e in entries]
                     for cat, entries in cats.items()
                 }
             speech_items = data["speech"]
