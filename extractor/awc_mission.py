@@ -81,8 +81,18 @@ def joaat(text: str) -> int:
     return h
 
 
-def _load_single_name_file(path: str, out: dict) -> None:
-    """Load one .txt/.tsv/.csv name list into out ({joaat_int: name})."""
+def _clean_alias(s: str) -> str:
+    """Take primary name from 'FOO | foo' style alias strings."""
+    if " | " in s:
+        return s.split(" | ", 1)[0].strip()
+    return s.strip()
+
+
+def _load_single_name_file(path: str, out: dict, needed: set | None = None) -> None:
+    """Load one .txt/.tsv/.csv name list into out ({joaat_int: name}).
+
+    When needed is provided (set of uint32 hashes), only matching hashes are kept.
+    """
     low = path.lower()
     base = os.path.basename(low)
     if base in ("readme.md", "license", "license.txt", "contributing.md", "citation.cff"):
@@ -92,39 +102,58 @@ def _load_single_name_file(path: str, out: dict) -> None:
         t = s[2:] if s.lower().startswith("0x") else s
         return 6 <= len(t) <= 8 and all(c in "0123456789abcdefABCDEF" for c in t)
 
+    def _put(h: int, name: str) -> None:
+        if needed is not None and h not in needed:
+            return
+        if h not in out and name:
+            out[h] = name
+
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         if low.endswith(".csv") or low.endswith(".tsv"):
             delim = "\t" if low.endswith(".tsv") else ","
-            for row in csv.reader(f, delimiter=delim):
+            first_line = True
+            name_col = 1
+            for raw in f:
+                line = raw.rstrip("\r\n")
+                if not line or line.startswith("#"):
+                    continue
+                row = line.split(delim) if delim == "\t" else next(csv.reader([line]))
                 if not row:
                     continue
                 c0 = row[0].strip()
-                if not c0 or c0.startswith("#"):
-                    continue
-                # Skip header rows like "hash\tname" or "joaat,name"
-                if c0.lower() in ("hash", "joaat", "id", "key", "name") and len(row) >= 2 and row[1].strip().lower() in ("name", "string", "hash", "value"):
+                if first_line:
+                    first_line = False
+                    low_row = [c.strip().lower() for c in row]
+                    if low_row[0] in ("hash", "hash32", "joaat", "id", "key", "name"):
+                        # Detect which column holds the name (e.g. game_data.tsv has hash, kind, name; song_names.tsv has hash32, hash29, text)
+                        for want_col in ("names", "name", "text", "string", "title"):
+                            if want_col in low_row:
+                                idx = low_row.index(want_col)
+                                if idx != 0:
+                                    name_col = idx
+                                break
+                        continue
+                if len(row) > name_col and _is_hex_hash(c0):
+                    h = int(c0, 16) & 0xFFFFFFFF
+                    if needed is not None and h not in needed:
+                        continue
+                    cand = _clean_alias(row[name_col])
+                    if cand:
+                        _put(h, cand)
                     continue
                 if len(row) >= 2:
-                    c1 = row[1].strip()
+                    c1 = _clean_alias(row[1])
                     if _is_hex_hash(c0) and c1:
-                        try:
-                            out.setdefault(int(c0, 16) & 0xFFFFFFFF, c1)
-                        except ValueError:
-                            pass
-                        out.setdefault(joaat(c1), c1)
+                        _put(int(c0, 16) & 0xFFFFFFFF, c1)
                         continue
                     if _is_hex_hash(c1) and c0:
-                        try:
-                            out.setdefault(int(c1, 16) & 0xFFFFFFFF, c0)
-                        except ValueError:
-                            pass
-                        out.setdefault(joaat(c0), c0)
+                        _put(int(c1, 16) & 0xFFFFFFFF, _clean_alias(c0))
                         continue
-                    cand = c1 or c0
+                    cand = c1 or _clean_alias(c0)
                 else:
-                    cand = c0
+                    cand = _clean_alias(c0)
                 if cand:
-                    out.setdefault(joaat(cand), cand)
+                    _put(joaat(cand), cand)
         else:
             for line in f:
                 cand = line.strip()
@@ -142,7 +171,7 @@ def _load_single_name_file(path: str, out: dict) -> None:
                     parts = cand[1:].split(None, 1)
                     if len(parts) == 2:
                         try:
-                            out.setdefault(int(parts[0], 16) & 0xFFFFFFFF, parts[1].strip())
+                            _put(int(parts[0], 16) & 0xFFFFFFFF, parts[1].strip())
                         except ValueError:
                             pass
                         cand = parts[1].strip()
@@ -154,23 +183,23 @@ def _load_single_name_file(path: str, out: dict) -> None:
                 # Strip optional extension (e.g. foo.zscript -> foo)
                 if "." in cand and " " not in cand:
                     stem = cand.rsplit(".", 1)[0]
-                    out.setdefault(joaat(stem), stem)
-                out.setdefault(joaat(cand), cand)
+                    _put(joaat(stem), stem)
+                _put(joaat(cand), cand)
 
 
-def load_name_file(path: str) -> dict:
+def load_name_file(path: str, needed: set | None = None) -> dict:
     """Load a user-provided .txt/.tsv/.csv file OR recursively load a folder of them."""
     out = {}
     if not path:
         return out
     if os.path.isfile(path):
-        _load_single_name_file(path, out)
+        _load_single_name_file(path, out, needed=needed)
     elif os.path.isdir(path):
         for root, _dirs, files in os.walk(path):
             for fn in sorted(files):
                 if fn.lower().endswith((".tsv", ".csv", ".txt")):
                     try:
-                        _load_single_name_file(os.path.join(root, fn), out)
+                        _load_single_name_file(os.path.join(root, fn), out, needed=needed)
                     except OSError:
                         pass
     return out
@@ -498,8 +527,6 @@ def scan_script_folder(
 ) -> dict:
     """Scan a folder of SixNG and/or SparkIV script dumps and match to score.json."""
     root = pathlib.Path(folder)
-    extra_names = load_name_file(names_path) if names_path else {}
-    hash_to_event, sub_to_pieces = build_event_dict(pieces, extra_names)
 
     # Optional SixNG index.jsonl pre-filter & metadata
     index_meta = {}
@@ -524,17 +551,18 @@ def scan_script_folder(
         if p.is_file() and p.suffix.lower() in (".txt", ".zscript")
     )
 
-    missions = []
+    # Pass 1: parse scripts & collect all needed hashes (so multi-million-row name folders load fast)
+    raw_scripts = []
+    needed_hashes = set()
     total = max(1, len(candidates))
     for i, path in enumerate(candidates):
         if cancel is not None and cancel.is_set():
             break
         if on_progress:
-            on_progress(i / total, f"Scanning {path.name} ({i + 1}/{len(candidates)})…")
+            on_progress((i / total) * 0.85, f"Scanning {path.name} ({i + 1}/{len(candidates)})…")
 
         stem = path.stem
         sid_low = stem.lower()
-        # If SixNG index exists and says this script doesn't import TRIGGER_MUSIC_EVENT, skip fast
         meta = index_meta.get(sid_low)
         if meta is not None and SIXNG_TRIGGER_MUSIC_NATIVE not in meta.get("natives", ()):
             continue
@@ -555,13 +583,27 @@ def scan_script_folder(
         if call_sites == 0 and not hashes:
             continue
 
-        # Resolve script name (either Spark filename or JOAAT lookup of hex ID)
+        if fmt != "spark":
+            try:
+                needed_hashes.add(int(sid_low, 16) & 0xFFFFFFFF)
+            except ValueError:
+                pass
+        needed_hashes.update(hashes)
+        raw_scripts.append((path, stem, sid_low, meta, fmt, call_sites, hashes))
+
+    if names_path and on_progress:
+        on_progress(0.90, "Resolving hashes from names list…")
+    extra_names = load_name_file(names_path, needed=needed_hashes) if names_path else {}
+    hash_to_event, sub_to_pieces = build_event_dict(pieces, extra_names)
+
+    missions = []
+    for path, stem, sid_low, meta, fmt, call_sites, hashes in raw_scripts:
         script_name = ""
         if fmt == "spark":
             script_name = stem
         else:
             try:
-                id_int = int(sid_low, 16)
+                id_int = int(sid_low, 16) & 0xFFFFFFFF
                 script_name = extra_names.get(id_int, "")
             except ValueError:
                 script_name = stem
@@ -573,7 +615,6 @@ def scan_script_folder(
                 ev_name, ev_sub = hash_to_event[h]
                 matched_events.append((h, ev_name, ev_sub))
                 if ev_sub and ev_sub != "Global":
-                    # Split combined "A / B" if needed
                     for part_sub in ev_sub.split(" / "):
                         if part_sub in sub_to_pieces:
                             sub_counts[part_sub] += 1
