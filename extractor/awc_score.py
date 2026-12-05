@@ -551,6 +551,8 @@ def piece_streams(piece):
                 "ch": s.get("ch", 2),
                 "sec": s.get("sec", piece.get("sec", 0.0)),
                 "bank": bank_name,
+                "copy_item": item,
+                "copy_layer": layer_i,
             })
         return out
     seen = {}
@@ -569,9 +571,33 @@ def piece_streams(piece):
                 "ch": c[3],
                 "sec": c[2] / float(RATE) if c[2] else 0.0,
                 "bank": ("0x%X" % bank_at) if bank_at is not None else ("0x%X" % pos),
+                "pos": pos,
+                "size": c[1],
             }
             out.append(seen[pos])
     return out
+
+
+def extract_stream(path, stream_info, out, cancel=None):
+    """Extract a single individual stem/stream directly to an Ogg Opus file (lossless, no FFmpeg needed)."""
+    folder = os.path.dirname(os.path.abspath(out))
+    os.makedirs(folder, exist_ok=True)
+    tmp = out + ".part"
+    try:
+        if "copy_item" in stream_info:
+            layer_i = stream_info["copy_layer"]
+            core.AwcRef(dict(stream_info["copy_item"], path=path)).extract({layer_i: tmp}, cancel=cancel)
+        else:
+            with open(path, "rb") as rpf:
+                _write_stream(rpf, stream_info["pos"], stream_info["size"], tmp)
+        os.replace(tmp, out)
+        return stream_info.get("sec", 0.0)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, check_space=True):

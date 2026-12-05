@@ -72,6 +72,8 @@ class ScoreWindow(tk.Toplevel):
         self.busy = False
         self.pieces = []
         self.nodes = {}                    # tree row -> [pieces under it]
+        self.stream_rows = {}              # stream_tree row -> (piece, stream_info)
+        self.cur_label = ""
         self.proc = None
         self._wipe_stale_previews()
         self.preview = tempfile.mkdtemp(prefix="awcscore_")
@@ -196,8 +198,12 @@ class ScoreWindow(tk.Toplevel):
         paned.add(mid, weight=3)
 
         det = ttk.LabelFrame(paned, text=tr("score_lf_details"))
-        self.lbl_det = ttk.Label(det, text=tr("score_det_empty"), foreground="gray35", anchor="w")
-        self.lbl_det.pack(fill="x", padx=8, pady=(4, 2))
+        dtop = ttk.Frame(det)
+        dtop.pack(fill="x", padx=8, pady=(4, 2))
+        self.lbl_det = ttk.Label(dtop, text=tr("score_det_empty"), foreground="gray35", anchor="w")
+        self.lbl_det.pack(side="left", fill="x", expand=True)
+        self.btn_play_stem = ttk.Button(dtop, text=tr("score_btn_play_stem"), command=self.play_stream, state="disabled")
+        self.btn_play_stem.pack(side="right", padx=(8, 0))
         sframe = ttk.Frame(det)
         sframe.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         scols = ("num", "id", "stem", "ch", "dur", "bank")
@@ -216,6 +222,8 @@ class ScoreWindow(tk.Toplevel):
         self.stream_tree.configure(yscrollcommand=ssb.set)
         self.stream_tree.pack(side="left", fill="both", expand=True)
         ssb.pack(side="left", fill="y")
+        self.stream_tree.bind("<Double-1>", self._double_stream)
+        self.stream_tree.bind("<<TreeviewSelect>>", self._on_stream_select)
         paned.add(det, weight=1)
 
         self._set_busy(False)
@@ -272,6 +280,8 @@ class ScoreWindow(tk.Toplevel):
 
     def _on_select(self, _e=None):
         self.stream_tree.delete(*self.stream_tree.get_children())
+        self.stream_rows.clear()
+        self.btn_play_stem.config(state="disabled")
         sel = self.tree.selection()
         if not sel or self.tree.get_children(sel[0]):
             self.lbl_det.config(text=tr("score_det_empty"))
@@ -288,7 +298,7 @@ class ScoreWindow(tk.Toplevel):
         self.lbl_det.config(text=tr("score_det_meta", grp=grp, name=piece["name"], file=fname, n=len(streams)))
         for s in streams:
             ch = tr("ch_stereo") if s["ch"] == 2 else (tr("ch_mono") if s["ch"] == 1 else str(s["ch"]))
-            self.stream_tree.insert("", "end", values=(
+            iid = self.stream_tree.insert("", "end", values=(
                 "" if s["num"] is None else s["num"],
                 s["id"],
                 s["stem"],
@@ -296,6 +306,42 @@ class ScoreWindow(tk.Toplevel):
                 clock(s["sec"]),
                 s["bank"],
             ))
+            self.stream_rows[iid] = (piece, s)
+
+    def _on_stream_select(self, _e=None):
+        sel = self.stream_tree.selection()
+        self.btn_play_stem.config(state="normal" if sel and sel[0] in self.stream_rows else "disabled")
+
+    def _double_stream(self, e):
+        row = self.stream_tree.identify_row(e.y)
+        if row and row in self.stream_rows:
+            self.stream_tree.selection_set(row)
+            self.play_stream()
+
+    def play_stream(self):
+        sel = self.stream_tree.selection()
+        if not sel or sel[0] not in self.stream_rows:
+            return
+        if not self.app.ffplay:
+            messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
+            return
+        piece, s = self.stream_rows[sel[0]]
+        self.app.stop()
+        self.stop()
+        key = "stem_%s_%s" % (piece["id"], s.get("pos", s.get("copy_layer", 0)))
+        dst = os.path.join(self.preview, key + ".opus")
+        label = "%s – %s – %s  [%s%s]  (%s)" % (
+            group_name(piece["group"]), piece["sub"], piece["title"], s["stem"],
+            (" #%s" % s["num"]) if s["num"] is not None else "", clock(s["sec"]),
+        )
+        try:
+            if not os.path.isfile(dst):
+                score.extract_stream(self.archive.get().strip(), s, dst)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(tr("err_title"), str(e), parent=self)
+            return
+        self.preview_dur[key] = s["sec"]
+        self._start({"id": key, "sec": s["sec"]}, dst, start=0.0, label=label)
 
     def export_names(self):
         pieces = self.shown()
@@ -478,7 +524,7 @@ class ScoreWindow(tk.Toplevel):
                 pass
         self.proc = None
 
-    def _start(self, piece, path, start=0.0):
+    def _start(self, piece, path, start=0.0, label=None):
         self._kill()
         dur = self.preview_dur.get(piece["id"], piece["sec"])
         if start < 0 or (dur > 0 and start >= dur - 0.2):
@@ -498,8 +544,11 @@ class ScoreWindow(tk.Toplevel):
         self.playing = True
         self._set_play_btn()
         self._update_player_ui(start)
-        self.lbl_now.config(text="%s – %s – %s  (%s)" % (group_name(piece["group"]), piece["sub"], piece["title"],
-                                                         clock(dur)))
+        if label is not None:
+            self.cur_label = label
+        elif "group" in piece:
+            self.cur_label = "%s – %s – %s  (%s)" % (group_name(piece["group"]), piece["sub"], piece["title"], clock(dur))
+        self.lbl_now.config(text=self.cur_label)
         self.status.config(text=tr("st_playing"))
 
     def _pause(self):

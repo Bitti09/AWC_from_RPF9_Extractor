@@ -546,7 +546,7 @@ def scan_container(path, progress=None, cancel=None):
                             items.append(item_from_awc(awc, total))
                         except (AwcError, struct.error, OSError, ValueError):
                             pass  # SFX/speech AWC or corrupt -> not a music stream
-                        if length > 4:
+                        if length and length > 4:
                             last_hit = a + length - 1
                             next_at = a + length
                             if next_at >= pos + len(buf):
