@@ -594,6 +594,7 @@ def scan_container(path, progress=None, cancel=None):
                     if info is not None:
                         total += 1
                         length = info.get("length")
+                        awc = None
                         try:
                             awc = AwcFile(path, a, length, "%s_%d_at_%016X" % (base_name, total, a),
                                           fh=g, file_size=size)
@@ -603,9 +604,9 @@ def scan_container(path, progress=None, cancel=None):
                         except Exception as e:  # noqa: BLE001
                             log_exc("scan_container: unexpected error on %s #%d @ 0x%016X (length=%r)"
                                     % (base_name, total, a, length), e)
-                        if isinstance(length, int) and length > 4:
-                            last_hit = a + length - 1
-                            next_at = a + length
+                        if awc is not None and isinstance(awc.size, int) and awc.size > 4:
+                            last_hit = a + awc.size - 1
+                            next_at = a + awc.size
                             if next_at >= pos + len(buf):
                                 pos = next_at
                                 jumped = True
@@ -653,7 +654,7 @@ def scan_container_cached(path, progress=None, cancel=None, use_cache=True):
         try:
             with open(cf, "r", encoding="utf-8") as fh:
                 c = json.load(fh)
-            if c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and c.get("v") == 6:
+            if c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and c.get("v") == 7:
                 for it in c["items"]:
                     it["path"] = path          # the archive may have been moved/renamed since the scan
                 add_groups(c["items"])
@@ -664,7 +665,7 @@ def scan_container_cached(path, progress=None, cancel=None, use_cache=True):
     add_groups(items)
     try:
         with open(cf, "w", encoding="utf-8") as fh:
-            json.dump({"v": 6, "path": path, "size": st.st_size, "mtime": int(st.st_mtime),
+            json.dump({"v": 7, "path": path, "size": st.st_size, "mtime": int(st.st_mtime),
                        "total": total, "items": items}, fh)
     except OSError:
         pass

@@ -666,7 +666,7 @@ class App(tk.Tk):
                 return None
             with open(cf, "r", encoding="utf-8") as fh:
                 c = json.load(fh)
-            if c.get("v") != 1 or c.get("fp") != self._station_fp(path):
+            if c.get("v") != 2 or c.get("fp") != self._station_fp(path):
                 return None
             data = c.get("data")
             if data is None:
@@ -693,7 +693,7 @@ class App(tk.Tk):
         try:
             cf = self._station_cache_path(path)
             with open(cf, "w", encoding="utf-8") as fh:
-                json.dump({"v": 1, "fp": self._station_fp(path), "data": data}, fh, separators=(",", ":"))
+                json.dump({"v": 2, "fp": self._station_fp(path), "data": data}, fh, separators=(",", ":"))
         except OSError:
             pass
 
