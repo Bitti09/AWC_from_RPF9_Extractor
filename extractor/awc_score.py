@@ -40,7 +40,7 @@ import awc_core as core
 import awc_gamedata as gamedata
 from awc_names import STREAM_ID_MASK
 
-VERSION = 8                                  # of the cached catalog
+VERSION = 9                                  # of the cached catalog
 RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
@@ -293,9 +293,11 @@ def find_banks(path, wanted, progress=None, cancel=None):
                                     continue
                                 g.seek(at + fmt[0])
                                 form = g.read(30)
-                                samples, rate, codec, channels = _u32(form, 0), struct.unpack_from("<H", form, 8)[0], form[28], form[29]
+                                samples, rate, headroom, codec, channels = (
+                                    _u32(form, 0), struct.unpack_from("<H", form, 8)[0],
+                                    struct.unpack_from("<H", form, 10)[0], form[28], form[29])
                                 if codec == 0x0B and rate == RATE and channels in (1, 2):
-                                    streams.append((sid, at + data[0], data[1], samples // channels, channels, stream_idx, at))
+                                    streams.append((sid, at + data[0], data[1], samples // channels, channels, stream_idx, at, headroom))
                             if streams:
                                 out.append((at, streams))
                 i = buf.find(b"ADAT", i + 1)
@@ -306,12 +308,12 @@ def find_banks(path, wanted, progress=None, cancel=None):
 
 
 def locate(waves, banks):
-    """{(bank hash, stream hash): (data position, size, frames, channels, sid, stream_idx, bank_at)}: which container
+    """{(bank hash, stream hash): (data position, size, frames, channels, sid, stream_idx, bank_at, headroom)}: which container
     each bank hash means is told by the streams it holds (several banks can hold a stream of the same ID)."""
     holders = collections.defaultdict(list)
     for at, streams in banks:
-        for sid, data, size, frames, channels, stream_idx, bank_at in streams:
-            holders[sid & STREAM_ID_MASK].append((at, (data, size, frames, channels, sid, stream_idx, bank_at)))
+        for sid, data, size, frames, channels, stream_idx, bank_at, headroom in streams:
+            holders[sid & STREAM_ID_MASK].append((at, (data, size, frames, channels, sid, stream_idx, bank_at, headroom)))
     votes = collections.defaultdict(collections.Counter)
     for bank, stream in waves:
         for at, _src in holders.get(stream & STREAM_ID_MASK, ()):
@@ -395,7 +397,7 @@ def _section_data(sec, places):
             clips.append([src[0], src[1], src[2], src[3], int(c["loop"]), c["stem"], round(c["from"] * beat, 4),
                           round(c["until"] * beat, 4) if c["until"] else 0,
                           c.get("fade_in", 0), c.get("fade_out", 0),
-                          src[4], src[5], src[6], c["wave"][0]])
+                          src[4], src[5], src[6], c["wave"][0], src[7]])
     if sec["follow"]:
         seconds = sec["follow"][0] * beat
         clips = [c for c in clips if c[6] < seconds]
@@ -419,11 +421,12 @@ def timeline(parts):
             begin = starts[i] + c[6]
             if c[4]:                                             # a loop fills its time in the section
                 length = starts[i] + min(c[7] or part["sec"], part["sec"]) - begin
-            else:                                                # played once: until its end, or the layer gets news
+            else:                                                # played once: until its end, or a later section plays a new clip on this layer
                 length = c[2] / float(RATE)
                 if c[7]:
                     length = min(length, c[7] - c[6])
-                later = next((starts[j] for j in range(i + 1, len(parts)) if c[5] in parts[j]["listed"]), None)
+                later = next((starts[j] + nc[6] for j in range(i + 1, len(parts))
+                              for nc in parts[j]["clips"] if nc[5] == c[5]), None)
                 if later is not None:
                     length = min(length, later - begin)
             if length > 0.001 and c[2]:
@@ -565,6 +568,7 @@ def piece_streams(piece):
             snum = c[11] if len(c) >= 13 else None
             bank_at = c[12] if len(c) >= 13 else None
             bank_hash = c[13] if len(c) >= 14 else None
+            headroom = c[14] if len(c) >= 15 else 0
             seen[pos] = {
                 "num": snum,
                 "id": "%08X" % sid if sid is not None else "",
@@ -573,6 +577,7 @@ def piece_streams(piece):
                 "sec": c[2] / float(RATE) if c[2] else 0.0,
                 "bank": ("0x%X" % bank_at) if bank_at is not None else ("0x%X" % pos),
                 "bank_hash": "%08X" % bank_hash if bank_hash is not None else "",
+                "headroom": headroom,
                 "pos": pos,
                 "size": c[1],
             }
@@ -600,7 +605,8 @@ def extract_stream(path, stream_info, out, cancel=None, fmt="opus", ffmpeg=None,
                 tags={layer_i: tags} if (ext == "opus" and tags) else None)
         else:
             with open(path, "rb") as rpf:
-                _write_stream(rpf, stream_info["pos"], stream_info["size"], tmp if ext == "opus" else raw)
+                _write_stream(rpf, stream_info["pos"], stream_info["size"], tmp if ext == "opus" else raw,
+                              headroom=stream_info.get("headroom", 0))
         if ext != "opus":
             extra = [x for k, v in (tags or {}).items() if v for x in ("-metadata", "%s=%s" % (k, v))]
             _run([ffmpeg, "-v", "error", "-y", "-threads", "1", "-i", raw]
@@ -747,11 +753,12 @@ def find_ffmpeg():
     return shutil.which("ffmpeg")
 
 
-def _write_stream(rpf, position, size, out):
-    """One bank stream as an Ogg Opus file (the packets 1:1)."""
+def _write_stream(rpf, position, size, out, headroom=0):
+    """One bank stream as an Ogg Opus file (the packets 1:1), applying 0x76 headroom attenuation via OpusHead output_gain."""
     rpf.seek(position)
     data = rpf.read(size)
-    writer = core.OggOpusWriter(out, 0x5343, RATE)
+    gain_q78 = int(round(-headroom / 100.0 * 256.0)) if headroom else 0
+    writer = core.OggOpusWriter(out, 0x5343, RATE, output_gain=gain_q78)
     try:
         for unit in range(0, len(data), UNIT):
             block = data[unit:unit + UNIT]
@@ -880,15 +887,15 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
     """Extract and decode all unique clips of `piece` to 48 kHz 16-bit stereo PCM in `work`.
 
     Returns (sources, audio) where sources is {data_pos: (idx, size, frames)} and audio(pos) -> bytes."""
-    sources = {}                                             # data position -> (number, size, frames)
+    sources = {}                                             # data position -> (number, size, frames, headroom)
     for part in piece["parts"]:
         for c in part["clips"]:
-            sources.setdefault(c[0], (len(sources), c[1], c[2]))
+            sources.setdefault(c[0], (len(sources), c[1], c[2], c[14] if len(c) >= 15 else 0))
     _need_space(work, FRAME * sum(v[2] for v in sources.values()))
     with open(path, "rb") as rpf:
-        for position, (i, size, _frames) in sources.items():
+        for position, (i, size, _frames, headroom) in sources.items():
             _cancelled(cancel)
-            _write_stream(rpf, position, size, os.path.join(work, "w%d.opus" % i))
+            _write_stream(rpf, position, size, os.path.join(work, "w%d.opus" % i), headroom=headroom)
     workers = worker_count()
     n_src = len(sources)
     batch_size = max(1, min(16, (n_src + workers - 1) // workers)) if n_src else 1
@@ -918,7 +925,7 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
 
     @functools.lru_cache(maxsize=48)                         # some pieces use hundreds of recordings
     def audio(position):
-        i, _size, frames = sources[position]
+        i, _size, frames, _hr = sources[position]
         with open(os.path.join(work, "w%d.pcm" % i), "rb") as fh:
             data = fh.read(FRAME * frames)                   # the exact length: the packets cover a little more
         return data + bytes(FRAME * frames - len(data))
@@ -929,13 +936,13 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
 def predecode_clips(path, pieces, pcm_dir, ffmpeg, cancel=None):
     """Extract (in offset-sorted sequential order) and batch-decode all unique clips of `pieces` into `pcm_dir`
     as `c_<pos>.pcm`. Already-decoded clips in `pcm_dir` are skipped. Returns {pos: frames}."""
-    unique = {}                                                  # data_pos -> (size, frames)
+    unique = {}                                                  # data_pos -> (size, frames, headroom)
     for p in pieces:
         if p.get("copy"):
             continue
         for part in p.get("parts", []):
             for c in part["clips"]:
-                unique.setdefault(c[0], (c[1], c[2]))
+                unique.setdefault(c[0], (c[1], c[2], c[14] if len(c) >= 15 else 0))
     if not unique:
         return {}
     os.makedirs(pcm_dir, exist_ok=True)
@@ -945,8 +952,8 @@ def predecode_clips(path, pieces, pcm_dir, ffmpeg, cancel=None):
     with open(path, "rb") as rpf:
         for pos in missing:
             _cancelled(cancel)
-            size, _frames = unique[pos]
-            _write_stream(rpf, pos, size, os.path.join(pcm_dir, "c_%d.opus" % pos))
+            size, _frames, headroom = unique[pos]
+            _write_stream(rpf, pos, size, os.path.join(pcm_dir, "c_%d.opus" % pos), headroom=headroom)
     workers = worker_count()
     batch_size = max(1, min(32, (len(missing) + workers - 1) // workers))
     batches = [missing[i:i + batch_size] for i in range(0, len(missing), batch_size)]

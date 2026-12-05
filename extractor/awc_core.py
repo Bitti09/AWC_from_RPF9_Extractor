@@ -218,11 +218,12 @@ def opus_packet_samples(pkt):
 class OggOpusWriter:
     """Writes Opus packets 1:1 into an Ogg file (headers are created on the first packet)."""
 
-    def __init__(self, path, serial, sample_rate=48000, tags=None):
+    def __init__(self, path, serial, sample_rate=48000, tags=None, output_gain=0):
         self.tags = tags or {}
         self.fh = open(path, "wb")
         self.serial = serial
         self.rate = sample_rate
+        self.output_gain = max(-32768, min(32767, int(output_gain)))
         self.seq = 0
         self.granule = 0
         self.pending = []
@@ -250,7 +251,7 @@ class OggOpusWriter:
     def add(self, pkt):
         if not self.started:
             channels = 2 if (pkt[0] & 4) else 1
-            head = b"OpusHead" + struct.pack("<BBHIhB", 1, channels, 312, self.rate, 0, 0)
+            head = b"OpusHead" + struct.pack("<BBHIhB", 1, channels, 312, self.rate, self.output_gain, 0)
             items = [("%s=%s" % (k, v)).encode("utf-8") for k, v in self.tags.items() if v]
             tags = (b"OpusTags" + struct.pack("<I", 7) + b"AWCTool" + struct.pack("<I", len(items))
                     + b"".join(struct.pack("<I", len(i)) + i for i in items))
