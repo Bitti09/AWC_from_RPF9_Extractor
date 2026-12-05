@@ -509,6 +509,7 @@ class App(tk.Tk):
         except InterruptedError:
             self.q.put(("done", "st_scan_cancelled", {}))
         except Exception as e:  # noqa: BLE001
+            core.log_exc("scan_files", e)
             self.q.put(("done", "st_scan_error", {"e": e}))
 
     def _add_containers(self, res, files):
@@ -634,6 +635,7 @@ class App(tk.Tk):
             try:
                 data = self._stations_read(path, c["items"], titles, cancel=lambda p=path: p not in self.containers)
             except Exception as e:  # noqa: BLE001  (an archive without this config keeps the view by position)
+                core.log_exc("read_stations " + path, e)
                 self.q.put(("status", str(e)))
                 data = None
             self.q.put(("stations", path, data))
@@ -753,7 +755,8 @@ class App(tk.Tk):
             pieces = score.load(path, progress=progress, cancel=lambda: path not in self.containers)
         except InterruptedError:
             return
-        except Exception:  # noqa: BLE001  (an archive without a score simply gets no such folder)
+        except Exception as e:  # noqa: BLE001  (an archive without a score simply gets no such folder)
+            core.log_exc("load_score " + path, e)
             pieces = []
         self.q.put(("score", path, pieces))
 
@@ -1104,6 +1107,7 @@ class App(tk.Tk):
         except ImportError:
             err = tr("dlg_icons_pillow")
         except Exception as e:  # noqa: BLE001
+            core.log_exc("read_icons", e)
             err = str(e)
         self.q.put(("icons", n, err, report, bool(pools)))
 
@@ -1660,6 +1664,7 @@ class App(tk.Tk):
         except InterruptedError:
             self.q.put(("done", "st_cancelled", {}))
         except Exception as e:  # noqa: BLE001
+            core.log_exc("extract", e)
             self.q.put(("error", str(e)))
 
     def _run_converts(self, converts, done, span):
@@ -1808,6 +1813,7 @@ class App(tk.Tk):
         except InterruptedError:
             self.q.put(("done", "st_cancelled", {}))
         except Exception as e:  # noqa: BLE001
+            core.log_exc("play", e)
             self.q.put(("error", str(e)))
 
     def toggle_play(self):

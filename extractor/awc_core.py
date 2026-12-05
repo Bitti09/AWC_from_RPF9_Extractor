@@ -27,12 +27,57 @@ class AwcError(Exception):
 
 _WIN_JOB = None
 _LOG_FH = None
+_LOG_LOCK = None
+
+
+def log_info(msg):
+    """Write a timestamped informational line to %APPDATA%\\AWC-Tool\\<app>.log."""
+    fh = _LOG_FH
+    if fh is None:
+        return
+    try:
+        import datetime
+        ts = datetime.datetime.now().isoformat(timespec="seconds")
+        line = "[%s] [INFO] %s\n" % (ts, msg)
+        if _LOG_LOCK is not None:
+            with _LOG_LOCK:
+                fh.write(line)
+                fh.flush()
+        else:
+            fh.write(line)
+            fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def log_exc(context, exc=None):
+    """Write a timestamped error + full traceback to %APPDATA%\\AWC-Tool\\<app>.log."""
+    fh = _LOG_FH
+    if fh is None:
+        return
+    try:
+        import datetime
+        import traceback
+        ts = datetime.datetime.now().isoformat(timespec="seconds")
+        tb = traceback.format_exc()
+        if tb.strip() == "NoneType: None" and exc is not None:
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        block = "\n[%s] [ERROR] %s:\n%s" % (ts, context, tb)
+        if _LOG_LOCK is not None:
+            with _LOG_LOCK:
+                fh.write(block)
+                fh.flush()
+        else:
+            fh.write(block)
+            fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def setup_logging(app_name="AWC-Tool"):
     """Log uncaught exceptions, thread exceptions, Tkinter stderr tracebacks, and hard C crashes
     (via faulthandler) to %APPDATA%\\AWC-Tool\\<app_name>.log."""
-    global _LOG_FH
+    global _LOG_FH, _LOG_LOCK
     if _LOG_FH is not None:
         return
     try:
@@ -52,8 +97,10 @@ def setup_logging(app_name="AWC-Tool"):
                 pass
         fh = open(log_path, "a", encoding="utf-8", buffering=1)
         _LOG_FH = fh
-        fh.write("\n=== %s started %s (PID %d) ===\n" % (
-            app_name, datetime.datetime.now().isoformat(timespec="seconds"), os.getpid()))
+        _LOG_LOCK = threading.Lock()
+        fh.write("\n=== %s started %s (PID %d, Python %s, frozen=%s) ===\n" % (
+            app_name, datetime.datetime.now().isoformat(timespec="seconds"), os.getpid(),
+            sys.version.split()[0], getattr(sys, "frozen", False)))
         try:
             faulthandler.enable(file=fh, all_threads=True)
         except Exception:  # noqa: BLE001

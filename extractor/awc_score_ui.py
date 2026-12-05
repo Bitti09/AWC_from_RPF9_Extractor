@@ -15,6 +15,7 @@ import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
 
+import awc_core as core
 import awc_score as score
 from awc_i18n import tr
 
@@ -336,8 +337,10 @@ class ScoreWindow(tk.Toplevel):
         )
         try:
             if not os.path.isfile(dst):
+                core.log_info("score_ui.play_stream: %s [%s]" % (piece["title"], s["stem"]))
                 score.extract_stream(self.archive.get().strip(), s, dst)
         except Exception as e:  # noqa: BLE001
+            core.log_exc("score_ui.play_stream", e)
             messagebox.showerror(tr("err_title"), str(e), parent=self)
             return
         self.preview_dur[key] = s["sec"]
@@ -418,6 +421,7 @@ class ScoreWindow(tk.Toplevel):
             except (InterruptedError, android.Cancelled):
                 self.q.put(("done", tr("st_cancelled")))
             except Exception as e:  # noqa: BLE001
+                core.log_exc("score_ui.worker", e)
                 self.q.put(("error", str(e)))
         threading.Thread(target=run, daemon=True).start()
 
