@@ -37,6 +37,7 @@ import awc_names as names  # noqa: E402
 import awc_score as score  # noqa: E402
 import awc_speech as speech  # noqa: E402
 import awc_texts as texts  # noqa: E402
+import awc_theme as theme  # noqa: E402
 from awc_core import AwcError, AwcFile, AwcRef  # noqa: E402
 from awc_i18n import LANGUAGES, tr  # noqa: E402
 
@@ -186,6 +187,11 @@ class App(tk.Tk):
 
         self._build()
         self.retranslate()
+        saved_theme = awc_i18n.get_setting("theme", "system")
+        if saved_theme not in theme.THEMES:
+            saved_theme = "system"
+        self.theme_box.current(theme.THEMES.index(saved_theme))
+        theme.apply(self, saved_theme)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(100, self._poll)
         self.after(200, self._tick)
@@ -223,6 +229,9 @@ class App(tk.Tk):
         idx = self.fmt.current()
         self.fmt.config(values=[tr("fmt_" + f) for f in FORMAT_IDS])
         self.fmt.current(idx if idx >= 0 else 0)
+        tidx = self.theme_box.current()
+        self.theme_box.config(values=[tr("theme_" + t) for t in theme.THEMES])
+        self.theme_box.current(tidx if tidx >= 0 else 0)
         self._set_play_btn()
         self.status.config(text=tr(self._status[0], **self._status[1]))
         if self.cur:
@@ -332,6 +341,12 @@ class App(tk.Tk):
         awc_i18n.save_lang(code)
         self.retranslate()
 
+    def change_theme(self, _e=None):
+        idx = self.theme_box.current()
+        mode = theme.THEMES[idx if 0 <= idx < len(theme.THEMES) else 0]
+        awc_i18n.set_setting("theme", mode)
+        theme.apply(self, mode)
+
     # ------------------------------------------------------------------ GUI
     def _build(self):
         pad = {"padx": 8, "pady": 4}
@@ -347,12 +362,17 @@ class App(tk.Tk):
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
         self._reg(ttk.Button(top, command=self.open_score), "text", "btn_score").pack(side="left")
         self._reg(ttk.Button(top, command=self.open_archive), "text", "btn_rpf").pack(side="left", padx=(6, 0))
-        # language switch (right side)
+        # language and theme switches (right side)
         self.lang_box = ttk.Combobox(top, values=list(LANGUAGES.values()), state="readonly", width=10)
         self.lang_box.current(list(LANGUAGES).index(awc_i18n.get_lang()))
         self.lang_box.pack(side="right")
         self.lang_box.bind("<<ComboboxSelected>>", self.change_language)
-        self._reg(ttk.Label(top), "text", "lbl_language").pack(side="right", padx=(12, 4))
+        self._reg(ttk.Label(top), "text", "lbl_language").pack(side="right", padx=(10, 4))
+        self.theme_box = ttk.Combobox(top, values=[tr("theme_" + t) for t in theme.THEMES], state="readonly", width=8)
+        self.theme_box.current(0)
+        self.theme_box.pack(side="right")
+        self.theme_box.bind("<<ComboboxSelected>>", self.change_theme)
+        self._reg(ttk.Label(top), "text", "lbl_theme").pack(side="right", padx=(10, 4))
         self.lbl_count = ttk.Label(top, text="")
         self.lbl_count.pack(side="right", padx=8)
 
@@ -1098,6 +1118,7 @@ class App(tk.Tk):
         m.add_command(label=tr("ctx_rename"), command=lambda: self.rename_group(iid))
         if self._gname(self.nodes[iid][1][0], self.nodes[iid][1][1]):
             m.add_command(label=tr("ctx_clear_name"), command=lambda: self.rename_group(iid, clear=True))
+        theme.style_menu(m)
         m.tk_popup(e.x_root, e.y_root)
 
     def rename_group(self, iid, clear=False):
@@ -1145,6 +1166,7 @@ class App(tk.Tk):
         ttk.Button(row, text=tr("btn_cancel"), command=dlg.destroy).pack(side="left", padx=4)
         dlg.bind("<Return>", ok)
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        theme.style_window(dlg)
         cb.focus_set()
         dlg.grab_set()
         self.wait_window(dlg)

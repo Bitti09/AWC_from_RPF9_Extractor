@@ -10,6 +10,7 @@ from collections import Counter
 from tkinter import filedialog, messagebox, ttk
 
 import awc_rpf as rpf
+import awc_theme as theme
 from awc_i18n import tr
 
 PAGE = 1000                  # rows below one row; more are split into ranges, filled when opened
@@ -54,6 +55,7 @@ class ArchiveWindow(tk.Toplevel):
         self.archive = tk.StringVar(value=default_archive(app))
         self.use_cache = tk.BooleanVar(value=True)
         self._build()
+        theme.style_window(self)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self._timer = self.after(150, self._poll)
         if self.archive.get() and os.path.isfile(rpf.cache_file(self.archive.get())):

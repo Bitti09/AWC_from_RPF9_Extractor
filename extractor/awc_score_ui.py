@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 import awc_core as core
 import awc_names as names
 import awc_score as score
+import awc_theme as theme
 from awc_i18n import tr
 
 try:
@@ -94,6 +95,7 @@ class ScoreWindow(tk.Toplevel):
         self.fmt = tk.StringVar(value=tr("score_fmt_opus"))
         self.stems_only = tk.BooleanVar(value=False)
         self._build()
+        theme.style_window(self)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.after(150, self._poll)
         if self.archive.get():
