@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, simpledialog, ttk
