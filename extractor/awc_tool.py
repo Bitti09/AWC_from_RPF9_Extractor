@@ -361,6 +361,7 @@ class App(tk.Tk):
         self.btn_scan_cancel.pack(side="left")
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
         self._reg(ttk.Button(top, command=self.open_score), "text", "btn_score").pack(side="left")
+        self._reg(ttk.Button(top, command=self.open_missions), "text", "score_btn_missions").pack(side="left", padx=(6, 0))
         self._reg(ttk.Button(top, command=self.open_archive), "text", "btn_rpf").pack(side="left", padx=(6, 0))
         # language and theme switches (right side)
         self.lang_box = ttk.Combobox(top, values=list(LANGUAGES.values()), state="readonly", width=10)
@@ -480,6 +481,10 @@ class App(tk.Tk):
     def open_score(self):
         import awc_score_ui  # noqa: PLC0415
         awc_score_ui.open_window(self)
+
+    def open_missions(self):
+        import awc_mission_ui  # noqa: PLC0415
+        awc_mission_ui.open_window(self)
 
     def open_archive(self):
         import awc_rpf_ui  # noqa: PLC0415

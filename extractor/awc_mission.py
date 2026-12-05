@@ -313,8 +313,12 @@ def _parse_spark(text: str) -> tuple[int, list[int]]:
     return call_sites, ordered
 
 
-def suggest_branches(sub_pieces: list) -> list[dict]:
+def suggest_branches(sub_pieces: list, matched_events: list | None = None) -> list[dict]:
     """Build suggested branch playlists from a mission subgroup's score.json pieces.
+
+    matched_events is completely optional: when provided, its trigger order is used
+    as an ordering hint for same-BPM pieces; when omitted, pieces are ordered
+    purely from score.json metadata.
 
     Returns a list of {"label": str, "items": [piece_name | "_SILENCE_"]}.
     """
@@ -323,7 +327,7 @@ def suggest_branches(sub_pieces: list) -> list[dict]:
 
     def _role(name: str) -> str:
         u = name.upper()
-        if any(k in u for k in ("ENDING", "OUTRO", "COMPLETE", "PASS", "WIN")):
+        if any(k in u for k in ("ENDING", "OUTRO", "COMPLETE", "WIN")):
             return "ending"
         if any(k in u for k in ("CAUGHT", "SPOTTED", "ALERT", "ALARM", "WANTED", "CHASE", "COPS_LOST", "LOSE_COPS")):
             return "caught"
@@ -333,10 +337,46 @@ def suggest_branches(sub_pieces: list) -> list[dict]:
             return "alt"
         if any(k in u for k in ("INTRO", "START", "SURPRISED", "APPROACH")):
             return "opening"
+        if "PASSED_" in u or "PASS_" in u:
+            return "post_main"
         return "main"
 
-    # Sort pieces by BPM group (preserve first-seen BPM order, then logical role)
-    role_order = {"opening": 0, "main": 1, "transition": 2, "alt": 3, "caught": 4, "ending": 5}
+    # Optional trigger-order hint from matched_events: [(hash, event_name, sub), ...]
+    ev_order = []
+    if matched_events:
+        for idx, (_h, ev_name, _sub) in enumerate(matched_events):
+            ev_order.append((idx, ev_name.upper()))
+
+    def _event_rank(piece_name: str) -> int:
+        if not ev_order:
+            return 999
+        u = piece_name.upper()
+        # Exact match first
+        for idx, ev in ev_order:
+            if ev == u:
+                return idx
+        # Token overlap (ignoring common prefix tokens and generic TS/A/B)
+        p_toks = {t for t in u.split("_") if len(t) >= 3 and t not in ("TS", "OS", "MA", "LOOP", "SONG")}
+        best = 999
+        for idx, ev in ev_order:
+            e_toks = {t for t in ev.split("_") if len(t) >= 3 and t not in ("START", "STOP", "FAIL", "RESTART")}
+            # Direct stem/keyword match (e.g. GET_IN_CAR -> HIDING_IN_CAR, ESCAPE -> SONG_A)
+            if p_toks & e_toks:
+                best = min(best, idx)
+                continue
+            if "SONG" in u and "ESCAPE" in ev:
+                best = min(best, idx)
+            elif "HIDING" in u and "CAR" in ev:
+                best = min(best, idx)
+            elif "CHECKPOINT" in u and "CHECKPOINT" in ev:
+                best = min(best, idx)
+        return best
+
+    # Sort pieces by BPM group (preserve first-seen BPM order, then logical role + optional event order)
+    role_order = {
+        "opening": 0, "main": 1, "post_main": 2, "transition": 3,
+        "alt": 4, "caught": 5, "ending": 6,
+    }
     bpm_groups = []
     bpm_map = {}
     for p in sub_pieces:
@@ -346,13 +386,23 @@ def suggest_branches(sub_pieces: list) -> list[dict]:
             bpm_groups.append(bpm)
         bpm_map[bpm].append(p)
 
+    def _sort_grp(grp: list) -> list:
+        return sorted(
+            grp,
+            key=lambda p: (
+                role_order[_role(p["name"])],
+                _event_rank(p["name"]),
+                0 if "SONG" in p["name"].upper() else (1 if "HIDING" in p["name"].upper() or "CAR" in p["name"].upper() else 2),
+                p["name"],
+            ),
+        )
+
     # Full chronological sequence across all pieces (with 2s pause on BPM change)
     full_seq = []
     for gi, bpm in enumerate(bpm_groups):
         if gi > 0:
             full_seq.append("_SILENCE_")
-        grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
-        full_seq.extend(p["name"] for p in grp)
+        full_seq.extend(p["name"] for p in _sort_grp(bpm_map[bpm]))
 
     branches = [{"label": "All Pieces (Full Sequence)", "items": full_seq}]
 
@@ -364,8 +414,8 @@ def suggest_branches(sub_pieces: list) -> list[dict]:
     if has_caught and has_main:
         main_seq = []
         caught_seq = []
-        for gi, bpm in enumerate(bpm_groups):
-            grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
+        for bpm in bpm_groups:
+            grp = _sort_grp(bpm_map[bpm])
             m_items = [p["name"] for p in grp if _role(p["name"]) not in ("caught", "alt")]
             c_items = [p["name"] for p in grp if _role(p["name"]) in ("opening", "transition", "caught", "ending")]
             if m_items:
@@ -382,10 +432,9 @@ def suggest_branches(sub_pieces: list) -> list[dict]:
             branches.append({"label": "Branch 2 — Caught / Alert Path", "items": caught_seq})
 
     if has_alt and len(branches) >= 1:
-        # Alt variant swapping standard for alt where present
         alt_seq = []
-        for gi, bpm in enumerate(bpm_groups):
-            grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
+        for bpm in bpm_groups:
+            grp = _sort_grp(bpm_map[bpm])
             a_items = [p["name"] for p in grp if _role(p["name"]) != "caught"]
             if a_items:
                 if alt_seq:
@@ -488,7 +537,7 @@ def scan_script_folder(
 
         top_sub = max(sub_counts.items(), key=lambda kv: kv[1])[0] if sub_counts else ""
         sub_pieces = sub_to_pieces.get(top_sub, []) if top_sub else []
-        branches = suggest_branches(sub_pieces) if sub_pieces else []
+        branches = suggest_branches(sub_pieces, matched_events) if sub_pieces else []
 
         missions.append({
             "id": sid_low,

@@ -2,6 +2,7 @@
 against loaded score.json pieces, inspect music events and suggested branches,
 export Markdown reports, and render chaptered Ogg Opus branch mixes.
 """
+import json
 import os
 import queue
 import threading
@@ -9,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import awc_mission as mission
+import awc_score as score
 import awc_theme as theme
 from awc_i18n import tr
 
@@ -23,10 +25,29 @@ def _safe(name: str) -> str:
     return out[:90] or "mix"
 
 
+def _load_score_state(app) -> tuple[str, list]:
+    """Return (audio_rpf_path, pieces) from an open ScoreWindow or cached score.json."""
+    sw = getattr(app, "score_window", None)
+    if sw is not None and sw.winfo_exists() and getattr(sw, "pieces", None):
+        return sw.archive.get().strip(), list(sw.pieces)
+    cache = score.cache_path()
+    if os.path.isfile(cache):
+        try:
+            with open(cache, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            pieces = data.get("pieces") or []
+            rpf_path = data.get("path") or ""
+            if pieces:
+                return rpf_path, pieces
+        except (OSError, ValueError):
+            pass
+    return "", []
+
+
 class MissionMixWindow(tk.Toplevel):
-    def __init__(self, score_win):
-        super().__init__(score_win)
-        self.score_win = score_win
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
         self.title(tr("mm_title"))
         self.geometry("1120x720")
         self.minsize(880, 560)
@@ -40,15 +61,18 @@ class MissionMixWindow(tk.Toplevel):
         self.only_matched = tk.BooleanVar(value=True)
         self.branch_var = tk.StringVar()
 
+        self.audio_rpf, self.score_pieces = _load_score_state(app)
         self.scan_result = None
         self.missions = []
         self.row_map = {}           # tree iid -> mission dict
         self.cur_mission = None
         self.cur_sequence = []      # list[str]: piece names or "_SILENCE_"
-        self.pieces_by_name = {p["name"]: p for p in score_win.pieces if p.get("name")}
+        self.pieces_by_name = {p["name"]: p for p in self.score_pieces if p.get("name")}
 
         self._build()
         theme.style_window(self)
+        if not self.score_pieces:
+            self.status.config(text=tr("score_pick"))
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(120, self._poll)
 
@@ -192,12 +216,13 @@ class MissionMixWindow(tk.Toplevel):
         if not folder or not os.path.isdir(folder):
             messagebox.showwarning(tr("mm_title"), tr("mm_need_dir"), parent=self)
             return
-        self.pieces_by_name = {p["name"]: p for p in self.score_win.pieces if p.get("name")}
+        self.audio_rpf, self.score_pieces = _load_score_state(self.app)
+        self.pieces_by_name = {p["name"]: p for p in self.score_pieces if p.get("name")}
         self.cancel.clear()
         self._set_busy(True)
         self.bar["value"] = 0.0
         names_path = self.names_file.get().strip() or None
-        pieces = list(self.score_win.pieces)
+        pieces = list(self.score_pieces)
 
         def worker():
             try:
@@ -330,7 +355,10 @@ class MissionMixWindow(tk.Toplevel):
         if not self.cur_mission or not self.cur_sequence:
             messagebox.showwarning(tr("mm_title"), tr("mm_need_branch"), parent=self)
             return
-        audio_rpf = self.score_win.archive.get().strip()
+        audio_rpf = self.audio_rpf
+        if not audio_rpf or not os.path.isfile(audio_rpf):
+            audio_rpf, _ = _load_score_state(self.app)
+            self.audio_rpf = audio_rpf
         if not audio_rpf or not os.path.isfile(audio_rpf):
             messagebox.showwarning(tr("mm_title"), tr("score_pick"), parent=self)
             return
@@ -350,7 +378,7 @@ class MissionMixWindow(tk.Toplevel):
         seq = list(self.cur_sequence)
         title = f"{m['score_sub'] or m['name'] or m['id']} — {self.branch_var.get() or 'Mix'}"
         album = m["name"] or m["score_sub"] or m["id"]
-        ffmpeg = getattr(self.score_win.app, "ffmpeg", None)
+        ffmpeg = getattr(self.app, "ffmpeg", None)
 
         self.cancel.clear()
         self._set_busy(True)
@@ -421,3 +449,14 @@ class MissionMixWindow(tk.Toplevel):
     def _close(self):
         self.cancel.set()
         self.destroy()
+
+
+def open_window(app):
+    """One mission mixes window at a time."""
+    win = getattr(app, "mission_window", None)
+    if win is not None and win.winfo_exists():
+        win.lift()
+        win.focus_set()
+        return win
+    app.mission_window = MissionMixWindow(app)
+    return app.mission_window
