@@ -24,34 +24,38 @@ BAD_CHARS = '<>:"/\\|?*'
 STREAM_ID_MASK = 0x1FFFFFFF   # an AWC stream ID is the name hash with the top 3 bits cleared
 
 
-def joaat(text):
-    """Jenkins one-at-a-time hash of the lower-cased text (as used by RAGE for names).
-
-    Works on the latin-1 bytes (a non-ASCII character is one byte, e.g. 'é' = 0xE9), like the other RAGE
-    tooling; UTF-8 would give a hash that no stream ID matches.
-    """
-    h = 0
-    for b in text.lower().encode("latin-1", "replace"):
+def joaat_update(h, raw):
+    """Feed raw bytes into a running Jenkins one-at-a-time hash state."""
+    for b in raw:
         h = (h + b) & 0xFFFFFFFF
         h = (h + (h << 10)) & 0xFFFFFFFF
         h ^= h >> 6
+    return h
+
+
+def joaat_finish(h):
+    """Finalize a running Jenkins one-at-a-time hash state."""
     h = (h + (h << 3)) & 0xFFFFFFFF
     h ^= h >> 11
     h = (h + (h << 15)) & 0xFFFFFFFF
     return h
 
 
+def joaat(text):
+    """Jenkins one-at-a-time hash of the lower-cased text (as used by RAGE for names).
+
+    Works on the latin-1 bytes (a non-ASCII character is one byte, e.g. 'é' = 0xE9), like the other RAGE
+    tooling; UTF-8 would give a hash that no stream ID matches.
+    """
+    return joaat_finish(joaat_update(0, text.lower().encode("latin-1", "replace")))
+
+
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
 def normalized_name(text):
     """Lower-case; every run of non-alphanumeric characters becomes a single underscore."""
-    out, last = [], False
-    for ch in text.lower():
-        if ch.isalnum():
-            out.append(ch)
-            last = False
-        elif not last:
-            out.append("_")
-            last = True
-    return "".join(out).strip("_")
+    return _NON_ALNUM.sub("_", text.lower()).strip("_")
 
 
 def parse_id(text):
@@ -150,7 +154,7 @@ class NameStore:
         return "%08X" % (sid & 0xFFFFFFFF)
 
     def get(self, sid):
-        return self.tracks.get(self.key(sid))
+        return self.tracks.get(self.key(sid)) or self.tracks.get(self.key(sid & STREAM_ID_MASK))
 
     def set(self, sid, title="", artist="", station=""):
         r = _rec(title, artist, station)
@@ -174,7 +178,8 @@ class NameStore:
         known = {}                  # 29-bit stream ID -> ID as it appears in the files
         for i in known_ids:
             known.setdefault(i & STREAM_ID_MASK, i & 0xFFFFFFFF)
-        raw = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -185,7 +190,9 @@ class NameStore:
             entries = self._entries_text(text)
         matched = skipped = 0
         for sid, name_key, rec in entries:
-            if sid is None and name_key:
+            if sid is not None and known:
+                sid = known.get(sid & STREAM_ID_MASK, sid)
+            elif sid is None and name_key:
                 base = os.path.splitext(name_key)[0]
                 for cand in (name_key, name_key.replace(" ", "_"), base, normalized_name(name_key),
                              normalized_name(base)):
@@ -230,7 +237,7 @@ class NameStore:
         first = lines[0]
         delim = max(",;\t|", key=first.count)
         head = [h.strip().lower() for h in next(csv.reader([first], delimiter=delim))]
-        names = {"id", "hash", "name", "key", "title", "artist", "station", "album"}
+        names = {"id", "hash", "name", "key", "title", "artist", "station", "album", "text", "bank"}
         out = []
         if first.count(delim) >= 1 and len(names & set(head)) >= 2:
             col = {h: i for i, h in enumerate(head)}
@@ -241,13 +248,29 @@ class NameStore:
                     if i is not None and i < len(row):
                         return row[i].strip()
                 return ""
+
+            def pretty_slug(s):
+                words = [w for w in re.split(r"[_\s]+", s.strip()) if w]
+                return " ".join(w.upper() if w.lower() in {"fm", "dj", "tv", "vc"} else w.capitalize() for w in words)
+
+            def bank_station(bank):
+                m = re.search(r"core\.radiostation\.([^/\\]+?)\.rpf", bank, re.I)
+                if m:
+                    return pretty_slug(m.group(1))
+                return ""
+
             for row in csv.reader(lines[1:], delimiter=delim):
                 sid = parse_id(cell(row, "id", "hash"))
-                key = cell(row, "name", "key")
+                raw_text = cell(row, "text")
+                key = cell(row, "name", "key") or raw_text
                 title, artist = cell(row, "title"), cell(row, "artist")
                 if not title and not artist and key:
-                    artist, title = split_artist_title(key)
-                out.append((sid, key or None, _rec(title, artist, cell(row, "station", "album"))))
+                    if raw_text and "_" in raw_text and " - " not in raw_text:
+                        title = pretty_slug(raw_text)
+                    else:
+                        artist, title = split_artist_title(key)
+                station = cell(row, "station", "album") or bank_station(cell(row, "bank"))
+                out.append((sid, key or None, _rec(title, artist, station)))
         else:   # plain list: one candidate per line, e.g. "Artist - Title" or an internal name
             for ln in lines:
                 a, t = split_artist_title(ln.strip())

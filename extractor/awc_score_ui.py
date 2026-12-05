@@ -1,6 +1,8 @@
 """The score window of AWC Tool: read the game's score from audio.rpf, browse it by group and mission, listen to a
 piece, save pieces as Ogg Opus files and write the score packs for the Android app. See awc_score.
 """
+import csv
+import io
 import os
 import queue
 import shutil
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
@@ -54,13 +57,16 @@ def default_archive(app):
     return paths[0] if paths else ""
 
 
+FMT_IDS = ("opus", "flac", "wav", "mp3", "audacity")
+
+
 class ScoreWindow(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app)
         self.app = app
         self.title(tr("score_title"))
-        self.geometry("980x640")
-        self.minsize(760, 480)
+        self.geometry("1040x740")
+        self.minsize(820, 560)
         self.q = queue.Queue()
         self.cancel = threading.Event()
         self.busy = False
@@ -68,11 +74,20 @@ class ScoreWindow(tk.Toplevel):
         self.nodes = {}                    # tree row -> [pieces under it]
         self.proc = None
         self.preview = tempfile.mkdtemp(prefix="awcscore_")
+        self.preview_dur = {}              # piece id -> rendered duration in seconds
         self.wanted = None                 # the piece that should play when it is mixed
+        self.cur_piece = None
+        self.cur_path = ""
+        self.duration = 0.0
+        self.pos = 0.0
+        self.t0 = 0.0
+        self.playing = False
+        self.dragging = False
         self.archive = tk.StringVar(value=default_archive(app))
         self.search = tk.StringVar()
         self.minsec = tk.StringVar(value=str(int(score_min())))
         self.fmt = tk.StringVar(value=tr("score_fmt_opus"))
+        self.stems_only = tk.BooleanVar(value=False)
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.after(150, self._poll)
@@ -92,7 +107,7 @@ class ScoreWindow(tk.Toplevel):
         self.btn_pick.pack(side="left")
         self.btn_read = ttk.Button(top, text=tr("score_read"), command=lambda: self.read(force=True))
         self.btn_read.pack(side="left", padx=(6, 0))
-        intro = ttk.Label(self, text=tr("score_intro"), foreground="gray35", wraplength=940, justify="left")
+        intro = ttk.Label(self, text=tr("score_intro"), foreground="gray35", wraplength=980, justify="left")
         intro.pack(fill="x", padx=10)
         intro.bind("<Configure>", lambda e: intro.config(wraplength=max(200, e.width - 8)))
         flt = ttk.Frame(self)
@@ -101,12 +116,14 @@ class ScoreWindow(tk.Toplevel):
         ttk.Entry(flt, textvariable=self.search, width=30).pack(side="left", padx=6)
         ttk.Label(flt, text=tr("score_minsec")).pack(side="left", padx=(12, 4))
         ttk.Spinbox(flt, from_=0, to=600, increment=10, width=5, textvariable=self.minsec).pack(side="left")
+        self.btn_export_names = ttk.Button(flt, text=tr("score_btn_export_names"), command=self.export_names)
+        self.btn_export_names.pack(side="left", padx=(12, 0))
         self.lbl_count = ttk.Label(flt, text="")
         self.lbl_count.pack(side="right")
         for var in (self.search, self.minsec):
             var.trace_add("write", lambda *_: self._fill_soon())
 
-        self.status = ttk.Label(self, text="", anchor="w", wraplength=940, justify="left")
+        self.status = ttk.Label(self, text="", anchor="w", wraplength=980, justify="left")
         self.status.pack(side="bottom", fill="x", padx=10, pady=(2, 8))
         self.bar = ttk.Progressbar(self, maximum=1.0)
         self.bar.pack(side="bottom", fill="x", padx=8)
@@ -118,8 +135,11 @@ class ScoreWindow(tk.Toplevel):
         self.btn_all.pack(side="left", padx=6)
         ttk.Label(act, text=tr("lbl_format")).pack(side="left", padx=(6, 4))
         self.cmb_fmt = ttk.Combobox(act, textvariable=self.fmt, state="readonly", width=22,
-                                    values=(tr("score_fmt_opus"), tr("score_fmt_audacity")))
+                                    values=[tr("score_fmt_" + f) for f in FMT_IDS])
         self.cmb_fmt.pack(side="left", padx=(0, 8))
+        self.cmb_fmt.bind("<<ComboboxSelected>>", lambda _e: self._sync_fmt_widgets())
+        self.chk_stems = ttk.Checkbutton(act, text=tr("score_chk_stems"), variable=self.stems_only)
+        self.chk_stems.pack(side="left", padx=(0, 8))
         self.btn_packs = ttk.Button(act, text=tr("score_packs"), command=self.packs)
         self.btn_packs.pack(side="left")
         self.btn_cancel = ttk.Button(act, text=tr("btn_cancel"), command=self.cancel.set, state="disabled")
@@ -129,16 +149,35 @@ class ScoreWindow(tk.Toplevel):
         ttk.Label(out, text=tr("lbl_outdir")).pack(side="left")
         ttk.Entry(out, textvariable=self.app.outdir).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(out, text="…", width=3, command=self.app.pick_out).pack(side="left")
-        play = ttk.Frame(self)
-        play.pack(side="bottom", fill="x", **pad)
-        self.btn_play = ttk.Button(play, text=tr("btn_play"), width=13, command=self.play)
-        self.btn_play.pack(side="left")
-        ttk.Button(play, text=tr("btn_stop"), width=8, command=self.stop).pack(side="left", padx=4)
-        self.lbl_now = ttk.Label(play, text="", foreground="gray35")
-        self.lbl_now.pack(side="left", padx=8)
 
-        mid = ttk.Frame(self)
-        mid.pack(fill="both", expand=True, **pad)
+        pl = ttk.LabelFrame(self, text=tr("lf_player"))
+        pl.pack(side="bottom", fill="x", **pad)
+        prow = ttk.Frame(pl)
+        prow.pack(fill="x", padx=8, pady=(6, 2))
+        self.btn_play = ttk.Button(prow, text=tr("btn_play"), width=13, command=self.toggle_play)
+        self.btn_play.pack(side="left")
+        ttk.Button(prow, text=tr("btn_stop"), width=8, command=self.stop).pack(side="left", padx=4)
+        self.lbl_time = ttk.Label(prow, text="0:00 / 0:00", width=16, anchor="center")
+        self.lbl_time.pack(side="left", padx=6)
+        self.seek = ttk.Scale(prow, from_=0, to=1, orient="horizontal")
+        self.seek.pack(side="left", fill="x", expand=True)
+        self.seek.bind("<ButtonPress-1>", lambda _e: setattr(self, "dragging", True))
+        self.seek.bind("<ButtonRelease-1>", self._seek_release)
+        ttk.Label(prow, text=tr("lbl_volume")).pack(side="left", padx=(10, 4))
+        self.vol = ttk.Scale(prow, from_=0, to=100, orient="horizontal", length=100)
+        try:
+            self.vol.set(int(self.app.vol.get()))
+        except Exception:  # noqa: BLE001
+            self.vol.set(80)
+        self.vol.pack(side="left")
+        self.vol.bind("<ButtonRelease-1>", self._vol_release)
+        self.lbl_now = ttk.Label(pl, text="", foreground="gray35", anchor="w")
+        self.lbl_now.pack(fill="x", padx=10, pady=(0, 6))
+
+        paned = ttk.PanedWindow(self, orient="vertical")
+        paned.pack(fill="both", expand=True, **pad)
+
+        mid = ttk.Frame(paned)
         cols = ("len", "bpm", "parts", "name")
         self.tree = ttk.Treeview(mid, columns=cols, selectmode="extended")
         self.tree.heading("#0", text=tr("score_h_title"))
@@ -152,17 +191,56 @@ class ScoreWindow(tk.Toplevel):
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
         self.tree.bind("<Double-1>", self._double)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        paned.add(mid, weight=3)
+
+        det = ttk.LabelFrame(paned, text=tr("score_lf_details"))
+        self.lbl_det = ttk.Label(det, text=tr("score_det_empty"), foreground="gray35", anchor="w")
+        self.lbl_det.pack(fill="x", padx=8, pady=(4, 2))
+        sframe = ttk.Frame(det)
+        sframe.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        scols = ("num", "id", "stem", "ch", "dur", "bank")
+        self.stream_tree = ttk.Treeview(sframe, columns=scols, show="headings", height=5)
+        for c, key, w, anc in (
+            ("num", "score_h_stream_num", 48, "center"),
+            ("id", "score_h_stream_id", 95, "center"),
+            ("stem", "score_h_stream_name", 220, "w"),
+            ("ch", "h_ch", 65, "center"),
+            ("dur", "h_dur", 70, "center"),
+            ("bank", "score_h_stream_bank", 180, "w"),
+        ):
+            self.stream_tree.heading(c, text=tr(key))
+            self.stream_tree.column(c, width=w, anchor=anc, stretch=c in ("stem", "bank"))
+        ssb = ttk.Scrollbar(sframe, orient="vertical", command=self.stream_tree.yview)
+        self.stream_tree.configure(yscrollcommand=ssb.set)
+        self.stream_tree.pack(side="left", fill="both", expand=True)
+        ssb.pack(side="left", fill="y")
+        paned.add(det, weight=1)
 
         self._set_busy(False)
+
+    def _selected_fmt(self):
+        idx = self.cmb_fmt.current()
+        return FMT_IDS[idx if 0 <= idx < len(FMT_IDS) else 0]
+
+    def _sync_fmt_widgets(self):
+        if self.busy:
+            self.chk_stems.config(state="disabled")
+            return
+        if self._selected_fmt() == "audacity":
+            self.chk_stems.config(state="disabled")
+        else:
+            self.chk_stems.config(state="normal")
 
     def _set_busy(self, busy):
         self.busy = busy
         ready = "disabled" if busy or not self.pieces else "normal"
-        for w in (self.btn_sel, self.btn_all, self.btn_packs):
+        for w in (self.btn_sel, self.btn_all, self.btn_packs, self.btn_export_names):
             w.config(state=ready)
         for w in (self.btn_pick, self.btn_read):
             w.config(state="disabled" if busy else "normal")
         self.cmb_fmt.config(state="disabled" if busy else "readonly")
+        self._sync_fmt_widgets()
         self.btn_play.config(state="normal" if self.pieces else "disabled")
         self.btn_cancel.config(state="normal" if busy else "disabled")
 
@@ -185,10 +263,69 @@ class ScoreWindow(tk.Toplevel):
         for p in self.pieces:
             if p["sec"] < low:
                 continue
-            text = " ".join((group_name(p["group"]), p["sub"], p["title"], p["name"])).lower()
+            extra = " ".join(s["id"] + " " + s["stem"] for s in score.piece_streams(p)) if words else ""
+            text = " ".join((group_name(p["group"]), p["sub"], p["title"], p["name"], extra)).lower()
             if all(w in text for w in words):
                 out.append(p)
         return out
+
+    def _on_select(self, _e=None):
+        self.stream_tree.delete(*self.stream_tree.get_children())
+        sel = self.tree.selection()
+        if not sel or self.tree.get_children(sel[0]):
+            self.lbl_det.config(text=tr("score_det_empty"))
+            return
+        piece = self.nodes.get(sel[0], [None])[0]
+        if not piece:
+            self.lbl_det.config(text=tr("score_det_empty"))
+            return
+        streams = score.piece_streams(piece)
+        fname = os.path.basename(self.archive.get().strip()) or "audio.rpf"
+        if piece.get("copy") and piece["copy"][0].get("name"):
+            fname = "%s (%s)" % (fname, piece["copy"][0]["name"])
+        grp = "%s / %s" % (group_name(piece["group"]), piece["sub"])
+        self.lbl_det.config(text=tr("score_det_meta", grp=grp, name=piece["name"], file=fname, n=len(streams)))
+        for s in streams:
+            ch = tr("ch_stereo") if s["ch"] == 2 else (tr("ch_mono") if s["ch"] == 1 else str(s["ch"]))
+            self.stream_tree.insert("", "end", values=(
+                "" if s["num"] is None else s["num"],
+                s["id"],
+                s["stem"],
+                ch,
+                clock(s["sec"]),
+                s["bank"],
+            ))
+
+    def export_names(self):
+        pieces = self.shown()
+        if not pieces:
+            self.status.config(text=tr("score_select"))
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title=tr("score_dlg_export_names"),
+            defaultextension=".csv", initialfile="score_names.csv",
+            filetypes=[("CSV", "*.csv"), (tr("ft_all"), "*.*")],
+        )
+        if not path:
+            return
+        arch = os.path.basename(self.archive.get().strip()) or "audio.rpf"
+        try:
+            with io.open(path, "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh, delimiter=";")
+                w.writerow(["id", "group", "sub", "title", "original_name", "file", "duration", "bpm", "streams", "stream_ids"])
+                for p in pieces:
+                    streams = score.piece_streams(p)
+                    stems = ", ".join(dict.fromkeys(s["stem"] for s in streams if s["stem"]))
+                    sids = ", ".join(dict.fromkeys(s["id"] for s in streams if s["id"]))
+                    fname = p["copy"][0]["name"] if p.get("copy") and p["copy"][0].get("name") else arch
+                    w.writerow([
+                        p["id"], group_name(p["group"]), p["sub"], p["title"], p["name"],
+                        fname, clock(p["sec"]), "%g" % p["bpm"] if p["bpm"] else "", stems, sids,
+                    ])
+        except OSError as e:
+            messagebox.showerror(tr("err_title"), str(e), parent=self)
+            return
+        messagebox.showinfo(tr("score_title"), tr("score_export_names_done", n=len(pieces), path=path), parent=self)
 
     def fill(self):
         self._pending = None
@@ -261,9 +398,23 @@ class ScoreWindow(tk.Toplevel):
         row = self.tree.identify_row(e.y)
         if row and not self.tree.get_children(row):
             self.tree.selection_set(row)
-            self.play()
+            self.play(start=0.0)
 
-    def play(self):
+    def _set_play_btn(self):
+        self.btn_play.config(text=tr("btn_pause") if self.playing else tr("btn_play"))
+
+    def toggle_play(self):
+        piece = self._chosen()
+        if self.playing and (not piece or (self.cur_piece and piece["id"] == self.cur_piece["id"])):
+            self._pause()
+            return
+        if not self.playing and self.cur_piece and (not piece or piece["id"] == self.cur_piece["id"]) \
+                and self.cur_path and os.path.isfile(self.cur_path) and self.pos > 0:
+            self._start(self.cur_piece, self.cur_path, start=self.pos)
+            return
+        self.play(start=0.0)
+
+    def play(self, start=0.0):
         piece = self._chosen()
         if not piece:
             self.status.config(text=tr("score_select"))
@@ -276,7 +427,7 @@ class ScoreWindow(tk.Toplevel):
         self.wanted = piece["id"]
         dst = os.path.join(self.preview, piece["id"] + ".opus")
         if os.path.isfile(dst):
-            self._start(piece, dst)
+            self._start(piece, dst, start=start)
             return
         if self.busy:
             self.status.config(text=tr("st_wait_other"))
@@ -292,29 +443,89 @@ class ScoreWindow(tk.Toplevel):
                 os.makedirs(spare, exist_ok=True)
                 folder = self.preview = spare
             out = os.path.join(folder, piece["id"] + ".opus")
-            score.render(path, piece, out, ffmpeg, cancel=self.cancel.is_set)
-            self.q.put(("mixed", piece, out))
+            sec = score.render(path, piece, out, ffmpeg, cancel=self.cancel.is_set)
+            self.q.put(("mixed", piece, out, sec))
         self._work(job)
 
-    def _start(self, piece, path):
-        self.stop(keep=True)
-        cmd = [self.app.ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", str(int(self.app.vol.get())), path]
+    def _kill(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        self.proc = None
+
+    def _start(self, piece, path, start=0.0):
+        self._kill()
+        dur = self.preview_dur.get(piece["id"], piece["sec"])
+        if start < 0 or (dur > 0 and start >= dur - 0.2):
+            start = 0.0
+        cmd = [self.app.ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet",
+               "-ss", "%.3f" % start, "-volume", str(int(self.vol.get())), path]
         try:
             self.proc = subprocess.Popen(cmd, creationflags=NO_WINDOW)
         except OSError as e:
             messagebox.showerror("ffplay", str(e), parent=self)
             return
+        self.cur_piece = piece
+        self.cur_path = path
+        self.duration = dur
+        self.pos = start
+        self.t0 = time.monotonic()
+        self.playing = True
+        self._set_play_btn()
+        self._update_player_ui(start)
         self.lbl_now.config(text="%s – %s – %s  (%s)" % (group_name(piece["group"]), piece["sub"], piece["title"],
-                                                         clock(piece["sec"])))
+                                                         clock(dur)))
         self.status.config(text=tr("st_playing"))
+
+    def _pause(self):
+        if self.playing:
+            self.pos = min(self.duration, self.pos + time.monotonic() - self.t0)
+        self._kill()
+        self.playing = False
+        self._set_play_btn()
+        self._update_player_ui()
+        self.status.config(text=tr("st_paused"))
 
     def stop(self, keep=False):
         if not keep:
             self.wanted = None
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-        self.proc = None
-        self.lbl_now.config(text="")
+        self._kill()
+        self.playing = False
+        self.pos = 0.0
+        self._set_play_btn()
+        self._update_player_ui()
+        if not keep:
+            self.lbl_now.config(text="")
+
+    def _seek_release(self, _e):
+        self.dragging = False
+        if not self.cur_piece or not self.cur_path or self.duration <= 0:
+            return
+        target = float(self.seek.get()) * self.duration
+        self.pos = target
+        if self.playing:
+            self._start(self.cur_piece, self.cur_path, start=target)
+        else:
+            self._update_player_ui()
+
+    def _vol_release(self, _e):
+        try:
+            self.app.vol.set(self.vol.get())
+        except Exception:  # noqa: BLE001
+            pass
+        if self.playing and self.cur_piece and self.cur_path:
+            self.pos = min(self.duration, self.pos + time.monotonic() - self.t0)
+            self._start(self.cur_piece, self.cur_path, start=self.pos)
+
+    def _update_player_ui(self, cur=None):
+        cur = self.pos if cur is None else cur
+        cur = min(cur, self.duration) if self.duration else cur
+        self.lbl_time.config(text="%s / %s" % (clock(cur), clock(self.duration)))
+        if not self.dragging:
+            self.seek.set((cur / self.duration) if self.duration > 0 else 0.0)
 
     # ----------------------------------------------------------------- saving
     def extract(self, everything):
@@ -331,7 +542,9 @@ class ScoreWindow(tk.Toplevel):
             return
         out = os.path.join(self.app.outdir.get().strip(), "Score")
         path, ffmpeg = self.archive.get().strip(), self.app.ffmpeg
-        as_audacity = self.fmt.get() == tr("score_fmt_audacity")
+        fmt = self._selected_fmt()
+        as_audacity = fmt == "audacity"
+        as_stems = (not as_audacity) and bool(self.stems_only.get())
         if not ffmpeg:
             messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
             return
@@ -342,6 +555,8 @@ class ScoreWindow(tk.Toplevel):
             def one(p):
                 if self.cancel.is_set():
                     return
+                tags = {"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
+                        "COMMENT": p["name"]}
                 if as_audacity:
                     dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
                     lof = os.path.join(dst_dir, score._safe_stem(p.get("title") or p.get("name") or "project") + ".lof")
@@ -349,14 +564,18 @@ class ScoreWindow(tk.Toplevel):
                         kept[0] += 1
                     else:
                         score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set)
+                elif as_stems:
+                    dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
+                    if os.path.isdir(dst_dir) and any(f.lower().endswith("." + fmt) for f in os.listdir(dst_dir)):
+                        kept[0] += 1
+                    else:
+                        score.export_stems(path, p, dst_dir, fmt=fmt, ffmpeg=ffmpeg, cancel=self.cancel.is_set, tags=tags)
                 else:
-                    dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + ".opus")
+                    dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + "." + fmt)
                     if os.path.isfile(dst):
                         kept[0] += 1
                     else:
-                        score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set,
-                                     tags={"TITLE": p["title"], "ALBUM": "%s – %s" % (group_name(p["group"]), p["sub"]),
-                                           "COMMENT": p["name"]})
+                        score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt)
                 done[0] += 1
                 self.q.put(("count", done[0], len(pieces)))
             with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:
@@ -409,8 +628,9 @@ class ScoreWindow(tk.Toplevel):
                     self.status.config(text=tr("score_ready"))
                 elif m[0] == "mixed":
                     self._set_busy(False)
+                    self.preview_dur[m[1]["id"]] = m[3]
                     if self.wanted == m[1]["id"]:
-                        self._start(m[1], m[2])
+                        self._start(m[1], m[2], start=0.0)
                 elif m[0] in ("done", "error"):
                     self.bar["value"] = 0
                     self._set_busy(False)
@@ -419,10 +639,16 @@ class ScoreWindow(tk.Toplevel):
                         messagebox.showerror(tr("err_title"), m[1], parent=self)
         except queue.Empty:
             pass
-        if self.proc and self.proc.poll() is not None:
-            self.proc = None
-            self.lbl_now.config(text="")
-            self.status.config(text=tr("st_ended"))
+        if self.playing:
+            if self.proc and self.proc.poll() is not None:
+                self.proc = None
+                self.playing = False
+                self.pos = 0.0
+                self._set_play_btn()
+                self._update_player_ui()
+                self.status.config(text=tr("st_ended"))
+            else:
+                self._update_player_ui(self.pos + (time.monotonic() - self.t0))
         self.after(150, self._poll)
 
     def close(self):

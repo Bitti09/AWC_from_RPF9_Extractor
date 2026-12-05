@@ -140,7 +140,8 @@ class ArchiveWindow(tk.Toplevel):
         if not self.index:
             return []
         kind = self.wanted_type()
-        return [e for e in self.index.entries if e.kind != "rpf" and (not kind or rpf.file_type(e) == kind)]
+        ft = self._file_types
+        return [e for e in self.index.entries if e.kind != "rpf" and (not kind or ft.get(e.offset, rpf.file_type(e)) == kind)]
 
     def _row(self, parent, text, entries, values=None, opened=False):
         if values is None:
@@ -164,8 +165,9 @@ class ArchiveWindow(tk.Toplevel):
                                                                         n=len(members))
             top = self._row("", text, members, opened=len(archives) == 1)
             kinds = {}
+            ft = self._file_types
             for e in members:
-                kinds.setdefault(rpf.file_type(e), []).append(e)
+                kinds.setdefault(ft.get(e.offset, rpf.file_type(e)), []).append(e)
             for kind in sorted(kinds):
                 row = self._row(top, tr("rpf_of_type", t=kind, n=len(kinds[kind])), kinds[kind])
                 self._later(row)
@@ -190,8 +192,9 @@ class ArchiveWindow(tk.Toplevel):
                 part = entries[i:i + step]
                 self._later(self._row(row, "%d – %d" % (i + 1, i + len(part)), part))
         else:
+            ft = self._file_types
             for e in entries:
-                self._row(row, "%012x.%s" % (e.offset, rpf.file_type(e)), [e],
+                self._row(row, "%012x.%s" % (e.offset, ft.get(e.offset, rpf.file_type(e))), [e],
                           (fmt_size(e.size), fmt_size(e.stored), e.parts))
 
     # ----------------------------------------------------------------- reading
@@ -234,7 +237,8 @@ class ArchiveWindow(tk.Toplevel):
 
     def _loaded(self, index, cached):
         self.index = index
-        counts = Counter(rpf.file_type(e) for e in index.entries if e.kind != "rpf")
+        self._file_types = {e.offset: rpf.file_type(e) for e in index.entries if e.kind != "rpf"}
+        counts = Counter(self._file_types.values())
         self.types = [""] + [t for t, _n in counts.most_common()]
         self.type_box.config(values=[tr("rpf_all_types")] + ["%s  (%d)" % (t, counts[t]) for t in self.types[1:]])
         self.type_box.current(0)
@@ -276,20 +280,59 @@ class ArchiveWindow(tk.Toplevel):
             return
 
         def job():
-            kept, failed = 0, []
-            for i, e in enumerate(entries):
+            from concurrent.futures import ThreadPoolExecutor
+            kept, failed, done = 0, [], 0
+            lock = threading.Lock()
+            made_dirs = set()
+            tls = threading.local()
+            handles = []
+
+            def get_fh():
+                fh = getattr(tls, "fh", None)
+                if fh is None:
+                    fh = open(index.path, "rb")
+                    tls.fh = fh
+                    with lock:
+                        handles.append(fh)
+                return fh
+
+            def one(e):
+                nonlocal kept, done
                 if self.cancel.is_set():
                     raise InterruptedError()
                 target = os.path.join(out, *rpf.member_name(index, e).split("/"))
+                parent = os.path.dirname(os.path.abspath(target))
+                if parent not in made_dirs:
+                    os.makedirs(parent, exist_ok=True)
+                    with lock:
+                        made_dirs.add(parent)
                 if os.path.isfile(target) and os.path.getsize(target) == e.size:
-                    kept += 1
+                    with lock:
+                        kept += 1
                 else:
                     try:
-                        rpf.extract(index.path, e, target, cancel=self.cancel.is_set)
+                        rpf.extract(index.path, e, target, cancel=self.cancel.is_set, fh=get_fh(), make_dir=False)
                     except rpf.RpfError as error:          # one broken file does not stop the others
-                        failed.append(str(error))
-                if i % 20 == 0 or i + 1 == len(entries):
-                    self.q.put(("count", i + 1, len(entries)))
+                        with lock:
+                            failed.append(str(error))
+                with lock:
+                    done += 1
+                    n = done
+                if n % 20 == 0 or n == len(entries):
+                    self.q.put(("count", n, len(entries)))
+
+            workers = min(8, max(2, os.cpu_count() or 4))
+            try:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futs = [pool.submit(one, e) for e in entries]
+                    for fut in futs:
+                        fut.result()
+            finally:
+                for fh in handles:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
             text = tr("rpf_saved", n=len(entries) - kept - len(failed), k=kept, p=out)
             if failed:
                 text += " " + tr("rpf_failed", n=len(failed), e=failed[0])
@@ -299,20 +342,23 @@ class ArchiveWindow(tk.Toplevel):
 
     # ----------------------------------------------------------------- messages of the workers
     def _poll(self):
+        last_progress = None
+        last_count = None
         try:
             while True:
                 m = self.q.get_nowait()
                 if m[0] == "progress":
-                    self.bar["value"] = m[1]
+                    last_progress = m[1]
                 elif m[0] == "count":
-                    self.bar["value"] = m[1] / float(m[2])
-                    self.status.config(text=tr("rpf_saving", i=m[1], n=m[2]))
+                    last_count = (m[1], m[2])
                 elif m[0] == "loaded":
+                    last_progress = None
                     self.bar["value"] = 0
                     self.index = m[1]
                     self._set_busy(False)
                     self._loaded(m[1], m[2])
                 elif m[0] in ("done", "error"):
+                    last_progress = last_count = None
                     self.bar["value"] = 0
                     self._set_busy(False)
                     self.status.config(text=m[1])

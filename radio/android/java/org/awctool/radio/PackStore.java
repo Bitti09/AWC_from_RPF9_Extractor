@@ -98,7 +98,6 @@ final class PackStore {
     private static void reload(Context ctx, final boolean fresh, final Runnable done) {
         final Context app = ctx.getApplicationContext();
         worker.execute(() -> {
-            if (!fresh) get(app);                                  // the very first reading happens only once
             final Catalog old;
             synchronized (PackStore.class) {
                 old = catalog;
@@ -114,7 +113,8 @@ final class PackStore {
             main.post(() -> {
                 boolean changed;
                 synchronized (PackStore.class) {
-                    changed = fresh || !next.sameAs(catalog);
+                    ready = true;
+                    changed = fresh || catalog == null || !next.sameAs(catalog);
                     Catalog before = catalog;
                     catalog = next;
                     if (changed) {

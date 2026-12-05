@@ -58,13 +58,19 @@ def scan(path):
                 at = pos + idx
                 if at > last_adat:
                     last_adat = at
-                    g.seek(at)
-                    h = g.read(16)
+                    if idx + 16 <= len(buf):
+                        h = buf[idx:idx + 16]
+                    else:
+                        g.seek(at)
+                        h = g.read(16)
                     if len(h) == 16:
                         ver, _flags, n, end = struct.unpack_from("<HHII", h, 4)
                         if ver == 1 and 1 <= n <= 20000 and 32 <= end <= 4 << 20:
-                            g.seek(at)
-                            head = g.read(end)
+                            if idx + end <= len(buf):
+                                head = buf[idx:idx + end]
+                            else:
+                                g.seek(at + 16)
+                                head = h + g.read(end - 16)
                             for o in range(16, len(head) - 7, 4):
                                 v = struct.unpack_from("<Q", head, o)[0]
                                 tag = v >> 56

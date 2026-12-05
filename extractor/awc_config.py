@@ -62,18 +62,23 @@ def first_adat(data):
     return len(data)
 
 
-def read_config_strings(path):
-    """(printable strings, station slugs) from the config at the start of an archive."""
-    with open(path, "rb") as f:
-        data = f.read(MAX_SCAN)
-    data = data[:first_adat(data)]
+def strings_from_blobs(blobs):
+    """(printable strings, station slugs) from an iterable of inflated config blobs."""
     strings, stations = set(), set()
-    for blob in inflate_streams(data):
+    for blob in blobs:
         for m in STRINGS.finditer(blob):
             strings.add(m.group().decode("ascii"))
         for m in STATION.finditer(blob):
             stations.add(m.group(1).decode("ascii"))
     return strings, stations
+
+
+def read_config_strings(path):
+    """(printable strings, station slugs) from the config at the start of an archive."""
+    with open(path, "rb") as f:
+        data = f.read(MAX_SCAN)
+    data = data[:first_adat(data)]
+    return strings_from_blobs(inflate_streams(data))
 
 
 def resolve(strings, wanted):
@@ -88,7 +93,7 @@ def resolve(strings, wanted):
             variants.append(s.rsplit(".", 1)[-1])
         if len(s) >= 14:                     # the config stores a length byte or two in front of a name: "d&SymphonyFM_Prokofiev_..."
             variants += [s[1:], s[2:]]
-        for v in variants:
+        for v in dict.fromkeys(variants):
             if len(v) < 4:
                 continue
             h = joaat(v) & STREAM_ID_MASK

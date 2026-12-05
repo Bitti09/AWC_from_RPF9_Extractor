@@ -105,8 +105,20 @@ def _cstr(d, o):
 
 
 # ------------------------------------------------------------------------------------------------ files
+_CONFIG_CACHE = (None, None)        # ((abspath, size, mtime_ns), files)
+_GAME_CACHE = (None, None, None)    # (files_ref, metas, game)
+
+
 def config_files(path):
     """The metadata files of the audio config at the start of an archive (bytes each)."""
+    global _CONFIG_CACHE
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and _CONFIG_CACHE[0] == key:
+        return _CONFIG_CACHE[1]
     with open(path, "rb") as f:
         data = f.read(gamecfg.MAX_SCAN)
     data = data[:gamecfg.first_adat(data)]
@@ -127,6 +139,8 @@ def config_files(path):
         prev_end, prev_len = end, len(out)
     if parts:
         files.append(b"".join(parts))
+    if key is not None:
+        _CONFIG_CACHE = (key, files)
     return files
 
 
@@ -227,14 +241,7 @@ def _tracks(game, sounds, ref, music, seen, out, kind=""):
 
 def parse(files):
     """-> {station hash: [[Track, ...] per track list]} for the stations of MUSIC_STATIONS and TALK_STATIONS."""
-    metas = []
-    for data in files:
-        try:
-            metas.append(MetaFile(data))
-        except (ValueError, struct.error):
-            continue
-    probe = joaat("radio_flash_fm")
-    game = next((m for m in metas if (m.get(probe) or b"\0")[0] == TYPE_STATION), None)
+    metas, game = _game_file(files)
     if game is None:
         raise ValueError("no radio stations in the audio config")
     wanted = set()
@@ -323,13 +330,18 @@ def _club_tracks(game, sounds, name_hash, seen, out):
 
 def _game_file(files):
     """(all metadata files, the one with the radio stations or None)."""
+    global _GAME_CACHE
+    if _GAME_CACHE[0] is files:
+        return _GAME_CACHE[1], _GAME_CACHE[2]
     metas = []
     for data in files:
         try:
             metas.append(MetaFile(data))
         except (ValueError, struct.error):
             continue
-    return metas, next((m for m in metas if (m.get(joaat("radio_flash_fm")) or b"\0")[0] == TYPE_STATION), None)
+    game = next((m for m in metas if (m.get(joaat("radio_flash_fm")) or b"\0")[0] == TYPE_STATION), None)
+    _GAME_CACHE = (files, metas, game)
+    return metas, game
 
 
 def parse_venues(files):
@@ -544,6 +556,8 @@ def build_jukeboxes(items, jukeboxes, found):
         if not it.get("cues"):
             for s in it["streams"]:
                 by_id.setdefault(s["id"] & STREAM_ID_MASK, (it, s))
+    from awc_names import NameStore  # noqa: PLC0415
+    store = NameStore()
     out = {}
     for name, waves in jukeboxes.items():
         songs, unnamed = [], 0
@@ -552,6 +566,10 @@ def build_jukeboxes(items, jukeboxes, found):
             if not hit or hit[1]["sec"] < SONG_MIN:
                 continue
             known = found.get(hit[1]["id"])
+            if not known:
+                rec = store.get(hit[1]["id"])
+                if rec and rec.get("title"):
+                    known = (rec["title"], rec.get("artist") or UNKNOWN_ARTIST)
             if not known:
                 unnamed += 1
                 known = (UNNAMED_SONG % unnamed, UNKNOWN_ARTIST)
@@ -686,8 +704,11 @@ def parse_news(files):
     metas, game = _game_file(files)
     if game is None:
         return []
-    lists = [h for h in game.index if len(game.get(h)) >= 76 and game.get(h)[0] == TYPE_TRACKLIST
-             and game.hash_at(_u32(game.get(h), 8)) == NEWS]
+    lists = []
+    for h in game.index:
+        d = game.get(h)
+        if len(d) >= 76 and d[0] == TYPE_TRACKLIST and game.hash_at(_u32(d, 8)) == NEWS:
+            lists.append(h)
     heard, seen = [], set()
 
     def walk(name_hash):
@@ -1127,7 +1148,8 @@ def parse_places(files):
         heard += sound_hashes
     if not heard:
         return []
-    sounds = max(metas, key=lambda m: sum(1 for h in set(heard) if h in m.index))
+    heard_set = set(heard)
+    sounds = max(metas, key=lambda m: sum(1 for h in heard_set if h in m.index))
     waves = {h: [w for w in (_wave(sounds, x) for x in xs) if w] for h, xs in objects.items()}
     played = {w for h in radio for w in waves.get(h, ())}
     played |= {t.wave for tracks in catalog(files).values() for t in tracks}

@@ -63,9 +63,9 @@ final class ScoreList extends LinearLayout {
     private final List<Hit> hits = new ArrayList<>();
     private ScoreSearch index;                          // made at the first search
     private String words;
-    private String onGroup = "";                        // what is on: the group, the piece, and whether it is heard
+    private String onGroup = "", onTitle = "";          // what is on: the group, the piece, and whether it is heard
     private int onPiece = -1;
-    private boolean onPlaying;
+    private boolean onPlaying, rowsUpdated;
     private final List<Library.Station> scores;
     private final Library.Station open;                 // the group that is shown, or null
     private final String sub;                           // the sub group that is shown, or null
@@ -448,12 +448,18 @@ final class ScoreList extends LinearLayout {
         String group = on ? radio.stationName : "";
         int piece = on ? radio.episodeIndex() : -1;
         boolean sounding = on && radio.state == RadioService.PLAYING;
-        if (!group.equals(onGroup) || piece != onPiece || sounding != onPlaying) {
+        String title = on ? radio.title : "";
+        boolean changed = !group.equals(onGroup) || piece != onPiece || sounding != onPlaying || !title.equals(onTitle);
+        if (changed) {
             onGroup = group;
             onPiece = piece;
             onPlaying = sounding;
+            onTitle = title;
             if (!hits.isEmpty()) adapter.notifyDataSetChanged();
+        } else if (rowsUpdated) {
+            return;
         }
+        rowsUpdated = true;
         if (open == null) {
             for (int i = 0; i < states.size() && i < scores.size(); i++) {
                 boolean this_ = on && radio.stationName.equals(scores.get(i).name);

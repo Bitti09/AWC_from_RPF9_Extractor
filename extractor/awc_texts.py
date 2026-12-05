@@ -13,6 +13,7 @@ number is the marker every song, podcast episode and part of a mix carries in it
 one table per language; the first one in the file is the English one and is used here (names are the same in all).
 """
 import difflib
+import mmap
 import os
 import re
 import struct
@@ -142,8 +143,8 @@ def read_titles(audio_rpf, wanted, shows=None):
         return {}
     try:
         with open(path, "rb") as f:
-            data = f.read()
-        return track_titles(data, wanted, shows)
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                return track_titles(mm, wanted, shows)
     except (OSError, MemoryError, struct.error, ValueError):
         return {}
 

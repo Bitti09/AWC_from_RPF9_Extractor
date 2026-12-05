@@ -50,6 +50,8 @@ final class PlayerScreen extends LinearLayout {
     private final Actions actions;
     private Library.Station shown;
     private int colorShown;
+    private Boolean lastPlaying;
+    private String lastSleepLabel;
 
     @SuppressLint("ClickableViewAccessibility")
     PlayerScreen(Activity a, boolean wide, Actions actions) {
@@ -257,6 +259,8 @@ final class PlayerScreen extends LinearLayout {
     }
 
     private void setExtra(TextView t, String label) {
+        if (t == sleepLabel && label.equals(lastSleepLabel)) return;
+        if (t == sleepLabel) lastSleepLabel = label;
         CharSequence s = withIcon((android.graphics.drawable.Drawable) t.getTag(), label);
         if (!s.toString().contentEquals(t.getText())) t.setText(s);
     }
@@ -296,8 +300,11 @@ final class PlayerScreen extends LinearLayout {
         air.setAlpha(playing ? 1f : 0.6f);
         set(live, getContext().getString(active && !playing ? R.string.paused : R.string.live));
         air.setVisibility(active ? VISIBLE : INVISIBLE);
-        toggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
-        toggle.setContentDescription(getContext().getString(playing ? R.string.act_pause : R.string.act_play));
+        if (lastPlaying == null || lastPlaying != playing) {
+            lastPlaying = playing;
+            toggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+            toggle.setContentDescription(getContext().getString(playing ? R.string.act_pause : R.string.act_play));
+        }
         double len = active && radio.itemStart > 0 ? Math.max(1.0, radio.itemEnd - radio.itemStart) : 0;
         double pos = len > 0 ? Math.max(0, System.currentTimeMillis() / 1000.0 - radio.itemStart) : 0;
         bar.setProgress(len > 0 ? (int) Math.min(1000, 1000 * pos / len) : 0);

@@ -128,6 +128,26 @@ ALIASES = {"htwoo": "h2o", "sixfourfive": "645", "threehundredblackout": "300bla
            "walkingintherain": "chiataytrongmua"}
 
 
+_PARENS = re.compile(r"\(.*?\)|\[.*?\]")
+_ARTIST_SPLIT = re.compile(r"\s+(?:ft\.?|feat\.?|featuring|with|x)\s+|\s*[,&/]\s*|\s+and\s+", re.I)
+_SONG_INDEX_CACHE = (None, None, None)      # (id(songs), len(songs), entries)
+
+
+def _song_index(songs):
+    global _SONG_INDEX_CACHE
+    sid, slen = id(songs), len(songs)
+    if _SONG_INDEX_CACHE[0] == sid and _SONG_INDEX_CACHE[1] == slen:
+        return _SONG_INDEX_CACHE[2]
+    entries = []
+    for s in songs:
+        full = _compact(s["title"])
+        plain = _compact(_PARENS.sub(" ", s["title"]))
+        artist_c = _compact(s["artist"])
+        entries.append((s, s["station"], is_radio(s["station"]), full, plain, artist_c))
+    _SONG_INDEX_CACHE = (sid, slen, entries)
+    return entries
+
+
 def lookup(songs, station, title, artists=(), own_only=False):
     """(title, artist) in the spelling of the credits list for a title and artists as the game config writes them
     ('ADVENTURE_OF_A_LIFETIME', ['COLDPLAY']: upper case, names run together), or None.
@@ -142,13 +162,11 @@ def lookup(songs, station, title, artists=(), own_only=False):
     wants = {want, ALIASES.get(want, want)}
     wants |= {want[len(a):] for a in who if want.startswith(a) and len(want) > len(a)}      # "FUSE_ONE_SILK"
     best, best_rank = None, 0.0
-    for s in songs:
-        own, radio = s["station"] == station, is_radio(s["station"])
+    for s, st_name, radio, full, plain, artist_c in _song_index(songs):
+        own = st_name == station
         if own_only and not own:
             continue
-        full = _compact(s["title"])
-        plain = _compact(re.sub(r"\(.*?\)|\[.*?\]", " ", s["title"]))
-        same_artist = any(a in _compact(s["artist"]) for a in who)
+        same_artist = any(a in artist_c for a in who)
         if not radio and not same_artist:
             continue
         if full in wants or plain in wants:
@@ -162,7 +180,7 @@ def lookup(songs, station, title, artists=(), own_only=False):
         else:
             continue
         rank += 1.0 * own + 0.6 * same_artist + 0.2 * radio
-        rank += 0.3 * bool(who and who[0] in _compact(s["artist"]))     # two versions: the first artist decides
+        rank += 0.3 * bool(who and who[0] in artist_c)     # two versions: the first artist decides
         if rank > best_rank:
             best, best_rank = s, rank
     return (display_title(best["title"]), best["artist"]) if best else None
@@ -172,7 +190,7 @@ def artist_names(songs):
     """{compact name: spelling} of every single artist of the credits list ('tameimpala' -> 'Tame Impala')."""
     out = {}
     for s in songs:
-        for part in re.split(r"\s+(?:ft\.?|feat\.?|featuring|with|x)\s+|\s*[,&/]\s*|\s+and\s+", s["artist"], flags=re.I):
+        for part in _ARTIST_SPLIT.split(s["artist"]):
             key = _compact(part)
             if key:
                 out.setdefault(key, part.strip())
@@ -222,16 +240,15 @@ def match_names(songs, found, names, min_score=0.75, margin=0.03):
     songs  the credits list, found  what match() already found, names  {stream id: name} of the streams without a match.
     Every title and every stream is used once; a pair is accepted when it is clearly the best for both sides."""
     taken = {(v[0], v[1], v[2]) for v in found.values()}
+    stream_tokens = [(sid, _name_tokens(name)) for sid, name in names.items() if sid not in found]
     cands = []
     for s in songs:
         if not is_radio(s["station"]) or (display_title(s["title"]), s["artist"], s["station"]) in taken:
             continue
-        tw = _fwords(re.sub(r"\(.*?\)|\[.*?\]", " ", s["title"]))
+        tw = _fwords(_PARENS.sub(" ", s["title"]))
         aw = _fwords(s["artist"])
-        for sid, name in names.items():
-            if sid in found:
-                continue
-            sc = _score(tw, aw, _name_tokens(name))
+        for sid, ntok in stream_tokens:
+            sc = _score(tw, aw, ntok)
             if sc >= min_score:
                 cands.append((sc, id(s), s, sid))
     best_for_stream, best_for_song = {}, {}

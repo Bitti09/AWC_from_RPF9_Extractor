@@ -74,6 +74,9 @@ public class MainActivity extends Activity implements PackStore.Listener {
     private TextView miniTitle, miniSub;
     private ImageButton miniToggle, miniNext;
     private boolean miniPodcast;
+    private Boolean miniPlaying;
+    private Heard heardCache;
+    private boolean justCreated;
     private ProgressBar miniBar;
     private Object miniShown;
     private int scrolledTo = -1, ticks;
@@ -121,6 +124,7 @@ public class MainActivity extends Activity implements PackStore.Listener {
             musicWords = state.getString("musicWords", "");
         }
         if (ACTION_SHOW_ALARMS.equals(getIntent().getAction())) tab = TAB_ALARMS;
+        justCreated = true;
         buildScreen();
         askForNotifications();
     }
@@ -712,7 +716,12 @@ public class MainActivity extends Activity implements PackStore.Listener {
         Catalog now = PackStore.get(this);
         if (stations != now.stations || podcasts != now.podcasts || scores != now.scores) buildScreen();   // changed while away
         else if (alarms != null) alarms.refresh();                         // back from the editor or the settings
-        PackStore.refresh(this, null);                                     // new files in the folder?
+        if (justCreated) {
+            justCreated = false;
+        } else {
+            PackStore.refresh(this, null);                                 // new files in the folder?
+        }
+        ticks = 0;                                                         // force immediate alarmChip refresh on start
         handler.post(refresh);
         handleVoice(getIntent());
         // an alarm that is ringing comes first (also when Android could not show its screen by itself)
@@ -867,7 +876,7 @@ public class MainActivity extends Activity implements PackStore.Listener {
     private void update() {
         ticks++;
         if (alarms != null && ticks % 20 == 0) alarms.tick();
-        if (alarmChip != null && (ticks % 20 == 0 || alarmChip.getVisibility() == View.GONE)) {
+        if (alarmChip != null && (ticks == 1 || ticks % 20 == 0)) {
             long at = Alarms.nextAt(this);
             alarmChip.setVisibility(at == 0 ? View.GONE : View.VISIBLE);
             if (at != 0) set(alarmHint, getString(R.string.alarm_chip, Ui.until(this, at, System.currentTimeMillis())));
@@ -899,11 +908,15 @@ public class MainActivity extends Activity implements PackStore.Listener {
             }
             String name = Ui.nameOf(this, st);
             set(miniTitle, !active ? name : s.title.isEmpty() ? getString(R.string.loading) : s.title);
-            int go = area ? new Heard(this).resumeAt(st) : -1;
+            if (area && heardCache == null) heardCache = new Heard(this);
+            int go = area ? heardCache.resumeAt(st) : -1;
             set(miniSub, area ? (go < 0 ? getString(R.string.podcast_all_heard) : getString(R.string.podcast_continue, go + 1))
                     : !active ? getString(R.string.tap_play)
                     : s.artist.isEmpty() ? name : name + " • " + s.artist);
-            miniToggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+            if (miniPlaying == null || miniPlaying != playing) {
+                miniPlaying = playing;
+                miniToggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+            }
             miniToggle.setContentDescription(getString(playing ? R.string.act_pause : pod || area ? R.string.act_resume : R.string.act_play));
             double len = demand ? s.duration() : active && s.itemStart > 0 ? Math.max(1.0, s.itemEnd - s.itemStart) : 0;
             double at = demand ? s.position() : len > 0 ? Math.max(0, System.currentTimeMillis() / 1000.0 - s.itemStart) : 0;

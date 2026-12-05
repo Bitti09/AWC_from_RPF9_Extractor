@@ -198,9 +198,28 @@ final class PodcastList extends ScrollView {
         if (!s.contentEquals(t.getText())) t.setText(s);
     }
 
+    private boolean updated;
+    private boolean lastOn, lastPlaying;
+    private String lastStation = "";
+    private int lastIndex = -1, lastSec = -1;
+
     /** Keeps the places in the episodes up to date; `radio` may be null. */
     void update(RadioService radio) {
         boolean on = radio != null && radio.state != RadioService.STOPPED && radio.isPodcast();
+        String station = on ? radio.stationName : "";
+        int idx = on ? radio.episodeIndex() : -1;
+        boolean playingNow = on && radio.state == RadioService.PLAYING;
+        int sec = on ? (int) radio.position() : -1;
+        if (updated && on == lastOn && playingNow == lastPlaying && idx == lastIndex && sec == lastSec
+                && station.equals(lastStation)) {
+            return;
+        }
+        updated = true;
+        lastOn = on;
+        lastPlaying = playingNow;
+        lastStation = station;
+        lastIndex = idx;
+        lastSec = sec;
         if (open == null) {
             for (int i = 0; i < states.size() && i < podcasts.size(); i++) {
                 Library.Station p = podcasts.get(i);

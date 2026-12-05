@@ -643,7 +643,8 @@ class App(tk.Tk):
         "speech": [scan items of the speech containers]} or None if the archive has no radio config.
 
         For music the extra is the list of artists, for DJ lines [number of the take]."""
-        stations = gamedata.catalog(gamedata.config_files(path))
+        cfg_files = gamedata.config_files(path)
+        stations = gamedata.catalog(cfg_files)
         if not stations:
             return None
         placed = gamedata.assign(items, stations)
@@ -675,7 +676,7 @@ class App(tk.Tk):
         words = set(song_of)
         words |= {re.sub(r"[^a-z0-9]+", "_", t.lower()).strip("_") for t in titles if t}
         try:
-            words |= {s.lower() for s in gamecfg.read_config_strings(path)[0] if re.fullmatch(r"[A-Z0-9_]{4,60}", s)}
+            words |= {s.lower() for s in gamecfg.strings_from_blobs(cfg_files)[0] if re.fullmatch(r"[A-Z0-9_]{4,60}", s)}
         except (OSError, ValueError):
             pass
         lines = speech.line_names([s["id"] for it in found for s in it["streams"]], words - {""})

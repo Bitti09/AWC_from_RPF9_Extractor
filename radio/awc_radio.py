@@ -433,7 +433,8 @@ def make_index(rpf, pool, get_songs, status=None, progress=None):
     if status:
         status(t("st_names"), 0.8)
     try:
-        cfg_names = gamecfg.read_names(rpf, ids)[0]
+        cfg_files = gamedata.config_files(rpf)
+        cfg_names = gamecfg.resolve(gamecfg.strings_from_blobs(cfg_files)[0], ids)
     except (OSError, ValueError):
         cfg_names = {}
     # streams whose game name only resembles a title of the credits list ("IM_IN_LUV" ~ "I'm N Luv (Wit a Stripper)")

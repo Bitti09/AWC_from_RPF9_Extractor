@@ -54,6 +54,7 @@ final class EpisodeScreen extends LinearLayout {
     private int colorShown;
     private double length;
     private boolean dragging;
+    private Boolean lastPlaying;
 
     EpisodeScreen(Activity a, boolean wide, final Actions actions) {
         super(a);
@@ -301,8 +302,11 @@ final class EpisodeScreen extends LinearLayout {
             repeat.setTextColor(how != Episodes.REPEAT_OFF ? Ui.SUN : Color.WHITE);
         }
         boolean playing = radio.state == RadioService.PLAYING;
-        toggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
-        toggle.setContentDescription(getContext().getString(playing ? R.string.act_pause : R.string.act_resume));
+        if (lastPlaying == null || lastPlaying != playing) {
+            lastPlaying = playing;
+            toggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+            toggle.setContentDescription(getContext().getString(playing ? R.string.act_pause : R.string.act_resume));
+        }
         int i = radio.episodeIndex();
         boolean failed = radio.title.equals(getContext().getString(score || music ? R.string.piece_error : R.string.episode_error));
         // an episode with a title: the title below the podcast's name, "Episode 2 of 3" at the top

@@ -50,7 +50,7 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "extractor")]   # the shared modules live with the extractor
@@ -72,7 +72,7 @@ PLAYLIST_EXTENSION = ".playlistpak"
 NEWS_NAME = "News"
 SCORE_NAMES = {"openworld": "Open World", "mission": "Missions", "compound": "Compounds", "activity": "Activities",
                "places": "Places", "menu": "Menu and Loading Screens"}
-SCORE_MIN = 30.0                            # shorter pieces of the score (transitions, stingers) stay out of the packs
+SCORE_MIN = 0.0                             # include all score pieces regardless of length
 SCORE_MIX = 2                               # raise when awc_score.render() sounds different: the packs are made anew
 BYTES_PER_SEC = 16200                       # the game's Opus streams are about 129 kbit/s
 
@@ -374,11 +374,29 @@ class PackWriter:
 def _remux(ffmpeg, src, dst):
     """Re-wrap the Opus packets into a clean Ogg file (the audio is untouched); falls back to a plain copy."""
     if ffmpeg:
-        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", src, "-vn", "-map_metadata", "-1", "-c:a", "copy", "-f", "ogg", dst],
+        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-threads", "1", "-i", src, "-vn", "-map_metadata", "-1",
+                            "-c:a", "copy", "-f", "ogg", dst],
                            capture_output=True, text=True, creationflags=NO_WINDOW)
         if r.returncode == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 0:
             return
     shutil.copyfile(src, dst)
+
+
+def _remux_batch(ffmpeg, pairs):
+    """Re-wrap a batch of (src, dst) Opus files in a single FFmpeg invocation; falls back per-file on error."""
+    if not pairs:
+        return
+    if ffmpeg and len(pairs) > 1:
+        cmd = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
+        for src, _dst in pairs:
+            cmd += ["-i", src]
+        for n, (_src, dst) in enumerate(pairs):
+            cmd += ["-map", "%d:a" % n, "-vn", "-map_metadata", "-1", "-c:a", "copy", "-f", "ogg", dst]
+        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+        if r.returncode == 0 and all(os.path.isfile(dst) and os.path.getsize(dst) > 0 for _src, dst in pairs):
+            return
+    for src, dst in pairs:
+        _remux(ffmpeg, src, dst)
 
 
 # ------------------------------------------------------------------------------------------------ writing
@@ -386,45 +404,59 @@ def _write_tracks(writer, tracks, index, rpf, work, pool, workers, cache_dirs, c
     """Cut the tracks out of the archive and add them to the pack. step() is called before each one."""
     import awc_radio as radio  # noqa: PLC0415  (awc_radio imports this module only on demand)
     ffmpeg = find_ffmpeg()
-    ahead = threading.Semaphore(workers * 2)           # extraction may run only a few files ahead of the writing
+    batch_size = 16 if ffmpeg else 1
+    ahead = threading.Semaphore(max(2, workers * 2))
     futures = []
 
-    def finish_one(key, src, own):
+    def finish_batch(items):
         try:
-            dst = os.path.join(work, key + ".out")
-            _remux(ffmpeg, src, dst)
-            writer.add_file("t/" + key, dst)
-            for p in (dst, src if own else None):
-                if p:
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+            pairs = [(src, os.path.join(work, key + ".out")) for key, src, _own in items]
+            _remux_batch(ffmpeg, pairs)
+            for (key, src, own), (_s, dst) in zip(items, pairs):
+                writer.add_file("t/" + key, dst)
+                for p in (dst, src if own else None):
+                    if p:
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
         finally:
             ahead.release()
 
     errors = []
+    pending = []
     try:
         for key in sorted(tracks):
             if cancel.is_set() or any(x.done() and x.exception() for x in futures):
                 break
-            while not ahead.acquire(timeout=0.5):
-                if cancel.is_set():
-                    raise Cancelled()
             src = next((os.path.join(d, "r_%s.opus" % key) for d in cache_dirs
                         if os.path.isfile(os.path.join(d, "r_%s.opus" % key))), None)
             own = src is None
-            try:
-                step()
-                if own:
-                    src = os.path.join(work, key + ".orig")
-                    radio.extract_track(index, rpf, tracks[key], src + ".part")
-                    os.replace(src + ".part", src)
-            except BaseException:
-                ahead.release()
-                raise
-            futures.append(pool.submit(finish_one, key, src, own))
+            step()
+            if own:
+                src = os.path.join(work, key + ".orig")
+                radio.extract_track(index, rpf, tracks[key], src + ".part")
+                os.replace(src + ".part", src)
+            pending.append((key, src, own))
+            if len(pending) >= batch_size:
+                while not ahead.acquire(timeout=0.5):
+                    if cancel.is_set():
+                        raise Cancelled()
+                batch, pending = pending, []
+                futures.append(pool.submit(finish_batch, batch))
+        if pending and not cancel.is_set():
+            while not ahead.acquire(timeout=0.5):
+                if cancel.is_set():
+                    raise Cancelled()
+            batch, pending = pending, []
+            futures.append(pool.submit(finish_batch, batch))
     finally:
+        for _k, src, own in pending:
+            if own:
+                try:
+                    os.remove(src)
+                except OSError:
+                    pass
         for fu in futures:                                  # nothing may still be writing when the pack is closed
             try:
                 fu.result()
@@ -436,39 +468,135 @@ def _write_tracks(writer, tracks, index, rpf, work, pool, workers, cache_dirs, c
         raise ExportError(str(errors[0]))
 
 
-def _write_score(writer, pieces, min_sec, rpf, work, cancel, step):
+def _chunk_score_pieces(pieces, max_pcm_bytes=600_000_000):
+    """Group interactive score pieces by sub-group into chunks whose unique decoded PCM fits under `max_pcm_bytes`."""
+    by_sub = {}
+    for p in pieces:
+        by_sub.setdefault(p.get("sub", ""), []).append(p)
+    chunks, cur_chunk, cur_clips, cur_bytes = [], [], {}, 0
+    for sub_pieces in by_sub.values():
+        sub_clips = {}
+        for p in sub_pieces:
+            for part in p.get("parts", []):
+                for c in part["clips"]:
+                    sub_clips.setdefault(c[0], c[2] * 4)
+        added = sum(b for pos, b in sub_clips.items() if pos not in cur_clips)
+        if cur_chunk and cur_bytes + added > max_pcm_bytes:
+            chunks.append(cur_chunk)
+            cur_chunk, cur_clips, cur_bytes = [], {}, 0
+        cur_chunk.extend(sub_pieces)
+        for pos, b in sub_clips.items():
+            if pos not in cur_clips:
+                cur_clips[pos] = b
+                cur_bytes += b
+    if cur_chunk:
+        chunks.append(cur_chunk)
+    return chunks
+
+
+def _write_score(writer, pieces, min_sec, rpf, work, cancel, step, stage_dir=None):
     """Mix the pieces of a score group and add them to the pack. Returns {file key: length} of those added: a piece
-    that turns out shorter than min_sec (mostly silence) is left out."""
+    that turns out shorter than min_sec (mostly silence) is left out. Uses chunked clip pre-decoding, ProcessPoolExecutor
+    (zero GIL contention), and resumable staging in `stage_dir`."""
     import awc_score  # noqa: PLC0415
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise ExportError("FFmpeg is needed to mix the score")
 
+    stage = stage_dir or work
+    os.makedirs(stage, exist_ok=True)
     lengths = {}
-
-    def mix(piece):
+    todo = []
+    for piece in pieces:
         if cancel.is_set():
-            return
+            raise Cancelled()
         key = "s_" + piece["id"]
-        dst = os.path.join(work, key + ".out")
-        seconds = awc_score.render(rpf, piece, dst, ffmpeg, cancel=cancel.is_set,
-                                   tags={"TITLE": piece["title"], "ALBUM": piece["sub"]})
+        dst = os.path.join(stage, key + ".opus")
+        len_f = os.path.join(stage, key + ".len")
+        if os.path.isfile(dst) and os.path.isfile(len_f):
+            try:
+                seconds = float(open(len_f, "r", encoding="utf-8").read().strip())
+                if seconds >= min_sec:
+                    writer.add_file("t/" + key, dst)
+                    lengths[key] = round(seconds, 2)
+                step()
+                continue
+            except (OSError, ValueError):
+                pass
+        todo.append(piece)
+
+    if not todo:
+        return lengths
+
+    copy_pieces = [p for p in todo if p.get("copy")]
+    mix_pieces = [p for p in todo if not p.get("copy")]
+    workers = awc_score.worker_count()
+
+    def record_done(piece_id, dst, seconds):
+        key = "s_" + piece_id
+        try:
+            with open(os.path.join(stage, key + ".len"), "w", encoding="utf-8") as lf:
+                lf.write("%.4f" % seconds)
+        except OSError:
+            pass
         if seconds >= min_sec:
             writer.add_file("t/" + key, dst)
             lengths[key] = round(seconds, 2)
-        os.remove(dst)
         step()
 
     try:
-        with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
-            futures = [pool.submit(mix, x) for x in pieces]
-            try:
-                for fu in futures:
-                    fu.result()
-            except BaseException:
-                for fu in futures:
-                    fu.cancel()
-                raise
+        # 1) Copy/places/menu pieces (fast I/O / light FFmpeg)
+        if copy_pieces:
+            def mix_copy(piece):
+                if cancel.is_set():
+                    return None
+                dst = os.path.join(stage, "s_" + piece["id"] + ".opus")
+                sec = awc_score.render(rpf, piece, dst, ffmpeg, cancel=cancel.is_set,
+                                       tags={"TITLE": piece["title"], "ALBUM": piece["sub"]}, check_space=False)
+                return piece["id"], dst, sec
+
+            with ThreadPoolExecutor(max_workers=min(workers, len(copy_pieces))) as pool:
+                futures = [pool.submit(mix_copy, x) for x in copy_pieces]
+                try:
+                    for fu in as_completed(futures):
+                        res = fu.result()
+                        if res:
+                            record_done(*res)
+                except BaseException:
+                    for fu in futures:
+                        fu.cancel()
+                    raise
+
+        # 2) Interactive score pieces: chunk by sub-group -> pre-decode unique clips once -> ProcessPoolExecutor
+        if mix_pieces:
+            chunks = _chunk_score_pieces(mix_pieces)
+            use_proc = not getattr(sys, "frozen", False)
+            pool_cls = ProcessPoolExecutor if use_proc else ThreadPoolExecutor
+            with pool_cls(max_workers=min(workers, max(len(c) for c in chunks))) as pool:
+                for idx_c, chunk in enumerate(chunks):
+                    if cancel.is_set():
+                        raise Cancelled()
+                    pcm_dir = os.path.join(work, "pcm_%d" % idx_c)
+                    try:
+                        awc_score.predecode_clips(rpf, chunk, pcm_dir, ffmpeg, cancel=cancel.is_set)
+                        job_args = [
+                            (rpf, p, os.path.join(stage, "s_" + p["id"] + ".opus"), ffmpeg,
+                             {"TITLE": p["title"], "ALBUM": p["sub"]}, awc_score.BITRATE, "opus", pcm_dir)
+                            for p in chunk
+                        ]
+                        futures = [pool.submit(awc_score._render_worker, a) for a in job_args]
+                        try:
+                            for fu in as_completed(futures):
+                                if cancel.is_set():
+                                    raise Cancelled()
+                                pid, dst, sec = fu.result()
+                                record_done(pid, dst, sec)
+                        except BaseException:
+                            for fu in futures:
+                                fu.cancel()
+                            raise
+                    finally:
+                        shutil.rmtree(pcm_dir, ignore_errors=True)
     except InterruptedError:
         raise Cancelled() from None
     except awc_score.ScoreError as e:
@@ -506,7 +634,7 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
     work = os.path.join(folder, ".awc_pack_work")
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    workers = max(1, (os.cpu_count() or 2) - 1)
+    workers = max(1, os.cpu_count() or 2)
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for name in write:
@@ -515,6 +643,7 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
                 count = [0]
 
                 score = stations[name].get("score")
+                stage_dir = os.path.join(folder, ".awc_score_stage_%s_%s" % (score, sig[:12])) if score else None
 
                 def step():
                     count[0] += 1
@@ -526,7 +655,7 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
                     lengths = {}
                     if score:
                         lengths = _write_score(writer, stations[name]["pieces"], stations[name].get("min", SCORE_MIN), rpf, work,
-                                               cancel, step)
+                                               cancel, step, stage_dir=stage_dir)
                     else:
                         _write_tracks(writer, jobs[name], index, rpf, work, pool, workers, cache_dirs, cancel, step)
                     logo = b"" if score or "news_items" in stations[name] else _logo(name)
@@ -547,6 +676,8 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
                         meta.update(stations=[], scores=[entry])
                     writer.finish(meta)
                     os.replace(path + ".part", path)
+                    if stage_dir:
+                        shutil.rmtree(stage_dir, ignore_errors=True)
                 except BaseException:
                     writer.abort()
                     try:
@@ -756,13 +887,29 @@ def main(argv=None):
     stations = {k: v for k, v in pack_sources(idx, cfg["rpf"]).items() if not a.stations or k in a.stations}
     os.makedirs(a.folder, exist_ok=True)
     t0 = time.time()
+    is_tty = sys.stdout.isatty()
+    last = [-1, "", 0.0]
+
+    def show_prog(f, s):
+        pct = int(f * 100)
+        if is_tty:
+            print("\r%3d%% %s   " % (pct, s), end="", flush=True)
+            return
+        pack = s.split(":", 1)[0] if ":" in s else s
+        now = time.time()
+        if pack != last[1] or pct >= last[0] + 2 or (now - last[2]) >= 10.0 or pct >= 100:
+            last[0], last[1], last[2] = pct, pack, now
+            if s:
+                print("[%5.0fs] %3d%% %s" % (now - t0, pct, s), flush=True)
+
     try:
-        res = export_packs(stations, idx, cfg["rpf"], a.folder, lambda f, s: print("\r%3d%% %s" % (f * 100, s), end="   "),
+        res = export_packs(stations, idx, cfg["rpf"], a.folder, show_prog,
                            cache_dirs=(radio.cache_dir(),))
     except (ExportError, Cancelled) as e:
         raise SystemExit("error: %s" % e) from e                # exit code 1, no error dialog in the windowed exe
-    print("\nOK %d written (%s), %d up to date, in %.0fs" % (len(res["written"]), human(res["bytes"]), len(res["current"]),
-                                                             time.time() - t0))
+    prefix = "\n" if is_tty else ""
+    print("%sOK %d written (%s), %d up to date, in %.0fs" % (prefix, len(res["written"]), human(res["bytes"]), len(res["current"]),
+                                                             time.time() - t0), flush=True)
 
 
 if __name__ == "__main__":

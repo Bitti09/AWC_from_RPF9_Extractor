@@ -17,7 +17,7 @@ import struct
 
 import awc_core as core
 from awc_i18n import tr
-from awc_names import STREAM_ID_MASK, joaat
+from awc_names import STREAM_ID_MASK, joaat, joaat_finish, joaat_update
 
 FLAGS = 2
 FORMAT, DATA, OPUS = 0x76, 0x55, 0x0B
@@ -139,15 +139,23 @@ def line_names(ids, titles):
     is "" for the general ones."""
     want = {i & STREAM_ID_MASK: i for i in ids}
     found = {}
+    if not want:
+        return found
+    nums_99 = [(n, ("%02d" % n).encode("ascii")) for n in range(1, 100)]
+    nums_15 = nums_99[:15]
     for kind in ("intro", "outro", "to_ads", "to_news"):
-        for n in range(1, 100):
-            i = want.get(joaat("dj_%s_%02d" % (kind, n)) & STREAM_ID_MASK)
+        h0 = joaat_update(0, ("dj_%s_" % kind).encode("ascii"))
+        for n, nb in nums_99:
+            i = want.get(joaat_finish(joaat_update(h0, nb)) & STREAM_ID_MASK)
             if i is not None:
                 found.setdefault(i, (kind, "", n))
+    prefixes = (("intro", joaat_update(0, b"dj_intro_")), ("outro", joaat_update(0, b"dj_outro_")))
     for song in {t.lower() for t in titles}:
-        for kind in ("intro", "outro"):
-            for n in range(1, 16):
-                i = want.get(joaat("dj_%s_%s_%02d" % (kind, song, n)) & STREAM_ID_MASK)
+        sb = (song + "_").encode("latin-1", "replace")
+        for kind, h0 in prefixes:
+            h1 = joaat_update(h0, sb)
+            for n, nb in nums_15:
+                i = want.get(joaat_finish(joaat_update(h1, nb)) & STREAM_ID_MASK)
                 if i is not None:
                     found.setdefault(i, (kind, song, n))
     return found

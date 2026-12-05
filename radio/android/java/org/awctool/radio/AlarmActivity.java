@@ -161,12 +161,16 @@ public class AlarmActivity extends Activity {
         finish();
     }
 
+    private static void set(TextView t, CharSequence s) {
+        if (!s.toString().contentEquals(t.getText())) t.setText(s);
+    }
+
     /** False when the alarm is over and the screen closes. */
     private boolean update() {
         AlarmService s = AlarmService.running;
         long now = System.currentTimeMillis();
-        time.setText(DateFormat.format(DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm", now));
-        date.setText(DateFormat.format(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), new Date(now)));
+        set(time, DateFormat.format(DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm", now));
+        set(date, DateFormat.format(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM"), new Date(now)));
         if (s == null || s.alarm == null) {
             if (SystemClock.elapsedRealtime() - openedAt > START_GRACE_MS || shownLogo != null) {
                 finish();
@@ -181,14 +185,14 @@ public class AlarmActivity extends Activity {
             if (st != null) logo.setImageBitmap(Logos.get(st, 256));
             else logo.setImageResource(R.drawable.logo);
         }
-        station.setText(st != null ? st.name : getString(s.fallback ? R.string.alarm_tone : R.string.loading));
-        title.setText(s.artist.isEmpty() ? s.title : s.artist + " – " + s.title);
+        set(station, st != null ? st.name : getString(s.fallback ? R.string.alarm_tone : R.string.loading));
+        set(title, s.artist.isEmpty() ? s.title : s.artist + " – " + s.title);
         String n = s.fallback ? getString(R.string.alarm_fallback) : s.test ? getString(R.string.alarm_testing) : "";
-        note.setText(n);
+        set(note, n);
         note.setVisibility(n.isEmpty() ? View.GONE : View.VISIBLE);
-        snooze.setText(getString(R.string.alarm_snooze, s.alarm.snoozeMin));
+        set(snooze, getString(R.string.alarm_snooze, s.alarm.snoozeMin));
         snooze.setVisibility(s.test ? View.GONE : View.VISIBLE);
-        stop.setText(s.test ? R.string.alarm_test_end : R.string.alarm_stop);
+        set(stop, getString(s.test ? R.string.alarm_test_end : R.string.alarm_stop));
         keep.setVisibility(st != null && !s.fallback ? View.VISIBLE : View.INVISIBLE);
         return true;
     }

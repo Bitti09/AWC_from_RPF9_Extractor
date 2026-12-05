@@ -78,6 +78,26 @@ class TexturePool:
         records = head + 16
         keys = struct.unpack_from("<%dQ" % count, d, records + count * 16)
         self.index = {key: records + 16 * i for i, key in enumerate(keys)}        # asset key -> descriptor offset
+        self._chunk_cache = {}
+
+    def _chunk_bytes(self, offset, stored, length, codec):
+        key = (offset, stored, length, codec)
+        raw = self._chunk_cache.get(key)
+        if raw is not None:
+            return raw
+        if stored < 1 or offset + stored > len(self.data) or length > 64 << 20:
+            raise LogoError("chunk outside the file")
+        raw = self.data[offset:offset + stored]
+        if codec == 8:
+            raw = zlib.decompressobj().decompress(raw, length)
+        elif codec != 0:
+            raise LogoError("compression %d is not supported" % codec)
+        if len(raw) != length:
+            raise LogoError("chunk has the wrong length")
+        if len(self._chunk_cache) >= 16:
+            self._chunk_cache.pop(next(iter(self._chunk_cache)))
+        self._chunk_cache[key] = raw
+        return raw
 
     def _read(self, address, size):
         """`size` bytes of the pool's virtual address space."""
@@ -86,15 +106,7 @@ class TexturePool:
         for start, length, offset, stored, codec in self.chunks:      # a handful of reads: a linear search is enough
             if start + length <= address or start >= address + size:
                 continue
-            if stored < 1 or offset + stored > len(self.data) or length > 64 << 20:
-                raise LogoError("chunk outside the file")
-            raw = self.data[offset:offset + stored]
-            if codec == 8:
-                raw = zlib.decompressobj().decompress(raw, length)
-            elif codec != 0:
-                raise LogoError("compression %d is not supported" % codec)
-            if len(raw) != length:
-                raise LogoError("chunk has the wrong length")
+            raw = self._chunk_bytes(offset, stored, length, codec)
             lo, hi = max(address, start), min(address + size, start + length)
             out[lo - address:hi - address] = raw[lo - start:hi - start]
             done += hi - lo
@@ -133,12 +145,13 @@ def untile(tiled, across, down, size, order, tile_w, tile_h, columns):
     in_x = [spread(x, "x") * size for x in range(tile_w)]
     in_y = [spread(y, "y") * size for y in range(tile_h)]
     out = bytearray(across * down * size)
+    mv = memoryview(tiled)
     for y in range(down):
         row = (y // tile_h) * columns
         for x in range(across):
             src = (row + x // tile_w) * TILE + in_x[x % tile_w] + in_y[y % tile_h]
             dst = (y * across + x) * size
-            out[dst:dst + size] = tiled[src:src + size]
+            out[dst:dst + size] = mv[src:src + size]
     return bytes(out)
 
 

@@ -41,16 +41,23 @@ final class Music {
         final Schedule.Track track;
         final Library.Station from;
         private final String words;                          // what a search looks through
+        private final String nameKey;
+        final String sortTitle, sortArtist;
 
         Song(Schedule.Track track, Library.Station from) {
             this.track = track;
             this.from = from;
-            this.words = " " + plain(track.title) + " " + plain(track.artist) + " ";
+            String pt = plain(track.title);
+            String pa = plain(track.artist);
+            this.words = " " + pt + " " + pa + " ";
+            this.nameKey = pt + "|" + pa;
+            this.sortTitle = sortKey(pt);
+            this.sortArtist = sortKey(pa);
         }
 
         /** Two recordings of the same name count as the same song. */
         String name() {
-            return plain(track.title) + "|" + plain(track.artist);
+            return nameKey;
         }
     }
 
@@ -72,10 +79,15 @@ final class Music {
     static final class Artist {
         final String name;
         final List<Song> songs;
+        final String words;
+        final String sortKey;
 
         Artist(String name, List<Song> songs) {
             this.name = name;
             this.songs = Collections.unmodifiableList(songs);
+            String pn = plain(name);
+            this.words = " " + pn + " ";
+            this.sortKey = sortKey(pn);
         }
     }
 
@@ -117,33 +129,54 @@ final class Music {
 
         // an artist is a name as it is credited: the main one, and whoever is featured
         Map<String, String> spelled = new LinkedHashMap<>();
+        Map<String, List<Song>> byWord = new HashMap<>();
         for (Song s : all) {
             for (String credit : credits(s.track.artist)) {
                 String key = plain(credit);
                 if (!key.isEmpty() && !spelled.containsKey(key)) spelled.put(key, credit);
             }
+            Set<String> seenWords = new HashSet<>();
+            for (String w : s.words.trim().split(" ")) {
+                if (!w.isEmpty() && seenWords.add(w)) {
+                    List<Song> bucket = byWord.get(w);
+                    if (bucket == null) byWord.put(w, bucket = new ArrayList<>());
+                    bucket.add(s);
+                }
+            }
         }
         List<Artist> names = new ArrayList<>();
         for (Map.Entry<String, String> e : spelled.entrySet()) {
-            String needle = " " + e.getKey() + " ";
+            String key = e.getKey();
+            String needle = " " + key + " ";
+            List<Song> cand = null;
+            for (String w : key.split(" ")) {
+                if (w.isEmpty()) continue;
+                List<Song> b = byWord.get(w);
+                if (b == null) {
+                    cand = Collections.emptyList();
+                    break;
+                }
+                if (cand == null || b.size() < cand.size()) cand = b;
+            }
+            if (cand == null || cand.isEmpty()) continue;
             List<Song> own = new ArrayList<>();
-            for (Song s : all) if (s.words.contains(needle)) own.add(s);      // also where the name only helps out
+            for (Song s : cand) if (s.words.contains(needle)) own.add(s);      // also where the name only helps out
             if (own.isEmpty()) continue;
             Artist a = new Artist(e.getValue(), own);
             names.add(a);
             byArtist.put(a.name, a);
         }
-        Collections.sort(names, (a, b) -> sortName(a.name).compareTo(sortName(b.name)));
+        Collections.sort(names, (a, b) -> a.sortKey.compareTo(b.sortKey));
         artists = Collections.unmodifiableList(names);
     }
 
     private static final java.util.Comparator<Song> BY_TITLE = (a, b) -> {
-        int c = sortName(a.track.title).compareTo(sortName(b.track.title));
-        return c != 0 ? c : sortName(a.track.artist).compareTo(sortName(b.track.artist));
+        int c = a.sortTitle.compareTo(b.sortTitle);
+        return c != 0 ? c : a.sortArtist.compareTo(b.sortArtist);
     };
     private static final java.util.Comparator<Song> BY_ARTIST = (a, b) -> {
-        int c = sortName(a.track.artist).compareTo(sortName(b.track.artist));
-        return c != 0 ? c : sortName(a.track.title).compareTo(sortName(b.track.title));
+        int c = a.sortArtist.compareTo(b.sortArtist);
+        return c != 0 ? c : a.sortTitle.compareTo(b.sortTitle);
     };
 
     /** Whether a recording of a pack is a song one can look for: named, and no mix. */
@@ -181,9 +214,8 @@ final class Music {
         return words.isEmpty() ? t.trim() : words;           // a band called "!!!" keeps its name
     }
 
-    private static String sortName(String s) {
-        String p = plain(s);
-        return p.startsWith("the ") ? p.substring(4) : p;
+    private static String sortKey(String plainName) {
+        return plainName.startsWith("the ") ? plainName.substring(4) : plainName;
     }
 
     private static boolean matches(String words, String[] wanted) {
@@ -210,7 +242,7 @@ final class Music {
         List<Artist> out = new ArrayList<>();
         if (q.isEmpty()) return out;
         String[] words = q.split(" ");
-        for (Artist a : artists) if (matches(" " + plain(a.name) + " ", words)) out.add(a);
+        for (Artist a : artists) if (matches(a.words, words)) out.add(a);
         return out;
     }
 

@@ -208,6 +208,25 @@ def scan(path, progress=None, cancel=None):
                 pos = base + len(firsts) * ALIGN
                 continue
             at = base + m.start() * ALIGN
+            rel = at - base
+            if rel + 4 <= len(buf):
+                b0 = buf[rel]
+                if b0 == 0x78:
+                    if buf[rel + 1] not in ZLIB_SECOND:
+                        pos = at + ALIGN
+                        continue
+                elif b0 == 0x39:                                 # '9' -> MAGIC (9FPR)
+                    if buf[rel:rel + 4] != MAGIC:
+                        pos = at + ALIGN
+                        continue
+                elif b0 == 0x41:                                 # 'A' -> ADAT
+                    if buf[rel:rel + 4] != b"ADAT":
+                        pos = at + ALIGN
+                        continue
+                elif b0 == 0x4B:                                 # 'K' -> KB2
+                    if buf[rel:rel + 3] != b"KB2":
+                        pos = at + ALIGN
+                        continue
             hit = _member(probe, at, end)
             if not hit:
                 pos = at + ALIGN
@@ -354,13 +373,18 @@ def read(path, entry):
     return b"".join(out)
 
 
-def extract(path, entry, target, cancel=None):
+def extract(path, entry, target, cancel=None, fh=None, make_dir=True):
     """Writes a member to the file `target`; nothing is left there if that fails."""
     part = target + ".part"
-    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    if make_dir:
+        os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     try:
-        with open(path, "rb") as f, open(part, "wb") as out:
-            _copy(f, entry, out.write, cancel)
+        if fh is not None:
+            with open(part, "wb") as out:
+                _copy(fh, entry, out.write, cancel)
+        else:
+            with open(path, "rb") as f, open(part, "wb") as out:
+                _copy(f, entry, out.write, cancel)
         os.replace(part, target)
     finally:
         if os.path.exists(part):

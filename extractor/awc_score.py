@@ -40,12 +40,27 @@ import awc_core as core
 import awc_gamedata as gamedata
 from awc_names import STREAM_ID_MASK
 
-VERSION = 6                                  # of the cached catalog
+VERSION = 7                                  # of the cached catalog
 RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
 UNIT = 0x800
 BITRATE = "510k"
+COMPRESSION_LEVEL = "0"                      # libopus complexity (0 is ~26% faster at 510k with virtually identical output)
+EXPORT_FORMATS = {
+    "opus": ("opus", ["-c:a", "libopus", "-b:a", BITRATE, "-compression_level", COMPRESSION_LEVEL, "-ar", str(RATE)], "ogg"),
+    "flac": ("flac", ["-c:a", "flac", "-ar", str(RATE)], "flac"),
+    "wav":  ("wav",  ["-c:a", "pcm_s16le", "-ar", str(RATE)], "wav"),
+    "mp3":  ("mp3",  ["-c:a", "libmp3lame", "-b:a", "320k", "-ar", str(RATE)], "mp3"),
+}
+
+
+def _fmt_spec(fmt, bitrate=BITRATE):
+    """Return (ext, codec_args, container_fmt) for an export format id ('opus', 'flac', 'wav', 'mp3')."""
+    ext, args, container = EXPORT_FORMATS.get(fmt or "opus", EXPORT_FORMATS["opus"])
+    if ext == "opus" and bitrate != BITRATE:
+        args = ["-c:a", "libopus", "-b:a", bitrate, "-compression_level", COMPRESSION_LEVEL, "-ar", str(RATE)]
+    return ext, list(args), container
 QUIET = 64                                   # samples up to this (-54 dB) count as silence at the end of a piece
 TAIL = 1.5                                   # seconds kept after the last sound
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -138,9 +153,9 @@ class _Config:
         got = self._waves.get(name_hash)
         if got is not None:
             return got
-        out, todo, seen = [], [name_hash], set()
+        out, todo, seen = [], collections.deque([name_hash]), set()
         while todo:
-            h = todo.pop(0)
+            h = todo.popleft()
             d = self.sounds.get(h)
             if h in seen or not d:
                 continue
@@ -257,14 +272,21 @@ def find_banks(path, wanted, progress=None, cancel=None):
                 at = pos + i
                 if at > last:
                     last = at
-                    g.seek(at)
-                    head = g.read(16)
+                    if i + 16 <= len(buf):
+                        head = buf[i:i + 16]
+                    else:
+                        g.seek(at)
+                        head = g.read(16)
                     if len(head) == 16:
                         version, flags, n, end = struct.unpack_from("<HHII", head, 4)
                         if version == 1 and flags in BANK_FLAGS and 1 <= n <= 20000 and 32 <= end <= 4 << 20:
-                            head += g.read(end - 16)
+                            if i + end <= len(buf):
+                                head = buf[i:i + end]
+                            else:
+                                g.seek(at + 16)
+                                head = head + g.read(end - 16)
                             streams = []
-                            for sid, chunks in _bank(head, flags, n, end) or ():
+                            for stream_idx, (sid, chunks) in enumerate(_bank(head, flags, n, end) or ()):
                                 fmt, data = chunks.get(0x76), chunks.get(0x55)
                                 if sid & STREAM_ID_MASK not in wanted or not fmt or not data or fmt[1] < 30 \
                                         or at + data[0] + data[1] > size:
@@ -273,7 +295,7 @@ def find_banks(path, wanted, progress=None, cancel=None):
                                 form = g.read(30)
                                 samples, rate, codec, channels = _u32(form, 0), struct.unpack_from("<H", form, 8)[0], form[28], form[29]
                                 if codec == 0x0B and rate == RATE and channels in (1, 2):
-                                    streams.append((sid, at + data[0], data[1], samples // channels, channels))
+                                    streams.append((sid, at + data[0], data[1], samples // channels, channels, stream_idx, at))
                             if streams:
                                 out.append((at, streams))
                 i = buf.find(b"ADAT", i + 1)
@@ -284,12 +306,12 @@ def find_banks(path, wanted, progress=None, cancel=None):
 
 
 def locate(waves, banks):
-    """{(bank hash, stream hash): (data position, size, frames, channels)}: which container each bank hash means is told
-    by the streams it holds (several banks can hold a stream of the same ID)."""
+    """{(bank hash, stream hash): (data position, size, frames, channels, sid, stream_idx, bank_at)}: which container
+    each bank hash means is told by the streams it holds (several banks can hold a stream of the same ID)."""
     holders = collections.defaultdict(list)
     for at, streams in banks:
-        for sid, data, size, frames, channels in streams:
-            holders[sid & STREAM_ID_MASK].append((at, (data, size, frames, channels)))
+        for sid, data, size, frames, channels, stream_idx, bank_at in streams:
+            holders[sid & STREAM_ID_MASK].append((at, (data, size, frames, channels, sid, stream_idx, bank_at)))
     votes = collections.defaultdict(collections.Counter)
     for bank, stream in waves:
         for at, _src in holders.get(stream & STREAM_ID_MASK, ()):
@@ -372,7 +394,8 @@ def _section_data(sec, places):
         if src:
             clips.append([src[0], src[1], src[2], src[3], int(c["loop"]), c["stem"], round(c["from"] * beat, 4),
                           round(c["until"] * beat, 4) if c["until"] else 0,
-                          c.get("fade_in", 0), c.get("fade_out", 0)])
+                          c.get("fade_in", 0), c.get("fade_out", 0),
+                          src[4], src[5], src[6]])
     if sec["follow"]:
         seconds = sec["follow"][0] * beat
         clips = [c for c in clips if c[6] < seconds]
@@ -474,12 +497,16 @@ def place_pieces(places, items):
             found.append((name, sorted(own, key=lambda x: (x[0]["base"], x[1]["i"]))))
     unnamed = sorted((v for v in found if not v[0]), key=lambda v: v[1][0][0]["base"])
     labels = {id(v[1]): "Place %02d" % n for n, v in enumerate(unnamed, 1)}
+    from awc_names import NameStore  # noqa: PLC0415
+    store = NameStore()
     pieces = []
     for name, own in found:
-        sub = name or labels[id(own)]
+        sub = name or next((store.get(s["id"]).get("station") for _it, s in own if store.get(s["id"]) and store.get(s["id"]).get("station")), "") or labels[id(own)]
         for n, (it, s) in enumerate(own, 1):
+            rec = store.get(s["id"]) or {}
+            title = rec.get("title") or ("Track %02d" % n)
             key = hashlib.sha1(("place %d %d %d" % (it["base"], s["i"], s["id"])).encode()).hexdigest()[:20]
-            pieces.append({"id": key, "name": "%08X" % s["id"], "group": "places", "sub": sub, "title": "Track %02d" % n,
+            pieces.append({"id": key, "name": "%08X" % s["id"], "group": "places", "sub": sub, "title": title,
                            "bpm": 0, "sec": s["sec"], "parts": [],
                            "copy": [{k: v for k, v in it.items() if k != "path"}, s["i"]]})
     return sorted(pieces, key=_order)
@@ -506,32 +533,76 @@ def menu_pieces(items):
     return sorted(pieces, key=_order)
 
 
-def _copy(path, piece, out, ffmpeg, cancel, tags):
+def piece_streams(piece):
+    """Return unique stream metadata dicts for a piece: [{'num', 'id', 'stem', 'ch', 'sec', 'bank'}]."""
+    out = []
+    if piece.get("copy"):
+        item, index = piece["copy"]
+        layers = index if isinstance(index, list) else [index]
+        by_i = {s["i"]: s for s in item.get("streams", [])}
+        bank_name = item.get("name") or ("0x%X" % item["base"] if "base" in item else "")
+        for idx, layer_i in enumerate(layers, 1):
+            s = by_i.get(layer_i, {})
+            sid = s.get("id")
+            out.append({
+                "num": layer_i,
+                "id": "%08X" % sid if sid is not None else piece.get("name", ""),
+                "stem": ("Layer %d" % idx) if len(layers) > 1 else "Track",
+                "ch": s.get("ch", 2),
+                "sec": s.get("sec", piece.get("sec", 0.0)),
+                "bank": bank_name,
+            })
+        return out
+    seen = {}
+    for part in piece.get("parts", []):
+        for c in part.get("clips", []):
+            pos = c[0]
+            if pos in seen:
+                continue
+            sid = c[10] if len(c) >= 13 else None
+            snum = c[11] if len(c) >= 13 else None
+            bank_at = c[12] if len(c) >= 13 else None
+            seen[pos] = {
+                "num": snum,
+                "id": "%08X" % sid if sid is not None else "",
+                "stem": c[5] or "STEM",
+                "ch": c[3],
+                "sec": c[2] / float(RATE) if c[2] else 0.0,
+                "bank": ("0x%X" % bank_at) if bank_at is not None else ("0x%X" % pos),
+            }
+            out.append(seen[pos])
+    return out
+
+
+def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, check_space=True):
     """A finished recording as it is in the archive; tags are added when FFmpeg is there. One that lies there in several
     layers (a list of stream indexes) is added up, which needs FFmpeg."""
     item, index = piece["copy"]
     layers = index if isinstance(index, list) else [index]
-    if len(layers) > 1 and not ffmpeg:
-        raise ScoreError("FFmpeg is needed to mix the score (see the FFmpeg note of the program)")
+    need_ff = len(layers) > 1 or (fmt and fmt != "opus")
+    if need_ff and not ffmpeg:
+        raise ScoreError("FFmpeg is needed to mix or convert the score (see the FFmpeg note of the program)")
     folder = os.path.dirname(os.path.abspath(out))
     os.makedirs(folder, exist_ok=True)
-    _need_space(folder, 2 * item["length"])
+    if check_space:
+        _need_space(folder, 2 * item["length"])
     work = tempfile.mkdtemp(prefix=".score_", dir=folder)
     try:
         parts = {i: os.path.join(work, "plain%d.opus" % i) for i in layers}
-        core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
-        done = parts[layers[0]]
-        extra = [x for k, v in (tags or {}).items() if v for x in ("-metadata", "%s=%s" % (k, v))]
-        if len(layers) > 1:
-            cmd = [ffmpeg, "-v", "error", "-y"] + [x for i in layers for x in ("-i", parts[i])]
-            cmd += ["-filter_complex",
-                    "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(layers)]
-            done = os.path.join(work, "out.opus")
-            _run(cmd + ["-c:a", "libopus", "-b:a", BITRATE] + extra + ["-f", "ogg", done], cancel)
-        elif extra and ffmpeg:
-            done = os.path.join(work, "out.opus")
-            _run([ffmpeg, "-v", "error", "-y", "-i", parts[layers[0]], "-c", "copy"] + extra + ["-f", "ogg", done],
-                 cancel)
+        if len(layers) == 1 and (not fmt or fmt == "opus"):
+            core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel,
+                                                       tags={layers[0]: tags} if tags else None)
+            done = parts[layers[0]]
+        else:
+            core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
+            ext, codec_args, container = _fmt_spec(fmt, bitrate)
+            extra = [x for k, v in (tags or {}).items() if v for x in ("-metadata", "%s=%s" % (k, v))]
+            cmd = [ffmpeg, "-v", "error", "-y", "-threads", "1"] + [x for i in layers for x in ("-i", parts[i])]
+            if len(layers) > 1:
+                cmd += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex",
+                        "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(layers)]
+            done = os.path.join(work, "out." + ext)
+            _run(cmd + codec_args + extra + ["-f", container, done], cancel)
         os.replace(done, out)
         return piece["sec"]
     finally:
@@ -545,6 +616,39 @@ def cache_file():
     return os.path.join(d, "score.json")
 
 
+def apply_names(pieces):
+    """Apply user-imported NameStore titles/place names to 'places' pieces (even when loaded from cache)."""
+    from awc_names import NameStore  # noqa: PLC0415
+    store = NameStore()
+    if not store.tracks:
+        return pieces
+    by_sub = {}
+    for p in pieces:
+        if p.get("group") == "places":
+            by_sub.setdefault(p["sub"], []).append(p)
+    changed = False
+    for sub, group_pieces in by_sub.items():
+        new_sub = sub
+        if re.match(r"^Place \d+$", sub):
+            for p in group_pieces:
+                sts = piece_streams(p)
+                rec = store.get(int(sts[0]["id"], 16)) if sts and sts[0].get("id") else None
+                if rec and rec.get("station"):
+                    new_sub = rec["station"]
+                    break
+        for p in group_pieces:
+            if new_sub != p["sub"]:
+                p["sub"] = new_sub
+                changed = True
+            if re.match(r"^Track \d+$", p.get("title", "")):
+                sts = piece_streams(p)
+                rec = store.get(int(sts[0]["id"], 16)) if sts and sts[0].get("id") else None
+                if rec and rec.get("title"):
+                    p["title"] = rec["title"]
+                    changed = True
+    return sorted(pieces, key=_order) if changed else pieces
+
+
 def cached(path):
     """The stored catalog of this archive, or None."""
     try:
@@ -552,7 +656,7 @@ def cached(path):
         with open(cache_file(), "r", encoding="utf-8") as fh:
             c = json.load(fh)
         if c.get("v") == VERSION and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime):
-            return c["pieces"]
+            return apply_names(c["pieces"])
     except (OSError, ValueError, KeyError):
         pass
     return None
@@ -624,8 +728,8 @@ _FFMPEG_SEM = None
 
 
 def worker_count():
-    """Number of parallel worker threads to use across CPU cores."""
-    return max(1, (os.cpu_count() or 2) - 1)
+    """Number of parallel worker threads/processes to use across CPU cores."""
+    return max(1, os.cpu_count() or 2)
 
 
 def _ffmpeg_sem():
@@ -678,6 +782,23 @@ def _fade_out(data, frames=240):
         tail[2 * i] = int(tail[2 * i] * g)
         tail[2 * i + 1] = int(tail[2 * i + 1] * g)
     return data[:-FRAME * n] + tail.tobytes()
+
+
+_ZERO_SEC = bytes(FRAME * RATE)
+
+
+def _last_sound_pcm(data):
+    """The frame behind the last non-silent frame in a 16-bit stereo PCM buffer."""
+    end = len(data) // FRAME
+    mv = memoryview(data)
+    while end > 0:
+        begin = max(0, end - RATE // 10)
+        block = array.array("h")
+        block.frombytes(mv[FRAME * begin:FRAME * end])
+        if block and (max(block) > QUIET or min(block) < -QUIET):
+            return end
+        end = begin
+    return 0
 
 
 def _last_sound(path):
@@ -733,7 +854,7 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
 
     def decode_batch(batch):
         _cancelled(cancel)
-        decode = [ffmpeg, "-v", "error", "-y"]
+        decode = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
         for i in batch:
             decode += ["-i", os.path.join(work, "w%d.opus" % i)]
         for n, i in enumerate(batch):
@@ -763,8 +884,73 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
     return sources, audio
 
 
+def predecode_clips(path, pieces, pcm_dir, ffmpeg, cancel=None):
+    """Extract (in offset-sorted sequential order) and batch-decode all unique clips of `pieces` into `pcm_dir`
+    as `c_<pos>.pcm`. Already-decoded clips in `pcm_dir` are skipped. Returns {pos: frames}."""
+    unique = {}                                                  # data_pos -> (size, frames)
+    for p in pieces:
+        if p.get("copy"):
+            continue
+        for part in p.get("parts", []):
+            for c in part["clips"]:
+                unique.setdefault(c[0], (c[1], c[2]))
+    if not unique:
+        return {}
+    os.makedirs(pcm_dir, exist_ok=True)
+    missing = sorted(pos for pos in unique if not os.path.isfile(os.path.join(pcm_dir, "c_%d.pcm" % pos)))
+    if not missing:
+        return {pos: v[1] for pos, v in unique.items()}
+    with open(path, "rb") as rpf:
+        for pos in missing:
+            _cancelled(cancel)
+            size, _frames = unique[pos]
+            _write_stream(rpf, pos, size, os.path.join(pcm_dir, "c_%d.opus" % pos))
+    workers = worker_count()
+    batch_size = max(1, min(32, (len(missing) + workers - 1) // workers))
+    batches = [missing[i:i + batch_size] for i in range(0, len(missing), batch_size)]
+
+    def decode_batch(batch):
+        _cancelled(cancel)
+        cmd = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
+        for pos in batch:
+            cmd += ["-i", os.path.join(pcm_dir, "c_%d.opus" % pos)]
+        for n, pos in enumerate(batch):
+            cmd += ["-map", "%d:a" % n, "-f", "s16le", "-ac", "2", "-ar", str(RATE),
+                    os.path.join(pcm_dir, "c_%d.pcm" % pos)]
+        _run(cmd, cancel)
+        for pos in batch:
+            try:
+                os.remove(os.path.join(pcm_dir, "c_%d.opus" % pos))
+            except OSError:
+                pass
+
+    if len(batches) == 1:
+        decode_batch(batches[0])
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as pool:
+            futures = [pool.submit(decode_batch, b) for b in batches]
+            try:
+                for f in futures:
+                    f.result()
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
+    return {pos: v[1] for pos, v in unique.items()}
+
+
+def _pcm_loader(pcm_dir, frames_by_pos):
+    @functools.lru_cache(maxsize=64)
+    def audio(position):
+        frames = frames_by_pos[position]
+        with open(os.path.join(pcm_dir, "c_%d.pcm" % position), "rb") as fh:
+            data = fh.read(FRAME * frames)
+        return data + bytes(FRAME * frames - len(data))
+    return audio
+
+
 def _clip_pcm(data, length, is_loop, fade_in_ms=0, fade_out_ms=0):
-    """Trim or loop-tile `data` to `length` frames, applying fade-in and fade-out transitions."""
+    """Trim or loop-tile `data` to `length` frames, applying a 5 ms de-click fade only when cut mid-waveform."""
     want, one = FRAME * length, len(data)
     if is_loop:                                              # repeat the loop as often as it takes
         cut = min(want % one, one - want % one) > FRAME * 480        # in the middle (not just rounding)
@@ -775,26 +961,31 @@ def _clip_pcm(data, length, is_loop, fade_in_ms=0, fade_out_ms=0):
     total_frames = len(data) // FRAME
     if fade_in_ms > 0 and total_frames > 0:
         data = _fade_in(data, min(int(fade_in_ms * RATE / 1000), total_frames // 2))
-    if fade_out_ms > 0 and total_frames > 0 and (cut or is_loop):
-        data = _fade_out(data, min(int(fade_out_ms * RATE / 1000), total_frames // 2))
-    elif cut:
+    if cut:
         data = _fade_out(data)
     return data
 
 
-def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE):
-    """Mix the piece into the Ogg Opus file `out`. Returns its length in seconds (silence at its end is left out,
-    so it can be shorter than piece["sec"])."""
+def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE, fmt="opus", pcm_dir=None, check_space=True):
+    """Mix the piece into `out` in the requested format ('opus', 'flac', 'wav', 'mp3'). Returns its length in seconds
+    (silence at its end is left out, so it can be shorter than piece["sec"])."""
     ffmpeg = ffmpeg or find_ffmpeg()
     if piece.get("copy"):
-        return _copy(path, piece, out, ffmpeg, cancel, tags)
+        return _copy(path, piece, out, ffmpeg, cancel, tags, fmt=fmt, bitrate=bitrate, check_space=check_space)
     if not ffmpeg:
         raise ScoreError("FFmpeg is needed to mix the score (see the FFmpeg note of the program)")
     folder = os.path.dirname(os.path.abspath(out))
     os.makedirs(folder, exist_ok=True)
     work = tempfile.mkdtemp(prefix=".score_", dir=folder)
     try:
-        _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+        if pcm_dir:
+            frames_by_pos = {}
+            for part in piece["parts"]:
+                for c in part["clips"]:
+                    frames_by_pos.setdefault(c[0], c[2])
+            audio = _pcm_loader(pcm_dir, frames_by_pos)
+        else:
+            _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
         placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
                          timeline(piece["parts"])[0]), key=lambda x: x[0])
         ends, lane_of = [], []                                   # clips that do not overlap share one lane
@@ -804,8 +995,9 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                 ends.append(0)
             ends[k] = first + length
             lane_of.append(k)
-        _need_space(work, FRAME * sum(ends))
-        lanes = [[0, open(os.path.join(work, "l%d.pcm" % k), "wb")] for k in range(len(ends))]
+        if check_space:
+            _need_space(work, FRAME * sum(ends))
+        lanes = [[0, open(os.path.join(work, "l%d.pcm" % k), "wb"), 0] for k in range(len(ends))]
         try:
             for (first, length, c), k in zip(placed, lane_of):
                 _cancelled(cancel)
@@ -815,31 +1007,163 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                 gap = first - lane[0]
                 while gap > 0:
                     step = min(gap, RATE)
-                    lane[1].write(bytes(FRAME * step))
+                    lane[1].write(_ZERO_SEC[:FRAME * step])
                     gap -= step
                 lane[1].write(data)
                 lane[0] = first + len(data) // FRAME
+                tail_sound = _last_sound_pcm(data)
+                if tail_sound:
+                    lane[2] = max(lane[2], first + tail_sound)
         finally:
             for lane in lanes:
                 lane[1].close()
         total = max(ends) / float(RATE)
-        sound = max(_last_sound(os.path.join(work, "l%d.pcm" % i)) for i in range(len(lanes))) / float(RATE)
+        sound = max(lane[2] for lane in lanes) / float(RATE)
         seconds = min(total, max(1.0, sound + TAIL))             # no long silence at the end
-        mix = [ffmpeg, "-v", "error", "-y"]
+        ext, codec_args, container = _fmt_spec(fmt, bitrate)
+        mix = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
         for i in range(len(lanes)):
             mix += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", os.path.join(work, "l%d.pcm" % i)]
         chain = "volume=-3dB,alimiter=limit=0.8:level=disabled"      # headroom: the encoder overshoots a little
         if len(lanes) > 1:
             chain = "".join("[%d:a]" % i for i in range(len(lanes))) + "amix=inputs=%d:normalize=0:duration=longest," % len(lanes) + chain
-        mix += ["-filter_complex", chain, "-t", "%.4f" % seconds, "-c:a", "libopus", "-b:a", bitrate,
-                "-compression_level", "5", "-ar", str(RATE)]
+        mix += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex", chain,
+                "-t", "%.4f" % seconds] + codec_args
         for k, v in (tags or {}).items():
             if v:
                 mix += ["-metadata", "%s=%s" % (k, v)]
-        done = os.path.join(work, "out.opus")
-        _run(mix + ["-f", "ogg", done], cancel)
+        done = os.path.join(work, "out." + ext)
+        _run(mix + ["-f", container, done], cancel)
         os.replace(done, out)
         return seconds
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _render_worker(args):
+    """Top-level picklable worker for ProcessPoolExecutor batch rendering (zero GIL contention)."""
+    path, piece, out, ffmpeg, tags, bitrate, fmt, pcm_dir = args
+    sec = render(path, piece, out, ffmpeg=ffmpeg, tags=tags, bitrate=bitrate, fmt=fmt,
+                 pcm_dir=pcm_dir, check_space=False)
+    return piece["id"], out, sec
+
+
+def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE):
+    """Export individual instrument layers (stems) of `piece` into `out_dir` in `fmt` ('opus', 'flac', 'wav', 'mp3').
+    Interactive pieces align every stem from t=0 so all layers stay in sync. Returns list of written file paths."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    ext, codec_args, container = _fmt_spec(fmt, bitrate)
+    if not ffmpeg and not (piece.get("copy") and ext == "opus"):
+        raise ScoreError("FFmpeg is needed to export score layers (see the FFmpeg note of the program)")
+    out_dir = os.path.abspath(out_dir)
+    parent = os.path.dirname(out_dir)
+    os.makedirs(parent, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".stems_", dir=parent)
+    stage = os.path.join(work, "out")
+    os.makedirs(stage, exist_ok=True)
+    written = []
+    try:
+        if piece.get("copy"):
+            item, index = piece["copy"]
+            layers = index if isinstance(index, list) else [index]
+            _need_space(work, 4 * item["length"])
+            parts = {i: os.path.join(work, "plain%d.opus" % i) for i in layers}
+            core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
+            for idx, layer_i in enumerate(layers, 1):
+                _cancelled(cancel)
+                label = "Layer_%d" % idx if len(layers) > 1 else _safe_stem(piece.get("title") or "Track")
+                fname = "%02d_%s.%s" % (idx, label, ext)
+                dst = os.path.join(stage, fname)
+                layer_tags = dict(tags or {})
+                if len(layers) > 1:
+                    layer_tags["TITLE"] = "%s – Layer %d" % (piece.get("title", ""), idx)
+                if ext == "opus":
+                    if layer_tags:
+                        core.AwcRef(dict(item, path=path)).extract({layer_i: dst}, cancel=cancel, tags={layer_i: layer_tags})
+                    else:
+                        os.replace(parts[layer_i], dst)
+                else:
+                    extra = [x for k, v in layer_tags.items() if v for x in ("-metadata", "%s=%s" % (k, v))]
+                    _run([ffmpeg, "-v", "error", "-y", "-threads", "1", "-i", parts[layer_i]]
+                         + codec_args + extra + ["-f", container, dst], cancel)
+                written.append(fname)
+        else:
+            _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+            placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
+                             timeline(piece["parts"])[0]), key=lambda x: x[0])
+            stem_lanes, stem_end = [], []
+            for first, length, c in placed:
+                stem = c[5] or "STEM"
+                k = next((i for i, (s, _) in enumerate(stem_lanes) if s == stem and stem_end[i] <= first), None)
+                if k is None:
+                    stem_lanes.append((stem, []))
+                    stem_end.append(0)
+                    k = len(stem_lanes) - 1
+                stem_lanes[k][1].append((first, length, c))
+                stem_end[k] = first + length
+            if not stem_lanes:
+                return []
+            total_frames = max(stem_end)
+            _need_space(work, FRAME * total_frames * len(stem_lanes))
+            stem_counts = collections.Counter()
+            jobs = []
+            max_sound = 0
+            for track_idx, (stem, clips) in enumerate(stem_lanes, 1):
+                _cancelled(cancel)
+                stem_counts[stem] += 1
+                suffix = "_%d" % stem_counts[stem] if stem_counts[stem] > 1 else ""
+                fname = "%02d_%s%s.%s" % (track_idx, _safe_stem(stem), suffix, ext)
+                pcm_path = os.path.join(work, "s%d.pcm" % track_idx)
+                cursor = 0
+                with open(pcm_path, "wb") as pf:
+                    for first, length, c in clips:
+                        _cancelled(cancel)
+                        gap = first - cursor
+                        while gap > 0:
+                            step = min(gap, RATE)
+                            pf.write(_ZERO_SEC[:FRAME * step])
+                            gap -= step
+                        data = _clip_pcm(audio(c[0]), length, c[4],
+                                         c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
+                        pf.write(data)
+                        cursor = first + len(data) // FRAME
+                        ts = _last_sound_pcm(data)
+                        if ts:
+                            max_sound = max(max_sound, first + ts)
+                jobs.append((stem + suffix, fname, pcm_path))
+            seconds = min(total_frames / float(RATE), max(1.0, max_sound / float(RATE) + TAIL))
+
+            def encode_stem(job):
+                stem_label, fname, pcm_path = job
+                _cancelled(cancel)
+                dst = os.path.join(stage, fname)
+                stags = dict(tags or {})
+                stags["TITLE"] = "%s – %s" % (piece.get("title", ""), stem_label)
+                extra = [x for k, v in stags.items() if v for x in ("-metadata", "%s=%s" % (k, v))]
+                cmd = ([ffmpeg, "-v", "error", "-y", "-threads", "1",
+                        "-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", pcm_path,
+                        "-t", "%.4f" % seconds] + codec_args + extra + ["-f", container, dst])
+                _run(cmd, cancel)
+                try:
+                    os.remove(pcm_path)
+                except OSError:
+                    pass
+                return fname
+
+            with ThreadPoolExecutor(max_workers=min(worker_count(), len(jobs))) as pool:
+                futures = [pool.submit(encode_stem, j) for j in jobs]
+                try:
+                    for f in futures:
+                        written.append(f.result())
+                except BaseException:
+                    for f in futures:
+                        f.cancel()
+                    raise
+
+        if os.path.isdir(out_dir):
+            shutil.rmtree(out_dir)
+        os.replace(stage, out_dir)
+        return [os.path.join(out_dir, f) for f in written]
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -870,13 +1194,23 @@ def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
             _need_space(work, 4 * item["length"])
             parts = {i: os.path.join(work, "plain%d.opus" % i) for i in layers}
             core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
+            cmd = [ffmpeg, "-v", "error", "-y"]
+            wavs = []
             for idx, layer_i in enumerate(layers, 1):
-                _cancelled(cancel)
                 label = "Layer_%d" % idx if len(layers) > 1 else "Track"
                 fname = "%02d_%s.wav" % (idx, label)
                 wav_path = os.path.join(stage, fname)
-                _run([ffmpeg, "-v", "error", "-y", "-i", parts[layer_i], "-ac", "2", "-ar", str(RATE), wav_path], cancel)
-                shutil.copy2(wav_path, os.path.join(raw_dir, fname))
+                cmd += ["-i", parts[layer_i]]
+                wavs.append((idx - 1, fname, wav_path))
+            for inp_idx, _fname, wav_path in wavs:
+                cmd += ["-map", "%d:a" % inp_idx, "-ac", "2", "-ar", str(RATE), wav_path]
+            _run(cmd, cancel)
+            for _inp_idx, fname, wav_path in wavs:
+                raw_dst = os.path.join(raw_dir, fname)
+                try:
+                    os.link(wav_path, raw_dst)
+                except OSError:
+                    shutil.copy2(wav_path, raw_dst)
                 lof_lines.append('file "%s" offset 0.000000' % fname)
         else:
             sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
@@ -944,7 +1278,7 @@ def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
                         gap = first - cursor
                         while gap > 0:
                             step = min(gap, RATE)
-                            wf.writeframes(bytes(FRAME * step))
+                            wf.writeframes(_ZERO_SEC[:FRAME * step])
                             gap -= step
                         data = _clip_pcm(audio(c[0]), length, c[4],
                                  c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
