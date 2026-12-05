@@ -45,8 +45,8 @@ RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
 UNIT = 0x800
-BITRATE = "510k"
-COMPRESSION_LEVEL = "0"                      # libopus complexity (0 is ~26% faster at 510k with virtually identical output)
+BITRATE = "192k"
+COMPRESSION_LEVEL = "10"                     # libopus maximum complexity (10 = best psychoacoustic quality)
 EXPORT_FORMATS = {
     "opus": ("opus", ["-c:a", "libopus", "-b:a", BITRATE, "-compression_level", COMPRESSION_LEVEL, "-ar", str(RATE)], "ogg"),
     "flac": ("flac", ["-c:a", "flac", "-ar", str(RATE)], "flac"),

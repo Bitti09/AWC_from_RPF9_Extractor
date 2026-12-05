@@ -115,7 +115,7 @@ class ScoreRef:
         self.key = "score:%s:%s" % (path, piece["id"])
         self.name = piece["sub"]
         self.base, self.group, self.tid, self.cues, self.in_rpf = 0, 0, None, [], True
-        self.size = max(1, int(piece["sec"] * 16000))                # about its size as Opus, for the progress bar
+        self.size = max(1, int(piece["sec"] * 24500))                # about its size as 192k Opus, for the progress bar
         self.container = os.path.splitext(os.path.basename(path))[0]
         stream = core.AwcStream(0, 0, 48000, 0x0B)                 # Opus
         stream.opus_channels, stream.est_seconds = 2, piece["sec"]
