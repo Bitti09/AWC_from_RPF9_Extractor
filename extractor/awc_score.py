@@ -1171,8 +1171,7 @@ def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tag
                             step = min(gap, RATE)
                             pf.write(_ZERO_SEC[:FRAME * step])
                             gap -= step
-                        data = _clip_pcm(audio(c[0]), length, c[4],
-                                         c[8] if len(c) >= 10 else 0, c[9] if len(c) >= 10 else 0)
+                        data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
                         pf.write(data)
                         cursor = first + len(data) // FRAME
                         ts = _last_sound_pcm(data)
