@@ -203,7 +203,15 @@ class NameStore:
             if sid is None or not (rec["title"] or rec["artist"]):
                 skipped += 1
                 continue
-            self.tracks[self.key(sid)] = rec
+            k = self.key(sid)
+            prev = self.tracks.get(k) or self.tracks.get(self.key(sid & STREAM_ID_MASK))
+            if prev and prev.get("artist") and not rec.get("artist"):
+                # Keep richer existing Artist – Title (e.g. from credits); only fill missing station
+                if rec.get("station") and not prev.get("station"):
+                    prev["station"] = rec["station"]
+                skipped += 1
+                continue
+            self.tracks[k] = rec
             matched += 1
         if matched:
             self.save()
