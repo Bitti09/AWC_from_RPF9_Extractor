@@ -431,7 +431,21 @@ def timeline(parts):
                     length = min(length, later - begin)
             if length > 0.001 and c[2]:
                 out.append((begin, length, c))
-    return out, max([0.0] + [b + n for b, n, _c in out])
+    # Coalesce contiguous identical looping clips on the same stem across section boundaries
+    # so polymetric loops run seamlessly without resetting to sample 0.
+    merged, last_loop = [], {}
+    for begin, length, c in out:
+        if c[4]:
+            key = (c[5], c[0])
+            idx = last_loop.get(key)
+            if idx is not None:
+                pb, pl, pc = merged[idx]
+                if abs((pb + pl) - begin) < 0.01:
+                    merged[idx] = (pb, (begin + length) - pb, pc)
+                    continue
+            last_loop[key] = len(merged)
+        merged.append((begin, length, c))
+    return merged, max([0.0] + [b + n for b, n, _c in merged])
 
 
 def _order(piece):
