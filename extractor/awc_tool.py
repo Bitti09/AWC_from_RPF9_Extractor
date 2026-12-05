@@ -841,13 +841,14 @@ class App(tk.Tk):
         _key, _idx, kind, title, extra, sid = entry
         if category == "score":
             return title
-        named = names.track_label(self.names.get(sid))          # a name the user gave or imported comes first
+        rec = self.names.get(sid)
+        named = names.track_label(rec)                          # a name the user gave or imported comes first
         if category == "advert":
             name = named or gamedata.advert_name(sid)
             return tr("lbl_advert_named", name=name) if name else tr("lbl_advert", n="%03d" % number)
-        if named:
-            return named
         game = self.sid_titles.get(sid)
+        if named and not (category in ("music", "set") and not (rec and rec.get("artist")) and (game or extra)):
+            return named
         if kind == "podcast":
             if game:
                 return tr("lbl_episode_named", show=title, n=extra[0], name=game[0])
@@ -899,6 +900,11 @@ class App(tk.Tk):
                 if category == "speech":                        # intros, outros, links; by song and take
                     rank = {"intro": 0, "outro": 1, "to_ads": 2, "to_news": 3, "": 4}
                     entries = sorted(entries, key=lambda e: (rank[e[2]], not e[3], e[3], e[4][0], self.refs[e[0]].base, e[1]))
+                elif category == "music":                       # songs sorted alphabetically by Artist – Title (talk parts by episode/part)
+                    entries = sorted(entries, key=lambda e: (
+                        (0, e[3], e[4], "") if e[2] == "part" else
+                        (1, self._station_label(category, 0, e).lower(), [], "")
+                    ) + (self.refs[e[0]].base, e[1]))
                 else:                                           # talk shows by episode and part, the rest as stored
                     entries = sorted(entries, key=lambda e: ((0, e[3], e[4]) if e[2] == "part" else (1, "", []))
                                      + (self.refs[e[0]].base, e[1]))
