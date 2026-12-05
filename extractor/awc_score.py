@@ -25,6 +25,7 @@ import collections
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -659,14 +660,30 @@ def _copy(path, piece, out, ffmpeg, cancel, tags, fmt="opus", bitrate=BITRATE, c
             done = parts[layers[0]]
         else:
             core.AwcRef(dict(item, path=path)).extract(parts, cancel=cancel)
+            by_i = {s["i"]: s for s in item.get("streams", [])}
+            for n, li in enumerate(layers, 1):
+                si = by_i.get(li, {})
+                sz = os.path.getsize(parts[li]) if os.path.isfile(parts[li]) else 0
+                core.log_info("  layer=%d/%d idx=%d sid=%08X ch=%d dur=%.2fs opus_bytes=%d"
+                              % (n, len(layers), li, si.get("id", 0), si.get("ch", 2), si.get("sec", 0.0), sz))
             ext, codec_args, container = _fmt_spec(fmt, bitrate)
             extra = [x for k, v in (tags or {}).items() if v for x in ("-metadata", "%s=%s" % (k, v))]
-            cmd = [ffmpeg, "-v", "error", "-y", "-threads", "1"] + [x for i in layers for x in ("-i", parts[i])]
+            cmd = [ffmpeg, "-v", "info", "-hide_banner", "-nostats", "-y", "-threads", "1"] + [x for i in layers for x in ("-i", parts[i])]
             if len(layers) > 1:
                 cmd += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex",
-                        "amix=inputs=%d:duration=longest:normalize=0,volume=-3dB,alimiter=limit=0.95:level=disabled" % len(layers)]
+                        "amix=inputs=%d:duration=longest:normalize=0,volume=-3dB,volumedetect,alimiter=limit=0.95:level=disabled" % len(layers)]
             done = os.path.join(work, "out." + ext)
-            _run(cmd + codec_args + extra + ["-f", container, done], cancel)
+            err_txt = _run(cmd + codec_args + extra + ["-f", container, done], cancel)
+            if len(layers) > 1:
+                m_mean = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", err_txt)
+                m_max = re.search(r"max_volume:\s*([-\d.]+)\s*dB", err_txt)
+                lim_info = ""
+                if m_max:
+                    mv = float(m_max.group(1))
+                    mean_v = float(m_mean.group(1)) if m_mean else 0.0
+                    hit = ("  [LIMITER HIT by +%.2f dB!]" % (mv - (-0.45))) if mv > -0.45 else "  [no limiter hit]"
+                    lim_info = " pre_limiter_mean=%.1fdB pre_limiter_max=%.1fdB%s" % (mean_v, mv, hit)
+                core.log_info("score._copy: done piece=%s sec=%.2fs%s out=%s" % (piece.get("name"), piece["sec"], lim_info, out))
         os.replace(done, out)
         return piece["sec"]
     finally:
@@ -821,6 +838,17 @@ def _run(cmd, cancel=None):
                     raise InterruptedError() from None
         if p.returncode != 0:
             raise ScoreError("FFmpeg: " + err.decode("utf-8", "replace").strip()[-600:])
+        return err.decode("utf-8", "replace")
+
+
+def _pcm_peak_dbfs(data):
+    """Return (peak_int, peak_dbfs) of 16-bit signed PCM bytes."""
+    if not data:
+        return 0, -96.0
+    samples = array.array("h")
+    samples.frombytes(data)
+    peak = max(abs(min(samples)), abs(max(samples))) if samples else 0
+    return peak, (20.0 * math.log10(peak / 32768.0)) if peak > 0 else -96.0
 
 
 def _fade_in(data, frames=240):
@@ -1065,10 +1093,36 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         if check_space:
             _need_space(work, FRAME * sum(ends))
         lanes = [[0, open(os.path.join(work, "l%d.pcm" % k), "wb"), 0] for k in range(len(ends))]
+        stem_last_end = {}
         try:
             for (first, length, c), k in zip(placed, lane_of):
                 _cancelled(cancel)
-                data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
+                raw_pcm = audio(c[0])
+                data = _clip_pcm(raw_pcm, length, c[4], c[8] if len(c) >= 10 else 0)
+                raw_hr = c[14] if len(c) >= 15 else 0
+                hr = raw_hr - 65536 if raw_hr >= 32768 else raw_hr
+                peak, peak_db = _pcm_peak_dbfs(data)
+                want, one = FRAME * length, len(raw_pcm)
+                flags = []
+                if raw_hr >= 32768:
+                    flags.append("SIGNED_HR_FIXED")
+                if abs(int(round(-hr / 100.0 * 256.0))) >= 32767:
+                    flags.append("GAIN_CLAMPED")
+                if peak >= 32767:
+                    flags.append("STEM_CLIPPED")
+                if one > 0:
+                    if c[4] and min(want % one, one - want % one) > FRAME * 480:
+                        flags.append("MID_LOOP_CUT(%.2fs/%.2fs)" % (length / float(RATE), (one // FRAME) / float(RATE)))
+                    elif not c[4] and one - want > FRAME * 480:
+                        flags.append("ONESHOT_CUT_EARLY(%.2fs/%.2fs)" % (length / float(RATE), (one // FRAME) / float(RATE)))
+                if c[5] in stem_last_end and first < stem_last_end[c[5]] - 480:
+                    flags.append("STEM_OVERLAP(%.2fs)" % ((stem_last_end[c[5]] - first) / float(RATE)))
+                stem_last_end[c[5]] = max(stem_last_end.get(c[5], 0), first + len(data) // FRAME)
+                core.log_info(
+                    "  stem=%-16s lane=%d t=%6.2f..%6.2fs loop=%d sid=%08X hr=%+5d(%+6.2fdB) peak=%+6.2fdBFS%s"
+                    % (c[5], k, first / float(RATE), (first + len(data) // FRAME) / float(RATE),
+                       c[4], c[10] if len(c) >= 11 else 0, hr, -hr / 100.0, peak_db,
+                       ("  [" + ",".join(flags) + "]") if flags else ""))
                 lane = lanes[k]
                 gap = first - lane[0]
                 while gap > 0:
@@ -1093,10 +1147,10 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                       % (piece.get("name"), piece.get("title"), len(piece["parts"]), len(placed), len(lanes),
                          seconds, total, ext, bitrate, COMPRESSION_LEVEL,
                          ", ".join("%s(%+.2fdB)" % (s, -h / 100.0) for s, h in hrs)))
-        mix = [ffmpeg, "-v", "error", "-y", "-threads", "1"]
+        mix = [ffmpeg, "-v", "info", "-hide_banner", "-nostats", "-y", "-threads", "1"]
         for i in range(len(lanes)):
             mix += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", os.path.join(work, "l%d.pcm" % i)]
-        chain = "volume=-3dB,alimiter=limit=0.95:level=disabled"     # headroom: -0.45 dBFS safety ceiling for Opus overshoot
+        chain = "volume=-3dB,volumedetect,alimiter=limit=0.95:level=disabled"  # headroom: -0.45 dBFS safety ceiling for Opus overshoot
         if len(lanes) > 1:
             chain = "".join("[%d:a]" % i for i in range(len(lanes))) + "amix=inputs=%d:normalize=0:duration=longest," % len(lanes) + chain
         mix += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex", chain,
@@ -1105,9 +1159,18 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
             if v:
                 mix += ["-metadata", "%s=%s" % (k, v)]
         done = os.path.join(work, "out." + ext)
-        _run(mix + ["-f", container, done], cancel)
+        err_txt = _run(mix + ["-f", container, done], cancel)
         os.replace(done, out)
-        core.log_info("score.render: done piece=%s sec=%.2fs out=%s" % (piece.get("name"), seconds, out))
+        m_mean = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", err_txt)
+        m_max = re.search(r"max_volume:\s*([-\d.]+)\s*dB", err_txt)
+        lim_info = ""
+        if m_max:
+            mv = float(m_max.group(1))
+            mean_v = float(m_mean.group(1)) if m_mean else 0.0
+            hit = ("  [LIMITER HIT by +%.2f dB!]" % (mv - (-0.45))) if mv > -0.45 else "  [no limiter hit]"
+            lim_info = " pre_limiter_mean=%.1fdB pre_limiter_max=%.1fdB%s" % (mean_v, mv, hit)
+        trim_info = ("  [TAIL TRIMMED %.2fs->%.2fs]" % (total, seconds)) if seconds < total - 0.05 else ""
+        core.log_info("score.render: done piece=%s sec=%.2fs%s%s out=%s" % (piece.get("name"), seconds, lim_info, trim_info, out))
         return seconds
     finally:
         shutil.rmtree(work, ignore_errors=True)
