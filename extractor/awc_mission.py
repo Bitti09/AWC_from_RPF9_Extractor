@@ -81,24 +81,50 @@ def joaat(text: str) -> int:
     return h
 
 
-def load_name_file(path: str) -> dict:
-    """Load a user-provided .txt/.tsv/.csv name list into {joaat_int: name}."""
-    out = {}
-    if not path or not os.path.isfile(path):
-        return out
+def _load_single_name_file(path: str, out: dict) -> None:
+    """Load one .txt/.tsv/.csv name list into out ({joaat_int: name})."""
     low = path.lower()
+    base = os.path.basename(low)
+    if base in ("readme.md", "license", "license.txt", "contributing.md", "citation.cff"):
+        return
+
+    def _is_hex_hash(s: str) -> bool:
+        t = s[2:] if s.lower().startswith("0x") else s
+        return 6 <= len(t) <= 8 and all(c in "0123456789abcdefABCDEF" for c in t)
+
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         if low.endswith(".csv") or low.endswith(".tsv"):
             delim = "\t" if low.endswith(".tsv") else ","
             for row in csv.reader(f, delimiter=delim):
                 if not row:
                     continue
-                # Support either 1-col (name) or 2+-col (hash, name)
-                cand = row[1].strip() if len(row) >= 2 and row[1].strip() else row[0].strip()
-                if not cand or cand.startswith("#"):
+                c0 = row[0].strip()
+                if not c0 or c0.startswith("#"):
                     continue
-                h = joaat(cand)
-                out.setdefault(h, cand)
+                # Skip header rows like "hash\tname" or "joaat,name"
+                if c0.lower() in ("hash", "joaat", "id", "key", "name") and len(row) >= 2 and row[1].strip().lower() in ("name", "string", "hash", "value"):
+                    continue
+                if len(row) >= 2:
+                    c1 = row[1].strip()
+                    if _is_hex_hash(c0) and c1:
+                        try:
+                            out.setdefault(int(c0, 16) & 0xFFFFFFFF, c1)
+                        except ValueError:
+                            pass
+                        out.setdefault(joaat(c1), c1)
+                        continue
+                    if _is_hex_hash(c1) and c0:
+                        try:
+                            out.setdefault(int(c1, 16) & 0xFFFFFFFF, c0)
+                        except ValueError:
+                            pass
+                        out.setdefault(joaat(c0), c0)
+                        continue
+                    cand = c1 or c0
+                else:
+                    cand = c0
+                if cand:
+                    out.setdefault(joaat(cand), cand)
         else:
             for line in f:
                 cand = line.strip()
@@ -116,7 +142,7 @@ def load_name_file(path: str) -> dict:
                     parts = cand[1:].split(None, 1)
                     if len(parts) == 2:
                         try:
-                            out.setdefault(int(parts[0], 16), parts[1].strip())
+                            out.setdefault(int(parts[0], 16) & 0xFFFFFFFF, parts[1].strip())
                         except ValueError:
                             pass
                         cand = parts[1].strip()
@@ -130,6 +156,23 @@ def load_name_file(path: str) -> dict:
                     stem = cand.rsplit(".", 1)[0]
                     out.setdefault(joaat(stem), stem)
                 out.setdefault(joaat(cand), cand)
+
+
+def load_name_file(path: str) -> dict:
+    """Load a user-provided .txt/.tsv/.csv file OR recursively load a folder of them."""
+    out = {}
+    if not path:
+        return out
+    if os.path.isfile(path):
+        _load_single_name_file(path, out)
+    elif os.path.isdir(path):
+        for root, _dirs, files in os.walk(path):
+            for fn in sorted(files):
+                if fn.lower().endswith((".tsv", ".csv", ".txt")):
+                    try:
+                        _load_single_name_file(os.path.join(root, fn), out)
+                    except OSError:
+                        pass
     return out
 
 

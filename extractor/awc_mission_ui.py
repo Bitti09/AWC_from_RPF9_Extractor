@@ -94,10 +94,12 @@ class MissionMixWindow(tk.Toplevel):
 
         top2 = ttk.Frame(self)
         top2.pack(fill="x", padx=8, pady=(0, 4))
-        ttk.Label(top2, text=tr("mm_names_file"), width=16, anchor="w").pack(side="left")
+        ttk.Label(top2, text=tr("mm_names_file"), width=18, anchor="w").pack(side="left")
         ttk.Entry(top2, textvariable=self.names_file).pack(side="left", fill="x", expand=True, padx=4)
         self.btn_pick_names = ttk.Button(top2, text="…", width=3, command=self._pick_names)
         self.btn_pick_names.pack(side="left")
+        self.btn_pick_names_dir = ttk.Button(top2, text=tr("mm_names_folder"), command=self._pick_names_dir)
+        self.btn_pick_names_dir.pack(side="left", padx=(4, 0))
         ttk.Label(top2, text=tr("mm_search")).pack(side="left", padx=(12, 4))
         ttk.Entry(top2, textvariable=self.search, width=22).pack(side="left")
         ttk.Checkbutton(top2, text=tr("mm_only_matched"), variable=self.only_matched,
@@ -202,10 +204,19 @@ class MissionMixWindow(tk.Toplevel):
         if p:
             self.names_file.set(p)
 
+    def _pick_names_dir(self):
+        d = filedialog.askdirectory(
+            parent=self,
+            title=tr("mm_pick_names_dir"),
+            initialdir=self.names_file.get() if os.path.isdir(self.names_file.get()) else None,
+        )
+        if d:
+            self.names_file.set(d)
+
     def _set_busy(self, busy: bool):
         self.busy = busy
         st = "disabled" if busy else "normal"
-        for w in (self.btn_pick_dir, self.btn_pick_names, self.btn_scan):
+        for w in (self.btn_pick_dir, self.btn_pick_names, self.btn_pick_names_dir, self.btn_scan):
             w.config(state=st)
         self.btn_cancel.config(state="normal" if busy else "disabled")
         self.btn_md.config(state="normal" if (not busy and self.scan_result) else "disabled")
