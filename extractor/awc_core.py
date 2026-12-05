@@ -305,6 +305,7 @@ class AwcStream:
 
 
 MUSIC_FLAGS = 0x25      # low byte of the header flags of a multichannel (music) AWC
+MAX_AWC_HEADER = 4 << 20  # accept large ADAT headers past 64 KiB (up to 4 MiB)
 
 
 def _chunk_places(head, flags, count, info_off):
@@ -350,9 +351,11 @@ class AwcFile:
         if len(hdr) < 0x10 or hdr[:4] != b"ADAT":
             raise AwcError(tr("err_not_awc"))
         _magic, _ver, flags, count, info_off = struct.unpack("<4sHHII", hdr)
-        if info_off < 0x10 or info_off > 0x10000:
+        if info_off < 0x10 or info_off > min(MAX_AWC_HEADER, self.size):
             raise AwcError(tr("err_header"))
         head = hdr + f.read(info_off - 0x10)
+        if len(head) < info_off:
+            raise AwcError(tr("err_header"))
         for places in _chunk_places(head, flags, count, info_off):
             chunks = {}
             for i in places:
@@ -530,11 +533,14 @@ SCAN_CHUNK = 64 * 1024 * 1024
 def _probe_adat(g, pos, container_size):
     """Check whether an AWC header starts at pos. Returns dict(length) or None."""
     g.seek(pos)
-    head = g.read(0x10000)
-    if len(head) < 0x20 or head[:4] != b"ADAT":
+    hdr = g.read(0x10)
+    if len(hdr) < 0x10 or hdr[:4] != b"ADAT":
         return None
-    ver, flags, n, info_off = struct.unpack_from("<HHII", head, 4)
-    if ver != 1 or not (1 <= n <= 65536) or not (0x10 <= info_off <= 0xFFF0):
+    ver, flags, n, info_off = struct.unpack_from("<HHII", hdr, 4)
+    if ver != 1 or not (1 <= n <= 65536) or not (0x10 <= info_off <= min(MAX_AWC_HEADER, container_size - pos)):
+        return None
+    head = hdr + g.read(info_off - 0x10)
+    if len(head) < 0x20:
         return None
     for places in _chunk_places(head, flags, n, min(info_off, len(head))):
         end, found = 0, set()
