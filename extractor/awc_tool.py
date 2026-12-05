@@ -424,7 +424,8 @@ class App(tk.Tk):
         self.lbl_time.pack(side="left", padx=6)
         self.seek = ttk.Scale(row, from_=0, to=1, orient="horizontal")
         self.seek.pack(side="left", fill="x", expand=True)
-        self.seek.bind("<ButtonPress-1>", lambda e: setattr(self, "dragging", True))
+        self.seek.bind("<ButtonPress-1>", self._seek_press)
+        self.seek.bind("<B1-Motion>", self._seek_drag)
         self.seek.bind("<ButtonRelease-1>", self._seek_release)
         self._reg(ttk.Label(row), "text", "lbl_volume").pack(side="left", padx=(12, 4))
         self.vol = ttk.Scale(row, from_=0, to=100, orient="horizontal", length=110)
@@ -1969,16 +1970,32 @@ class App(tk.Tk):
         self._set_play_btn()
         self._update_ui()
 
-    def _seek_release(self, _e):
+    def _seek_press(self, e):
+        self.dragging = True
+        return self._seek_drag(e)
+
+    def _seek_drag(self, e):
+        w = max(1, self.seek.winfo_width())
+        frac = max(0.0, min(1.0, e.x / float(w)))
+        self.seek.set(frac)
+        if self.duration > 0:
+            self.lbl_time.config(text="%s / %s" % (fmt_time(frac * self.duration), fmt_time(self.duration)))
+        return "break"
+
+    def _seek_release(self, e):
         self.dragging = False
         if self.cur is None or self.duration <= 0:
-            return
-        target = float(self.seek.get()) * self.duration
+            return "break"
+        w = max(1, self.seek.winfo_width())
+        frac = max(0.0, min(1.0, e.x / float(w)))
+        self.seek.set(frac)
+        target = frac * self.duration
         self.pos = target
         if self.playing:
             self._start_ffplay(target)
         else:
             self._update_ui()
+        return "break"
 
     def _vol_release(self, _e):
         if self.playing:
