@@ -40,7 +40,7 @@ import awc_core as core
 import awc_gamedata as gamedata
 from awc_names import STREAM_ID_MASK
 
-VERSION = 7                                  # of the cached catalog
+VERSION = 8                                  # of the cached catalog
 RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
@@ -395,7 +395,7 @@ def _section_data(sec, places):
             clips.append([src[0], src[1], src[2], src[3], int(c["loop"]), c["stem"], round(c["from"] * beat, 4),
                           round(c["until"] * beat, 4) if c["until"] else 0,
                           c.get("fade_in", 0), c.get("fade_out", 0),
-                          src[4], src[5], src[6]])
+                          src[4], src[5], src[6], c["wave"][0]])
     if sec["follow"]:
         seconds = sec["follow"][0] * beat
         clips = [c for c in clips if c[6] < seconds]
@@ -564,6 +564,7 @@ def piece_streams(piece):
             sid = c[10] if len(c) >= 13 else None
             snum = c[11] if len(c) >= 13 else None
             bank_at = c[12] if len(c) >= 13 else None
+            bank_hash = c[13] if len(c) >= 14 else None
             seen[pos] = {
                 "num": snum,
                 "id": "%08X" % sid if sid is not None else "",
@@ -571,6 +572,7 @@ def piece_streams(piece):
                 "ch": c[3],
                 "sec": c[2] / float(RATE) if c[2] else 0.0,
                 "bank": ("0x%X" % bank_at) if bank_at is not None else ("0x%X" % pos),
+                "bank_hash": "%08X" % bank_hash if bank_hash is not None else "",
                 "pos": pos,
                 "size": c[1],
             }

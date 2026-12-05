@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, ttk
 
 import awc_core as core
+import awc_names as names
 import awc_score as score
 from awc_i18n import tr
 
@@ -182,14 +183,15 @@ class ScoreWindow(tk.Toplevel):
         paned.pack(fill="both", expand=True, **pad)
 
         mid = ttk.Frame(paned)
-        cols = ("len", "bpm", "parts", "name")
+        cols = ("len", "bpm", "parts", "name", "imported")
         self.tree = ttk.Treeview(mid, columns=cols, selectmode="extended")
         self.tree.heading("#0", text=tr("score_h_title"))
-        for c, key, w in (("len", "h_dur", 70), ("bpm", "score_h_bpm", 55), ("parts", "score_h_parts", 80),
-                          ("name", "score_h_name", 320)):
+        for c, key, w in (("len", "h_dur", 65), ("bpm", "score_h_bpm", 55), ("parts", "score_h_parts", 75),
+                          ("name", "score_h_name", 240), ("imported", "score_h_imported", 240)):
             self.tree.heading(c, text=tr(key))
-            self.tree.column(c, width=w, anchor="w" if c == "name" else "center", stretch=c == "name")
-        self.tree.column("#0", width=380)
+            self.tree.column(c, width=w, anchor="w" if c in ("name", "imported") else "center",
+                             stretch=c in ("name", "imported"))
+        self.tree.column("#0", width=320)
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -267,15 +269,38 @@ class ScoreWindow(tk.Toplevel):
             self.after_cancel(self._pending)
         self._pending = self.after(300, self.fill)
 
+    def _imported_name(self, piece, store):
+        """Return translated/imported name for `piece` from NameStore (bank hash for score, stream ID for copy)."""
+        if not store or not store.tracks:
+            return ""
+        sts = score.piece_streams(piece)
+        if piece.get("copy"):
+            for s in sts:
+                if s.get("id"):
+                    rec = store.get(int(s["id"], 16))
+                    if rec and (rec.get("title") or rec.get("artist")):
+                        return ("%s – %s" % (rec["artist"], rec["title"])) if rec.get("artist") else rec["title"]
+            return ""
+        seen = []
+        for s in sts:
+            bh = s.get("bank_hash")
+            if bh and bh not in seen:
+                rec = store.tracks.get(bh)
+                if rec and rec.get("title"):
+                    seen.append(rec["title"])
+        return ", ".join(dict.fromkeys(seen))
+
     def shown(self):
         """The pieces that pass the filters, in their order."""
         words = self.search.get().lower().split()
         low = self._min_seconds()
+        store = names.NameStore() if words else None
         out = []
         for p in self.pieces:
             if p["sec"] < low:
                 continue
-            extra = " ".join(s["id"] + " " + s["stem"] for s in score.piece_streams(p)) if words else ""
+            extra = (" ".join(s["id"] + " " + s["stem"] for s in score.piece_streams(p)) + " " +
+                     self._imported_name(p, store)) if words else ""
             text = " ".join((group_name(p["group"]), p["sub"], p["title"], p["name"], extra)).lower()
             if all(w in text for w in words):
                 out.append(p)
@@ -300,15 +325,20 @@ class ScoreWindow(tk.Toplevel):
             fname = "%s (%s)" % (fname, piece["copy"][0]["name"])
         grp = "%s / %s" % (group_name(piece["group"]), piece["sub"])
         self.lbl_det.config(text=tr("score_det_meta", grp=grp, name=piece["name"], file=fname, n=len(streams)))
+        store = names.NameStore()
         for s in streams:
-            ch = tr("ch_stereo") if s["ch"] == 2 else (tr("ch_mono") if s["ch"] == 1 else str(s["ch"]))
+            ch = "Stereo" if s["ch"] == 2 else ("Mono" if s["ch"] == 1 else str(s["ch"]))
+            bank_txt = s["bank"]
+            bh = s.get("bank_hash")
+            if bh and bh in store.tracks and store.tracks[bh].get("title"):
+                bank_txt = "%s (%s)" % (store.tracks[bh]["title"], s["bank"])
             iid = self.stream_tree.insert("", "end", values=(
                 "" if s["num"] is None else s["num"],
                 s["id"],
                 s["stem"],
                 ch,
                 clock(s["sec"]),
-                s["bank"],
+                bank_txt,
             ))
             self.stream_rows[iid] = (piece, s)
 
@@ -402,10 +432,11 @@ class ScoreWindow(tk.Toplevel):
         if not path:
             return
         arch = os.path.basename(self.archive.get().strip()) or "audio.rpf"
+        store = names.NameStore()
         try:
             with io.open(path, "w", encoding="utf-8-sig", newline="") as fh:
                 w = csv.writer(fh, delimiter=";")
-                w.writerow(["id", "group", "sub", "title", "original_name", "file", "duration", "bpm", "streams", "stream_ids"])
+                w.writerow(["id", "group", "sub", "title", "original_name", "imported_name", "file", "duration", "bpm", "streams", "stream_ids"])
                 for p in pieces:
                     streams = score.piece_streams(p)
                     stems = ", ".join(dict.fromkeys(s["stem"] for s in streams if s["stem"]))
@@ -413,7 +444,7 @@ class ScoreWindow(tk.Toplevel):
                     fname = p["copy"][0]["name"] if p.get("copy") and p["copy"][0].get("name") else arch
                     w.writerow([
                         p["id"], group_name(p["group"]), p["sub"], p["title"], p["name"],
-                        fname, clock(p["sec"]), "%g" % p["bpm"] if p["bpm"] else "", stems, sids,
+                        self._imported_name(p, store), fname, clock(p["sec"]), "%g" % p["bpm"] if p["bpm"] else "", stems, sids,
                     ])
         except OSError as e:
             messagebox.showerror(tr("err_title"), str(e), parent=self)
@@ -425,6 +456,7 @@ class ScoreWindow(tk.Toplevel):
         self.tree.delete(*self.tree.get_children())
         self.nodes.clear()
         shown = self.shown()
+        store = names.NameStore()
         groups, subs = {}, {}
         for p in shown:
             g = p["group"]
@@ -436,13 +468,14 @@ class ScoreWindow(tk.Toplevel):
                 subs[key] = self.tree.insert(groups[g], "end", text=p["sub"], open=bool(self.search.get()))
                 self.nodes[subs[key]] = []
             row = self.tree.insert(subs[key], "end", text=p["title"],
-                                   values=(clock(p["sec"]), "%g" % p["bpm"] if p["bpm"] else "", len(p["parts"]) or "", p["name"]))
+                                   values=(clock(p["sec"]), "%g" % p["bpm"] if p["bpm"] else "", len(p["parts"]) or "",
+                                           p["name"], self._imported_name(p, store)))
             self.nodes[row] = [p]
             self.nodes[groups[g]].append(p)
             self.nodes[subs[key]].append(p)
         for row in list(groups.values()) + list(subs.values()):
             total = sum(p["sec"] for p in self.nodes[row])
-            self.tree.item(row, values=(clock(total), "", tr("score_n", n=len(self.nodes[row])), ""))
+            self.tree.item(row, values=(clock(total), "", tr("score_n", n=len(self.nodes[row])), "", ""))
         self.lbl_count.config(text=tr("score_count", n=len(shown), t=len(self.pieces),
                                       h="%.1f" % (sum(p["sec"] for p in shown) / 3600)))
 

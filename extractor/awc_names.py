@@ -190,8 +190,8 @@ class NameStore:
             entries = self._entries_text(text)
         matched = skipped = 0
         for sid, name_key, rec in entries:
-            if sid is not None and known:
-                sid = known.get(sid & STREAM_ID_MASK, sid)
+            if sid is not None and known and sid <= STREAM_ID_MASK:
+                sid = known.get(sid, sid)
             elif sid is None and name_key:
                 base = os.path.splitext(name_key)[0]
                 for cand in (name_key, name_key.replace(" ", "_"), base, normalized_name(name_key),
@@ -262,6 +262,7 @@ class NameStore:
             for row in csv.reader(lines[1:], delimiter=delim):
                 sid = parse_id(cell(row, "id", "hash"))
                 raw_text = cell(row, "text")
+                raw_bank = cell(row, "bank")
                 key = cell(row, "name", "key") or raw_text
                 title, artist = cell(row, "title"), cell(row, "artist")
                 if not title and not artist and key:
@@ -269,7 +270,10 @@ class NameStore:
                         title = pretty_slug(raw_text)
                     else:
                         artist, title = split_artist_title(key)
-                station = cell(row, "station", "album") or bank_station(cell(row, "bank"))
+                if not title and not artist and raw_bank and "/" not in raw_bank and "\\" not in raw_bank:
+                    title = raw_bank
+                    key = key or raw_bank
+                station = cell(row, "station", "album") or bank_station(raw_bank)
                 out.append((sid, key or None, _rec(title, artist, station)))
         else:   # plain list: one candidate per line, e.g. "Artist - Title" or an internal name
             for ln in lines:
