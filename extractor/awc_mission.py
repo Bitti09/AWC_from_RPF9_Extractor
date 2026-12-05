@@ -1,0 +1,686 @@
+"""Clean-room mission script music-event matcher and chaptered branch mixer.
+
+Reads user-supplied plain-text script dumps (SixNG disassemblies or SparkIV
+decompiled .zscript/.txt files), extracts TRIGGER_MUSIC_EVENT hashes, matches
+them dynamically against the loaded score.json pieces (plus an optional
+user-supplied name list), suggests mission branch playlists, and renders
+chaptered Ogg Opus mixes via awc_score + ffmpeg.
+
+No decryption, no executable access, and no copyrighted game data.
+"""
+import csv
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import defaultdict
+
+import awc_score as score
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Native address in SixNG disassembly and native hash in SparkIV decompilation
+SIXNG_TRIGGER_MUSIC_NATIVE = "4bfa2b0"
+SPARK_TRIGGER_PATTERNS = (
+    re.compile(r"\b(?:_0x4B2BD70BFA29E6A0|TRIGGER_MUSIC_EVENT)\s*\(([^)]*)\)", re.IGNORECASE),
+)
+
+RE_SIXNG_FUNC = re.compile(r"^function\s+0x([0-9a-fA-F]+)")
+RE_SIXNG_NATIVE = re.compile(rf"\bnative\s+0x{SIXNG_TRIGGER_MUSIC_NATIVE}\b", re.IGNORECASE)
+RE_SIXNG_CALL = re.compile(r"\bcall(?:\.s)?\s+0x([0-9a-fA-F]+)")
+RE_SIXNG_CONST32 = re.compile(r"\bconst\.u32\s+0x([0-9a-fA-F]+)")
+
+RE_SPARK_FUNC_DEF = re.compile(r"(?:^|\n)[^\n]*\b(func_\d+)\s*\([^)]*\)\s*\{")
+RE_SPARK_HEX32 = re.compile(r"\b0x([0-9a-fA-F]{6,8})\b")
+RE_SPARK_HELPER_CALL = re.compile(r"\b(func_\d+)\s*\(")
+
+# Generic music cue suffixes combined dynamically with user's score.json prefixes
+GENERIC_SUFFIXES = (
+    "", "START", "STOP", "FAIL", "FAILED", "END", "FINISH", "COMPLETE", "OUTRO", "INTRO",
+    "FIGHT", "COMBAT", "ACTION", "SHOOTOUT", "GUNFIGHT", "AMBUSH", "ATTACK", "DEFEND",
+    "ESCAPE", "ESCAPED", "FLEE", "CHASE", "PURSUIT", "RUN", "DRIVE", "DRIVING",
+    "DRIVE_BACK", "DRIVE_HOME", "STEALTH", "SNEAK", "INFILTRATE", "APPROACH",
+    "ARRIVE", "ARRIVAL", "ENTER", "EXIT", "LEAVE", "CAUGHT", "SPOTTED", "ALERT",
+    "ALARM", "AGGRO", "WANTED", "COPS", "POLICE", "LOSE_COPS", "COPS_LOST",
+    "GET_IN_CAR", "IN_CAR", "CAR", "BOAT", "HELI", "PLANE", "BIKE", "TRUCK", "VAN",
+    "CHECKPOINT", "ROADBLOCK", "PASSED_CHECKPOINT", "EXPLODE", "EXPLOSION", "FIRE",
+    "CRASH", "CUTSCENE", "CS", "ENDING", "ENDING_CS", "INTRO_CS", "OUTRO_CS",
+    "TENSION", "SUSPENSE", "SEARCH", "WAIT", "HOLD", "IDLE", "CALM", "QUIET",
+    "LOW", "MED", "HIGH", "INTENSE", "CLIMAX", "FINALE", "BOSS", "KILL", "DEAD",
+    "RESCUE", "SAVE", "GRAB", "STEAL", "DELIVER", "DROP", "PICKUP", "MEET",
+    "FOLLOW", "TAIL", "TRACK", "HACK", "CRACK", "SAFE", "VAULT", "LOOT", "JUMP",
+    "START_RESTART", "FIGHT_RESTART", "ESCAPE_RESTART", "CHASE_RESTART",
+    "STEALTH_RESTART", "ACTION_RESTART", "COMBAT_RESTART", "DRIVE_RESTART",
+    "ENTER_RESTART", "LOSE_COPS_RESTART", "RESTART", "REPLAY",
+    "1", "2", "3", "4", "A", "B", "C", "ALT",
+    "PHASE_1", "PHASE_2", "PHASE_3", "STAGE_1", "STAGE_2", "STAGE_3",
+    "WAVE_1", "WAVE_2", "WAVE_3", "PART_1", "PART_2", "PART_3",
+)
+
+GENERIC_GLOBAL_EVENTS = (
+    "GLOBAL_KILL_MUSIC", "MP_MC_START", "SILENCE", "STOP_MUSIC", "KILL_MUSIC",
+    "DEFAULT_STOP", "MISSION_FAIL", "MISSION_PASS", "MISSION_STOP",
+    "WANTED_START", "WANTED_STOP", "WANTED_EVADE", "WANTED_SEARCH",
+    "CMN_STOP", "CMN_FAIL", "CMN_START", "AUDIO_STOP",
+)
+
+
+def joaat(text: str) -> int:
+    """Jenkins one-at-a-time 32-bit hash (lowercase UTF-8)."""
+    h = 0
+    for b in text.lower().encode("utf-8"):
+        h = (h + b) & 0xFFFFFFFF
+        h = (h + (h << 10)) & 0xFFFFFFFF
+        h ^= (h >> 6)
+    h = (h + (h << 3)) & 0xFFFFFFFF
+    h ^= (h >> 11)
+    h = (h + (h << 15)) & 0xFFFFFFFF
+    return h
+
+
+def load_name_file(path: str) -> dict:
+    """Load a user-provided .txt/.tsv/.csv name list into {joaat_int: name}."""
+    out = {}
+    if not path or not os.path.isfile(path):
+        return out
+    low = path.lower()
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        if low.endswith(".csv") or low.endswith(".tsv"):
+            delim = "\t" if low.endswith(".tsv") else ","
+            for row in csv.reader(f, delimiter=delim):
+                if not row:
+                    continue
+                # Support either 1-col (name) or 2+-col (hash, name)
+                cand = row[1].strip() if len(row) >= 2 and row[1].strip() else row[0].strip()
+                if not cand or cand.startswith("#"):
+                    continue
+                h = joaat(cand)
+                out.setdefault(h, cand)
+        else:
+            for line in f:
+                cand = line.strip()
+                if not cand or cand.startswith("#") or cand.startswith("//"):
+                    continue
+                # Strip optional extension (e.g. foo.zscript -> foo)
+                if "." in cand and " " not in cand:
+                    stem = cand.rsplit(".", 1)[0]
+                    out.setdefault(joaat(stem), stem)
+                out.setdefault(joaat(cand), cand)
+    return out
+
+
+def build_event_dict(pieces: list, extra_names: dict | None = None) -> tuple[dict, dict]:
+    """Build {hash_int: (event_name, subgroup)} and {subgroup: [pieces]} from score.json."""
+    sub_to_pieces = defaultdict(list)
+    prefix_to_subs = defaultdict(set)
+    all_prefixes = set()
+
+    for p in pieces:
+        name = (p.get("name") or "").strip()
+        sub = (p.get("sub") or p.get("group") or "").strip()
+        if not name:
+            continue
+        sub_to_pieces[sub].append(p)
+        tokens = name.split("_")
+        for k in range(1, min(5, len(tokens) + 1)):
+            pref = "_".join(tokens[:k])
+            if len(pref) >= 3:
+                all_prefixes.add(pref)
+                prefix_to_subs[pref].add(sub)
+
+    hash_to_event = {}
+    # 1. Exact piece names
+    for p in pieces:
+        name = (p.get("name") or "").strip()
+        sub = (p.get("sub") or p.get("group") or "").strip()
+        if name:
+            hash_to_event[joaat(name)] = (name, sub)
+
+    # 2. Prefix + generic suffix combinations
+    for pref in all_prefixes:
+        subs = sorted(s for s in prefix_to_subs[pref] if s)
+        sub_label = subs[0] if len(subs) == 1 else (" / ".join(subs[:2]) if subs else "")
+        for suf in GENERIC_SUFFIXES:
+            cand = f"{pref}_{suf}" if suf else pref
+            h = joaat(cand)
+            if h not in hash_to_event:
+                hash_to_event[h] = (cand, sub_label)
+
+    # 3. User-supplied extra names (if any)
+    if extra_names:
+        for h, name in extra_names.items():
+            if h not in hash_to_event:
+                # Try to infer subgroup from prefix
+                sub = ""
+                tokens = name.upper().split("_")
+                for k in range(min(4, len(tokens)), 0, -1):
+                    pref = "_".join(tokens[:k])
+                    if pref in prefix_to_subs:
+                        subs = sorted(s for s in prefix_to_subs[pref] if s)
+                        if subs:
+                            sub = subs[0]
+                            break
+                hash_to_event[h] = (name, sub)
+
+    # 4. Generic global cues
+    for g in GENERIC_GLOBAL_EVENTS:
+        hash_to_event.setdefault(joaat(g), (g, "Global"))
+
+    return hash_to_event, dict(sub_to_pieces)
+
+
+def detect_format(text: str) -> str:
+    """Detect whether a script text dump is from SixNG or SparkIV."""
+    head = text[:8192]
+    if RE_SIXNG_FUNC.search(head) or "native 0x" in head or "enter.w args=" in head:
+        return "sixng"
+    if "_0x4B2BD70BFA29E6A0" in text or "TRIGGER_MUSIC_EVENT" in text or "func_" in head:
+        return "spark"
+    return "unknown"
+
+
+def _parse_sixng(text: str) -> tuple[int, list[int]]:
+    """Extract (call_sites, ordered_unique_hashes) from a SixNG disassembly."""
+    funcs = {}
+    cur_fn = None
+    cur_lines = []
+    for line in text.splitlines():
+        m = RE_SIXNG_FUNC.match(line)
+        if m:
+            if cur_fn is not None:
+                funcs[cur_fn] = cur_lines
+            cur_fn = m.group(1).lower()
+            cur_lines = []
+        elif cur_fn is not None:
+            cur_lines.append(line)
+    if cur_fn is not None:
+        funcs[cur_fn] = cur_lines
+
+    direct_hashes = []
+    helper_fns = set()
+    call_sites = 0
+
+    for flines in funcs.values():
+        for idx, line in enumerate(flines):
+            if RE_SIXNG_NATIVE.search(line):
+                call_sites += 1
+                for back in range(1, min(10, idx + 1)):
+                    prev = flines[idx - back]
+                    mc = RE_SIXNG_CALL.search(prev)
+                    if mc:
+                        helper_fns.add(mc.group(1).lower())
+                        break
+                    m32 = RE_SIXNG_CONST32.search(prev)
+                    if m32:
+                        val = int(m32.group(1), 16)
+                        if val > 0xFFFF:
+                            direct_hashes.append(val)
+                        break
+
+    helper_hashes = []
+    for hfn in sorted(helper_fns):
+        for line in funcs.get(hfn, []):
+            m32 = RE_SIXNG_CONST32.search(line)
+            if m32:
+                val = int(m32.group(1), 16)
+                if val > 0xFFFF:
+                    helper_hashes.append(val)
+
+    seen = set()
+    ordered = []
+    for h in helper_hashes + direct_hashes:
+        if h not in seen:
+            seen.add(h)
+            ordered.append(h)
+    return call_sites, ordered
+
+
+def _parse_spark(text: str) -> tuple[int, list[int]]:
+    """Extract (call_sites, ordered_unique_hashes) from a SparkIV decompilation."""
+    call_sites = 0
+    direct_hashes = []
+    helper_fns = set()
+
+    for pat in SPARK_TRIGGER_PATTERNS:
+        for m in pat.finditer(text):
+            call_sites += 1
+            arg = m.group(1)
+            mh = RE_SPARK_HELPER_CALL.search(arg)
+            if mh:
+                helper_fns.add(mh.group(1))
+            else:
+                for hx in RE_SPARK_HEX32.findall(arg):
+                    val = int(hx, 16)
+                    if val > 0xFFFF:
+                        direct_hashes.append(val)
+
+    # Extract hex constants inside helper functions (e.g. func_268 switch table)
+    helper_hashes = []
+    if helper_fns:
+        # Locate function bodies by brace matching
+        for m in RE_SPARK_FUNC_DEF.finditer(text):
+            fname = m.group(1)
+            if fname not in helper_fns:
+                continue
+            start = m.end() - 1
+            depth = 0
+            end = start
+            for i in range(start, min(len(text), start + 65536)):
+                ch = text[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            body = text[start:end]
+            for hx in RE_SPARK_HEX32.findall(body):
+                val = int(hx, 16)
+                if val > 0xFFFF:
+                    helper_hashes.append(val)
+
+    seen = set()
+    ordered = []
+    for h in helper_hashes + direct_hashes:
+        if h not in seen:
+            seen.add(h)
+            ordered.append(h)
+    return call_sites, ordered
+
+
+def suggest_branches(sub_pieces: list) -> list[dict]:
+    """Build suggested branch playlists from a mission subgroup's score.json pieces.
+
+    Returns a list of {"label": str, "items": [piece_name | "_SILENCE_"]}.
+    """
+    if not sub_pieces:
+        return []
+
+    def _role(name: str) -> str:
+        u = name.upper()
+        if any(k in u for k in ("ENDING", "OUTRO", "COMPLETE", "PASS", "WIN")):
+            return "ending"
+        if any(k in u for k in ("CAUGHT", "SPOTTED", "ALERT", "ALARM", "WANTED", "CHASE", "COPS_LOST", "LOSE_COPS")):
+            return "caught"
+        if any(k in u for k in ("EXPLODE", "EXPLOSION", "STINGER")):
+            return "transition"
+        if any(k in u for k in ("ALT", "RESTART", "REPLAY")):
+            return "alt"
+        if any(k in u for k in ("INTRO", "START", "SURPRISED", "APPROACH")):
+            return "opening"
+        return "main"
+
+    # Sort pieces by BPM group (preserve first-seen BPM order, then logical role)
+    role_order = {"opening": 0, "main": 1, "transition": 2, "alt": 3, "caught": 4, "ending": 5}
+    bpm_groups = []
+    bpm_map = {}
+    for p in sub_pieces:
+        bpm = round(float(p.get("bpm") or 0.0), 1)
+        if bpm not in bpm_map:
+            bpm_map[bpm] = []
+            bpm_groups.append(bpm)
+        bpm_map[bpm].append(p)
+
+    # Full chronological sequence across all pieces (with 2s pause on BPM change)
+    full_seq = []
+    for gi, bpm in enumerate(bpm_groups):
+        if gi > 0:
+            full_seq.append("_SILENCE_")
+        grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
+        full_seq.extend(p["name"] for p in grp)
+
+    branches = [{"label": "All Pieces (Full Sequence)", "items": full_seq}]
+
+    # If there are both non-caught main pieces and caught/alert pieces, split into Stealth/Main vs Caught
+    has_caught = any(_role(p["name"]) == "caught" for p in sub_pieces)
+    has_main = any(_role(p["name"]) in ("main", "opening") for p in sub_pieces)
+    has_alt = any(_role(p["name"]) == "alt" for p in sub_pieces)
+
+    if has_caught and has_main:
+        main_seq = []
+        caught_seq = []
+        for gi, bpm in enumerate(bpm_groups):
+            grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
+            m_items = [p["name"] for p in grp if _role(p["name"]) not in ("caught", "alt")]
+            c_items = [p["name"] for p in grp if _role(p["name"]) in ("opening", "transition", "caught", "ending")]
+            if m_items:
+                if main_seq:
+                    main_seq.append("_SILENCE_")
+                main_seq.extend(m_items)
+            if c_items:
+                if caught_seq:
+                    caught_seq.append("_SILENCE_")
+                caught_seq.extend(c_items)
+        if main_seq and main_seq != full_seq:
+            branches.insert(0, {"label": "Branch 1 — Main / Stealth Path", "items": main_seq})
+        if caught_seq and caught_seq != main_seq and caught_seq != full_seq:
+            branches.append({"label": "Branch 2 — Caught / Alert Path", "items": caught_seq})
+
+    if has_alt and len(branches) >= 1:
+        # Alt variant swapping standard for alt where present
+        alt_seq = []
+        for gi, bpm in enumerate(bpm_groups):
+            grp = sorted(bpm_map[bpm], key=lambda p: (role_order[_role(p["name"])], p["name"]))
+            a_items = [p["name"] for p in grp if _role(p["name"]) != "caught"]
+            if a_items:
+                if alt_seq:
+                    alt_seq.append("_SILENCE_")
+                alt_seq.extend(a_items)
+        if alt_seq and all(b["items"] != alt_seq for b in branches):
+            branches.append({"label": "Branch Alt — With Alt / Restart Cues", "items": alt_seq})
+
+    return branches
+
+
+def scan_script_folder(
+    folder: str,
+    pieces: list,
+    names_path: str | None = None,
+    on_progress=None,
+    cancel=None,
+) -> dict:
+    """Scan a folder of SixNG and/or SparkIV script dumps and match to score.json."""
+    root = pathlib.Path(folder)
+    extra_names = load_name_file(names_path) if names_path else {}
+    hash_to_event, sub_to_pieces = build_event_dict(pieces, extra_names)
+
+    # Optional SixNG index.jsonl pre-filter & metadata
+    index_meta = {}
+    idx_file = root / "index.jsonl"
+    if idx_file.is_file():
+        with idx_file.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    sid = str(rec.get("id", "")).lower()
+                    if sid:
+                        index_meta[sid] = rec
+                except ValueError:
+                    pass
+
+    # Collect candidate script files (.txt, .zscript)
+    candidates = sorted(
+        p for p in root.iterdir()
+        if p.is_file() and p.suffix.lower() in (".txt", ".zscript")
+    )
+
+    missions = []
+    total = max(1, len(candidates))
+    for i, path in enumerate(candidates):
+        if cancel is not None and cancel.is_set():
+            break
+        if on_progress:
+            on_progress(i / total, f"Scanning {path.name} ({i + 1}/{len(candidates)})…")
+
+        stem = path.stem
+        sid_low = stem.lower()
+        # If SixNG index exists and says this script doesn't import TRIGGER_MUSIC_EVENT, skip fast
+        meta = index_meta.get(sid_low)
+        if meta is not None and SIXNG_TRIGGER_MUSIC_NATIVE not in meta.get("natives", ()):
+            continue
+
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        fmt = detect_format(text)
+        if fmt == "sixng":
+            call_sites, hashes = _parse_sixng(text)
+        elif fmt == "spark":
+            call_sites, hashes = _parse_spark(text)
+        else:
+            continue
+
+        if call_sites == 0 and not hashes:
+            continue
+
+        # Resolve script name (either Spark filename or JOAAT lookup of hex ID)
+        script_name = ""
+        if fmt == "spark":
+            script_name = stem
+        else:
+            try:
+                id_int = int(sid_low, 16)
+                script_name = extra_names.get(id_int, "")
+            except ValueError:
+                script_name = stem
+
+        matched_events = []
+        sub_counts = defaultdict(int)
+        for h in hashes:
+            if h in hash_to_event:
+                ev_name, ev_sub = hash_to_event[h]
+                matched_events.append((h, ev_name, ev_sub))
+                if ev_sub and ev_sub != "Global":
+                    # Split combined "A / B" if needed
+                    for part_sub in ev_sub.split(" / "):
+                        if part_sub in sub_to_pieces:
+                            sub_counts[part_sub] += 1
+
+        top_sub = max(sub_counts.items(), key=lambda kv: kv[1])[0] if sub_counts else ""
+        sub_pieces = sub_to_pieces.get(top_sub, []) if top_sub else []
+        branches = suggest_branches(sub_pieces) if sub_pieces else []
+
+        missions.append({
+            "id": sid_low,
+            "name": script_name,
+            "format": fmt,
+            "file": str(path),
+            "functions": int(meta.get("functions", 0)) if meta else 0,
+            "call_sites": call_sites,
+            "hashes": hashes,
+            "matched_events": matched_events,
+            "score_sub": top_sub,
+            "pieces": sub_pieces,
+            "branches": branches,
+        })
+
+    missions.sort(
+        key=lambda m: (
+            0 if m["score_sub"] else (1 if m["matched_events"] else 2),
+            m["score_sub"].lower(),
+            m["name"].lower() or m["id"],
+        )
+    )
+
+    if on_progress:
+        on_progress(1.0, f"Scanned {len(candidates)} files: {len(missions)} music scripts.")
+
+    return {
+        "total_indexed": len(index_meta) or len(candidates),
+        "total_files": len(candidates),
+        "missions": missions,
+        "matched_count": sum(1 for m in missions if m["matched_events"]),
+        "subgroup_count": sum(1 for m in missions if m["score_sub"]),
+    }
+
+
+def render_mix(
+    audio_rpf: str,
+    pieces_by_name: dict,
+    sequence: list[str],
+    out_path: str,
+    title: str = "",
+    album: str = "",
+    ffmpeg: str | None = None,
+    bitrate: str = "192k",
+    on_progress=None,
+    cancel=None,
+) -> dict:
+    """Render each piece in sequence via awc_score, stitch cleanly, and embed Opus chapters."""
+    ff = ffmpeg or shutil.which("ffmpeg")
+    if not ff:
+        raise RuntimeError("ffmpeg not found on PATH.")
+
+    items = [s for s in sequence if s == "_SILENCE_" or s in pieces_by_name]
+    if not items:
+        raise ValueError("No valid pieces in mix sequence.")
+
+    tmp_dir = tempfile.mkdtemp(prefix="awcmix_")
+    try:
+        unique_pieces = []
+        seen = set()
+        for s in items:
+            if s != "_SILENCE_" and s not in seen:
+                seen.add(s)
+                unique_pieces.append(s)
+
+        wav_paths = {}
+        total_steps = len(unique_pieces) + 2
+        for idx, name in enumerate(unique_pieces):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Cancelled")
+            if on_progress:
+                on_progress(idx / total_steps, f"Rendering {name} ({idx + 1}/{len(unique_pieces)})…")
+            wpath = os.path.join(tmp_dir, f"{idx:03d}.wav")
+            score.render(audio_rpf, pieces_by_name[name], wpath, ffmpeg=ff, cancel=cancel, fmt="wav")
+            wav_paths[name] = wpath
+
+        silence_wav = None
+        if "_SILENCE_" in items:
+            silence_wav = os.path.join(tmp_dir, "_silence_2s.wav")
+            subprocess.run(
+                [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-t", "2.0", "-c:a", "pcm_s16le", silence_wav,
+                ],
+                check=True,
+                creationflags=NO_WINDOW,
+            )
+
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("Cancelled")
+
+        if on_progress:
+            on_progress(len(unique_pieces) / total_steps, "Stitching mix & encoding Opus…")
+
+        # Build FFMETADATA1 chapter file using exact piece durations
+        meta_path = os.path.join(tmp_dir, "chapters.ffmeta")
+        meta_lines = [";FFMETADATA1"]
+        if title:
+            meta_lines.append(f"title={title}")
+        if album:
+            meta_lines.append(f"album={album}")
+        t_ms = 0
+        for item in items:
+            if item == "_SILENCE_":
+                d_ms = 2000
+                ch_title = "Pause (BPM Transition)"
+            else:
+                d_ms = int(round(float(pieces_by_name[item].get("sec") or 0.0) * 1000))
+                ch_title = item
+            meta_lines += [
+                "[CHAPTER]",
+                "TIMEBASE=1/1000",
+                f"START={t_ms}",
+                f"END={t_ms + d_ms}",
+                f"title={ch_title}",
+            ]
+            t_ms += d_ms
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            mf.write("\n".join(meta_lines) + "\n")
+
+        # Stitch & encode directly with chapters in one ffmpeg pass
+        inputs = []
+        for item in items:
+            inputs += ["-i", silence_wav if item == "_SILENCE_" else wav_paths[item]]
+        meta_idx = len(items)
+        inputs += ["-i", meta_path]
+
+        filter_in = "".join(f"[{i}:a]" for i in range(len(items)))
+        fc = f"{filter_in}concat=n={len(items)}:v=0:a=1[out]"
+
+        cmd = [
+            ff, "-y", "-hide_banner", "-loglevel", "error",
+            *inputs,
+            "-filter_complex", fc,
+            "-map", "[out]",
+            "-map_metadata", str(meta_idx),
+            "-map_chapters", str(meta_idx),
+            "-c:a", "libopus", "-b:a", bitrate, "-compression_level", "10",
+            out_path,
+        ]
+        subprocess.run(cmd, check=True, creationflags=NO_WINDOW)
+
+        if on_progress:
+            on_progress(1.0, f"Saved {os.path.basename(out_path)}")
+
+        return {
+            "path": out_path,
+            "chapters": len(items),
+            "duration_sec": t_ms / 1000.0,
+            "size": os.path.getsize(out_path),
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def export_markdown(scan_result: dict, out_path: str) -> None:
+    """Write a Markdown summary table of matched mission scripts and music events."""
+    missions = scan_result.get("missions", [])
+    matched = [m for m in missions if m["matched_events"]]
+    unmatched = [m for m in missions if not m["matched_events"]]
+    unique_hashes = {h for m in missions for h in m["hashes"]}
+
+    lines = [
+        "# Mission Script ↔ Score Music Event Map",
+        "",
+        f"- **Scripts indexed / scanned:** `{scan_result.get('total_indexed', 0)}`",
+        f"- **Scripts calling `TRIGGER_MUSIC_EVENT`:** `{len(missions)}`",
+        f"- **Scripts matched to music event names:** `{len(matched)}`",
+        f"- **Scripts linked to a `score.json` subgroup:** `{scan_result.get('subgroup_count', 0)}`",
+        f"- **Total unique event hashes extracted:** `{len(unique_hashes)}`",
+        "",
+        "## 1. Matched Scripts",
+        "",
+        "| Script ID | Script Name | Format | Score Subgroup | Calls | Events | Matched Event Names | Unmatched Hashes |",
+        "|---|---|---|---|---:|---:|---|---|",
+    ]
+
+    for m in matched:
+        sname = f"`{m['name']}`" if m["name"] else "—"
+        sub = m["score_sub"] or "—"
+        m_names = ", ".join(f"`{ev}`" for _, ev, _ in m["matched_events"][:10])
+        if len(m["matched_events"]) > 10:
+            m_names += f" *(+{len(m['matched_events']) - 10} more)*"
+        mset = {h for h, _, _ in m["matched_events"]}
+        unm = [f"`0x{h:08x}`" for h in m["hashes"] if h not in mset]
+        unm_str = ", ".join(unm[:6])
+        if len(unm) > 6:
+            unm_str += f" *(+{len(unm) - 6} more)*"
+        if not unm_str:
+            unm_str = "—"
+        lines.append(
+            f"| `{m['id']}` | {sname} | {m['format']} | {sub} | {m['call_sites']} | {len(m['hashes'])} | {m_names} | {unm_str} |"
+        )
+
+    if unmatched:
+        lines += [
+            "",
+            "## 2. Other Scripts Calling `TRIGGER_MUSIC_EVENT`",
+            "",
+            "| Script ID | Script Name | Format | Functions | Calls | Extracted Event Hashes |",
+            "|---|---|---|---:|---:|---|",
+        ]
+        for m in unmatched:
+            sname = f"`{m['name']}`" if m["name"] else "—"
+            h_str = ", ".join(f"`0x{h:08x}`" for h in m["hashes"][:8])
+            if len(m["hashes"]) > 8:
+                h_str += f" *(+{len(m['hashes']) - 8} more)*"
+            if not h_str:
+                h_str = "*(passed via arg/field)*"
+            lines.append(
+                f"| `{m['id']}` | {sname} | {m['format']} | {m['functions']} | {m['call_sites']} | {h_str} |"
+            )
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")

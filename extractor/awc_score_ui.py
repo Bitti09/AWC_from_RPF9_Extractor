@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from tkinter import filedialog, messagebox, ttk
 
 import awc_core as core
+import awc_mission_ui as mission_ui
 import awc_names as names
 import awc_score as score
 import awc_theme as theme
@@ -125,6 +126,8 @@ class ScoreWindow(tk.Toplevel):
         ttk.Spinbox(flt, from_=0, to=600, increment=10, width=5, textvariable=self.minsec).pack(side="left")
         self.btn_export_names = ttk.Button(flt, text=tr("score_btn_export_names"), command=self.export_names)
         self.btn_export_names.pack(side="left", padx=(12, 0))
+        self.btn_missions = ttk.Button(flt, text=tr("score_btn_missions"), command=self.open_missions)
+        self.btn_missions.pack(side="left", padx=(6, 0))
         self.lbl_count = ttk.Label(flt, text="")
         self.lbl_count.pack(side="right")
         for var in (self.search, self.minsec):
@@ -252,7 +255,7 @@ class ScoreWindow(tk.Toplevel):
     def _set_busy(self, busy):
         self.busy = busy
         ready = "disabled" if busy or not self.pieces else "normal"
-        for w in (self.btn_sel, self.btn_all, self.btn_packs, self.btn_export_names):
+        for w in (self.btn_sel, self.btn_all, self.btn_packs, self.btn_export_names, self.btn_missions):
             w.config(state=ready)
         for w in (self.btn_pick, self.btn_read):
             w.config(state="disabled" if busy else "normal")
@@ -891,6 +894,14 @@ class ScoreWindow(tk.Toplevel):
             else:
                 self._update_player_ui(self.pos + (time.monotonic() - self.t0))
         self.after(150, self._poll)
+
+    def open_missions(self):
+        win = getattr(self, "_mission_win", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            win.focus_set()
+            return
+        self._mission_win = mission_ui.MissionMixWindow(self)
 
     def close(self):
         self.cancel.set()
