@@ -261,7 +261,10 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
         folderValue.setText(PackStore.folder(this) == null ? getString(R.string.settings_no_folder) : PackStore.folderName(this));
         if (cacheValue != null) {
             long[] st = MixCache.stats(this);
-            cacheValue.setText(getString(R.string.mix_cache_info, st[0], MixCache.formatBytes(st[1])));
+            int active = MixCache.inFlightCount();
+            String txt = getString(R.string.mix_cache_info, st[0], MixCache.formatBytes(st[1]));
+            if (active > 0) txt += " (" + active + "…)";
+            cacheValue.setText(txt);
         }
     }
 

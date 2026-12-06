@@ -33,9 +33,13 @@ final class MixCache {
     private static final ExecutorService encoder = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ScoreMixCacheEnc");
         t.setDaemon(true);
-        t.setPriority(Thread.MIN_PRIORITY);
+        t.setPriority(Thread.NORM_PRIORITY - 1);
         return t;
     });
+
+    static int inFlightCount() {
+        return inFlight.size();
+    }
 
     static File dir(Context c) {
         return new File(c.getCacheDir(), DIR_NAME);
@@ -146,14 +150,18 @@ final class MixCache {
             File tmp = new File(outDir, key + ".m4a.part");
             try {
                 if (dst.isFile() && dst.length() > 2048) return;
+                AppLog.d("MixCache: encoding " + key + " (" + (mix.totalFrames / ScoreMix.RATE) + "s)");
                 encodeToM4a(mix, stems, tmp);
                 if (tmp.isFile() && tmp.length() > 2048) {
+                    if (dst.exists()) dst.delete();
                     if (!tmp.renameTo(dst)) {
+                        AppLog.d("MixCache: rename failed for " + key);
                         tmp.delete();
                     } else {
                         AppLog.d("MixCache: cached " + key + " (" + formatBytes(dst.length()) + ")");
                     }
                 } else {
+                    AppLog.d("MixCache: output too small for " + key + " (" + tmp.length() + " B)");
                     tmp.delete();
                 }
             } catch (Exception e) {
@@ -169,7 +177,6 @@ final class MixCache {
         MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, ScoreMix.RATE, 2);
         fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
-        fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, CHUNK_FRAMES * 4 * 2);
 
         MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
         MediaMuxer muxer = null;
@@ -216,27 +223,31 @@ final class MixCache {
                     }
                 }
 
-                int outIdx = codec.dequeueOutputBuffer(info, 10000);
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    if (!muxerStarted) {
-                        trackIdx = muxer.addTrack(codec.getOutputFormat());
-                        muxer.start();
-                        muxerStarted = true;
+                // Drain all available encoded AAC packets on each pass
+                while (!outputDone) {
+                    int outIdx = codec.dequeueOutputBuffer(info, inputDone ? 10000 : 0);
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (inputDone && ++staleAfterEos > 200) outputDone = true;
+                        break;
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (!muxerStarted) {
+                            trackIdx = muxer.addTrack(codec.getOutputFormat());
+                            muxer.start();
+                            muxerStarted = true;
+                        }
+                    } else if (outIdx >= 0) {
+                        staleAfterEos = 0;
+                        ByteBuffer ob = codec.getOutputBuffer(outIdx);
+                        if (ob != null && info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
+                            ob.position(info.offset);
+                            ob.limit(info.offset + info.size);
+                            muxer.writeSampleData(trackIdx, ob, info);
+                        }
+                        codec.releaseOutputBuffer(outIdx, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true;
+                        }
                     }
-                } else if (outIdx >= 0) {
-                    staleAfterEos = 0;
-                    ByteBuffer ob = codec.getOutputBuffer(outIdx);
-                    if (ob != null && info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted) {
-                        ob.position(info.offset);
-                        ob.limit(info.offset + info.size);
-                        muxer.writeSampleData(trackIdx, ob, info);
-                    }
-                    codec.releaseOutputBuffer(outIdx, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true;
-                    }
-                } else if (inputDone && ++staleAfterEos > 40) {
-                    break;
                 }
             }
         } finally {
