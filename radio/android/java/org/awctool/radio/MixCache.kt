@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object MixCache {
     private const val DIR_NAME = "score_mixes"
     private const val OPUS_BITRATE = 192_000
-    private const val OPUS_COMPLEXITY = 5
+    private const val OPUS_COMPLEXITY = 10
     private const val AAC_BITRATE = 256_000
     private const val CHUNK_FRAMES = 2048
     private const val MAX_CACHE_BYTES = 512L * 1024 * 1024 // 512 MB LRU cap
