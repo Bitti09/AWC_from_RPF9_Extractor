@@ -83,7 +83,10 @@ class MissionMixWindow(tk.Toplevel):
                 text=f"Loaded cached scan: {len(self.missions)} music scripts "
                      f"({cached.get('matched_count', 0)} matched, {cached.get('subgroup_count', 0)} linked)."
             )
-        elif not self.score_pieces:
+        elif self.score_pieces:
+            self._fill_missions()
+            self.status.config(text=tr("mm_ready"))
+        else:
             self.status.config(text=tr("score_pick"))
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(120, self._poll)
@@ -262,21 +265,52 @@ class MissionMixWindow(tk.Toplevel):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _score_only_entries(self) -> list[dict]:
+        """Build [Score] entries for multi-piece score.json subgroups not linked to a script."""
+        linked_subs = {m.get("score_sub") for m in self.missions if m.get("score_sub")}
+        by_sub = {}
+        for p in self.score_pieces:
+            sub = (p.get("sub") or "").strip()
+            if not sub or sub in linked_subs:
+                continue
+            by_sub.setdefault(sub, []).append(p)
+        entries = []
+        for sub in sorted(by_sub, key=str.lower):
+            sub_pieces = by_sub[sub]
+            if len(sub_pieces) < 2:
+                continue
+            entries.append({
+                "id": f"score:{sub}",
+                "name": f"[Score] {sub}",
+                "format": "score",
+                "file": "",
+                "functions": 0,
+                "call_sites": 0,
+                "hashes": [],
+                "matched_events": [],
+                "score_sub": sub,
+                "pieces": sub_pieces,
+                "branches": mission.suggest_branches(sub_pieces),
+            })
+        return entries
+
     def _fill_missions(self):
         self.tree.delete(*self.tree.get_children())
         self.row_map.clear()
         needle = self.search.get().strip().lower()
         only_m = self.only_matched.get()
 
-        for m in self.missions:
-            if only_m and not m["matched_events"]:
+        all_rows = list(self.missions) + self._score_only_entries()
+        for m in all_rows:
+            is_score = m["format"] == "score"
+            if only_m and not is_score and not m["matched_events"]:
                 continue
-            label = f"{m['name']} ({m['id']})" if m["name"] else m["id"]
+            label = m["name"] if is_score else (f"{m['name']} ({m['id']})" if m["name"] else m["id"])
             if needle:
                 hay = f"{label} {m['score_sub']} " + " ".join(ev for _, ev, _ in m["matched_events"])
                 if needle not in hay.lower():
                     continue
-            ev_txt = f"{len(m['matched_events'])}/{len(m['hashes'])}"
+            ev_txt = f"{len(m['pieces'])} pcs" if is_score else f"{len(m['matched_events'])}/{len(m['hashes'])}"
             iid = self.tree.insert("", "end", text=label, values=(m["score_sub"] or "—", m["format"], ev_txt))
             self.row_map[iid] = m
 
