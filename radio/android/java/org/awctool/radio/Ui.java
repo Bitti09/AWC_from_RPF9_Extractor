@@ -61,6 +61,38 @@ final class Ui {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics());
     }
 
+    /** Pad an Activity root view for status bar, camera notch/cutout, and bottom nav bar (Android 15+ edge-to-edge). */
+    static void applySystemInsets(View v) {
+        final int pl = v.getPaddingLeft();
+        final int pt = v.getPaddingTop();
+        final int pr = v.getPaddingRight();
+        final int pb = v.getPaddingBottom();
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(v, (view, insets) -> {
+            androidx.core.graphics.Insets sys = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                            | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(pl + sys.left, pt + sys.top, pr + sys.right, pb + sys.bottom);
+            return androidx.core.view.WindowInsetsCompat.CONSUMED;
+        });
+        androidx.core.view.ViewCompat.requestApplyInsets(v);
+    }
+
+    /** Pad a bottom sheet for bottom navigation bar / gesture pill and side cutouts. */
+    static void applyBottomInsets(View v) {
+        final int pl = v.getPaddingLeft();
+        final int pt = v.getPaddingTop();
+        final int pr = v.getPaddingRight();
+        final int pb = v.getPaddingBottom();
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(v, (view, insets) -> {
+            androidx.core.graphics.Insets sys = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+                            | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(pl + sys.left, pt, pr + sys.right, pb + sys.bottom);
+            return insets;
+        });
+        androidx.core.view.ViewCompat.requestApplyInsets(v);
+    }
+
     // ------------------------------------------------------------------------------------------ text
     static TextView text(Context c, CharSequence s, float sp, int color) {
         TextView t = new TextView(c);
@@ -328,6 +360,7 @@ final class Ui {
         };
         scroll.addView(rows);
         box.addView(scroll);
+        applyBottomInsets(box);
         d.setContentView(box);
         Window w = d.getWindow();
         if (w != null) {
@@ -408,6 +441,7 @@ final class Ui {
         };
         scroll.addView(rows);
         box.addView(scroll);
+        applyBottomInsets(box);
         d.setContentView(box);
         Window w = d.getWindow();
         if (w != null) {

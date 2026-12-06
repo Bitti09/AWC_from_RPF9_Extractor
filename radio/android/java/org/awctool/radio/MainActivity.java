@@ -404,6 +404,7 @@ public class MainActivity extends Activity implements PackStore.Listener {
         overlay = playerOpen ? wantedPlayer() : null;
         if (overlay != null) overlay.setVisibility(View.VISIBLE);
         else playerOpen = false;
+        Ui.applySystemInsets(root);
         setContentView(root);
         update();
         getWindow().setStatusBarColor(playerOpen ? colorOf(overlay) : Ui.NIGHT);

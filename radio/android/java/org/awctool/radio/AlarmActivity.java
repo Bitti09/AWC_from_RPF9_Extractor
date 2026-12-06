@@ -140,6 +140,7 @@ public class AlarmActivity extends Activity {
         bottom.addView(keep, match(wide || low ? 2 : 6));
         all.addView(bottom, wide ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 : match(0));
+        Ui.applySystemInsets(root);
         setContentView(root);
     }
 

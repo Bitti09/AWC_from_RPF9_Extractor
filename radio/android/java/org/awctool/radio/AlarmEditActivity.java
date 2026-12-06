@@ -236,6 +236,7 @@ public class AlarmEditActivity extends Activity {
         buttons.addView(test, l);
         buttons.addView(save, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
         root.addView(buttons);
+        Ui.applySystemInsets(root);
         setContentView(root);
         update();
     }
