@@ -74,6 +74,8 @@ STR = {
         "od_shuffle_on": "Shuffle: on", "od_shuffle_off": "Shuffle: off",
         "od_repeat_off": "Repeat: off", "od_repeat_all": "Repeat: all", "od_repeat_one": "Repeat: one",
         "od_summary": "{n} songs · {m} min", "od_empty": "No matching songs.", "od_error": "cannot be played",
+        "epg_header": "Live Programme", "epg_time": "Time", "epg_type": "Type", "epg_title": "Title",
+        "epg_artist": "Artist", "epg_len": "Length", "epg_live": "▶ LIVE",
     },
     "de": {
         "title": "AWC Radio", "setup_title": "Spieldateien wählen",
@@ -104,6 +106,8 @@ STR = {
         "od_shuffle_on": "Zufall: an", "od_shuffle_off": "Zufall: aus",
         "od_repeat_off": "Wiederholen: aus", "od_repeat_all": "Wiederholen: alle", "od_repeat_one": "Wiederholen: eins",
         "od_summary": "{n} Songs · {m} Min.", "od_empty": "Keine passenden Songs.", "od_error": "lässt sich nicht abspielen",
+        "epg_header": "Live-Programm", "epg_time": "Zeit", "epg_type": "Typ", "epg_title": "Titel",
+        "epg_artist": "Interpret", "epg_len": "Dauer", "epg_live": "▶ LIVE",
     },
 }
 
@@ -1256,9 +1260,35 @@ class RadioApp(tk.Tk):
 
         self.vol = _VolProxy(self)
         self.lbl_next = tk.Label(inner, text="", bg=BG, fg=FG, font=("Segoe UI", 10), anchor="w")
-        self.lbl_next.pack(fill="x", pady=(14, 0))
+        self.lbl_next.pack(fill="x", pady=(10, 0))
         tk.Label(inner, text=t("sync_hint"), bg=BG, fg=DIM, font=("Segoe UI", 9), anchor="w",
-                 wraplength=520, justify="left").pack(fill="x", pady=(10, 0))
+                 wraplength=620, justify="left").pack(fill="x", pady=(4, 12))
+
+        # Live EPG / Programme schedule table for the selected station
+        epg_head = tk.Frame(inner, bg=BG)
+        epg_head.pack(fill="x", pady=(2, 6))
+        tk.Label(epg_head, text=t("epg_header"), bg=BG, fg=FG, font=("Segoe UI", 11, "bold"), anchor="w").pack(side="left")
+        epg_box = tk.Frame(inner, bg=BG)
+        epg_box.pack(fill="both", expand=True)
+        epg_cols = ("time", "kind", "title", "artist", "len")
+        self.epg_tree = ttk.Treeview(epg_box, columns=epg_cols, show="headings", style="Modern.Treeview", selectmode="browse")
+        self.epg_tree.heading("time", text=t("epg_time"), anchor="w")
+        self.epg_tree.heading("kind", text=t("epg_type"), anchor="w")
+        self.epg_tree.heading("title", text=t("epg_title"), anchor="w")
+        self.epg_tree.heading("artist", text=t("epg_artist"), anchor="w")
+        self.epg_tree.heading("len", text=t("epg_len"), anchor="e")
+        self.epg_tree.column("time", width=78, anchor="w", stretch=False)
+        self.epg_tree.column("kind", width=76, anchor="w", stretch=False)
+        self.epg_tree.column("title", width=260, anchor="w", stretch=True)
+        self.epg_tree.column("artist", width=200, anchor="w", stretch=True)
+        self.epg_tree.column("len", width=56, anchor="e", stretch=False)
+        epg_sb = ttk.Scrollbar(epg_box, orient="vertical", command=self.epg_tree.yview)
+        self.epg_tree.configure(yscrollcommand=epg_sb.set)
+        epg_sb.pack(side="right", fill="y")
+        self.epg_tree.pack(side="left", fill="both", expand=True)
+        self.epg_tree.tag_configure("live", foreground=ACCENT)
+        self.epg_tree.tag_configure("dim", foreground=DIM)
+        self._epg_cache_rows = None
         self.status = tk.Label(self.radio, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="w", padx=12, pady=4)
         self.status.pack(fill="x", side="bottom")
 
@@ -1405,6 +1435,7 @@ class RadioApp(tk.Tk):
             self._draw_banner_logo(last_st)
             self.banner.itemconfigure(self._txt_station, text=last_st)
             self.btn_play.config(text=t("btn_play"))
+            self._refresh_epg(force=True)
         if background_icons and pool and os.path.isfile(pool) and icons.missing_stations():
             def work():
                 self._make_icons(pool)
@@ -1450,6 +1481,8 @@ class RadioApp(tk.Tk):
         self.banner.itemconfigure(self._txt_kind, fill=light)
         self.bar.set_fill_color(light)
         self.vol_bar.set_fill_color(light)
+        if hasattr(self, "epg_tree"):
+            self.epg_tree.tag_configure("live", foreground=light)
 
     def _vol_slider_changed(self, frac):
         self._vol_val = frac * 100.0
@@ -1522,23 +1555,69 @@ class RadioApp(tk.Tk):
                 next_text = "%s %s" % (t("lbl_next"), lbl)
         return now_text, next_text
 
+    def _refresh_epg(self, force=False, now=None):
+        if not hasattr(self, "epg_tree") or not self.station or self.station not in self.stations:
+            return
+        if now is None:
+            now = time.time()
+        sched = self._programme(self.station)
+        items = sched.items_from(now, 25)
+        rows = []
+        for idx_i, (start, end, kind, tr_, _fi, _fo) in enumerate(items):
+            is_live = idx_i == 0 and now < end
+            time_str = t("epg_live") if is_live else time.strftime("%H:%M:%S", time.localtime(start))
+            spoken = {"jingle": "kind_jingle", "ad": "kind_ad", "news": "kind_news", "talk": "kind_talk"}.get(kind)
+            kind_str = t(spoken or ("kind_show" if _is_show(tr_) else "kind_song"))
+            if kind == "jingle":
+                title_str = "♪ " + t("kind_jingle")
+                artist_str = self.station
+            elif kind == "ad":
+                title_str = tr_["title"] or t("advert")
+                artist_str = ""
+            elif kind in ("news", "talk"):
+                title_str = tr_["title"] or t(kind)
+                artist_str = tr_.get("artist", "")
+            else:
+                title_str, artist_str = tr_["title"], tr_.get("artist", "")
+                if is_live and tr_.get("m"):
+                    seg = segment_at(tr_, max(0.0, now - start))
+                    if seg and seg[1]:
+                        title_str, artist_str = seg[1], seg[2]
+            rows.append((time_str, kind_str, title_str, artist_str, fmt_time(tr_["sec"]), is_live, kind != "song"))
+        if not force and rows == self._epg_cache_rows:
+            return
+        self._epg_cache_rows = rows
+        top = self.epg_tree.yview()[0]
+        self.epg_tree.delete(*self.epg_tree.get_children())
+        for i, (ts, ks, title_s, art_s, dur_s, is_live, is_non_song) in enumerate(rows):
+            tags = ("live",) if is_live else (("dim",) if is_non_song else ())
+            self.epg_tree.insert("", "end", iid=str(i), values=(ts, ks, title_s, art_s, dur_s), tags=tags)
+        self.epg_tree.yview_moveto(0.0 if force else top)
+        if self.state == "idle" and rows:
+            _ts, ks, title_s, art_s, _dur_s, _lv, _ns = rows[0]
+            self.banner.itemconfigure(self._txt_kind, text=ks)
+            self.banner.itemconfigure(self._txt_title, text=title_s)
+            self.banner.itemconfigure(self._txt_artist, text=art_s)
+
     def _refresh_live_cards(self, force=False):
-        if not self.live_list or not self.stations:
+        if not self.stations:
             return
         now = time.time()
         if not force and now - self.last_live_refresh < 2.0:
             return
         self.last_live_refresh = now
-        for name in self.stations:
-            widgets = self.cards.get(name)
-            if not widgets or len(widgets) < 6:
-                continue
-            now_text, next_text = self._format_live_pair(name, now)
-            sub, sub2 = widgets[4], widgets[5]
-            if sub.cget("text") != now_text:
-                sub.config(text=now_text)
-            if sub2.cget("text") != next_text:
-                sub2.config(text=next_text)
+        if self.live_list:
+            for name in self.stations:
+                widgets = self.cards.get(name)
+                if not widgets or len(widgets) < 6:
+                    continue
+                now_text, next_text = self._format_live_pair(name, now)
+                sub, sub2 = widgets[4], widgets[5]
+                if sub.cget("text") != now_text:
+                    sub.config(text=now_text)
+                if sub2.cget("text") != next_text:
+                    sub2.config(text=next_text)
+        self._refresh_epg(force=force, now=now)
 
     def _fill_stations(self):
         for w in self.list_frame.winfo_children():
@@ -1749,6 +1828,7 @@ class RadioApp(tk.Tk):
         self._see_card(name)
         self._draw_banner_logo(name)
         self.banner.itemconfigure(self._txt_station, text=name)
+        self._refresh_epg(force=True)
         self._sync()
 
     def _fade(self):
