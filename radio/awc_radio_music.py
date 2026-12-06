@@ -439,7 +439,7 @@ class MusicPanel(tk.Frame):
         self.tree.column("artist", width=190, anchor="w", stretch=True)
         self.tree.column("title", width=230, anchor="w", stretch=True)
         self.tree.column("station", width=130, anchor="w", stretch=False)
-        self.tree.column("sec", width=56, anchor="e", stretch=False)
+        self.tree.column("sec", width=76, anchor="e", stretch=False)
         self._update_headings()
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
