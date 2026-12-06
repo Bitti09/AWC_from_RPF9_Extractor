@@ -123,6 +123,15 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
+        <!-- Media3 media-button & playback resumption receiver (Bluetooth headset / SystemUI MediaResumeListener) -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- exported: Media3 MediaLibraryService + legacy MediaBrowserService for Android Auto, Assistant, and system media controls -->
         <service
             android:name=".RadioService"

@@ -211,6 +211,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private var queueTo = 0
     private var lastItemShown: Schedule.Item? = null
     private var partShown = -2
+    private var lastWakeRenewMs = 0L
     private var cachedQueue: List<RadioBridgePlayer.QueueEntry> = emptyList()
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -229,6 +230,12 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
                     if (engine!!.takeChanged()) onItemChanged()
                     updatePart()
                     checkSleepTimer()
+                }
+                if (state == PLAYING) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastWakeRenewMs >= 5L * 60 * 1000) {
+                        acquireWakeLock()
+                    }
                 }
             } catch (e: RuntimeException) {
                 AppLog.e("tick", e)
@@ -444,7 +451,10 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
                 putInt(STYLE_PLAYABLE, STYLE_GRID)
                 putInt(STYLE_BROWSABLE, STYLE_LIST)
             }
-            val outParams = LibraryParams.Builder().setExtras(extras).build()
+            val outParams = LibraryParams.Builder()
+                .setRecent(params?.isRecent == true)
+                .setExtras(extras)
+                .build()
             return Futures.immediateFuture(LibraryResult.ofItem(rootItem, outParams))
         }
 
@@ -952,8 +962,9 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         if (state == STOPPED && action != null && action != ACTION_PLAY && action != ACTION_EPISODE) {
             started = false
             stopSelf()
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return if (state == PLAYING) START_STICKY else START_NOT_STICKY
     }
 
     private fun fromWidget(what: Int, name: String?) {
@@ -1364,6 +1375,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         acquireWakeLock()
         registerReceivers()
         updateSession()
+        mediaSession?.let { onUpdateNotification(it, /* startInForegroundRequired = */ true) }
         handler.removeCallbacks(tickRun)
         handler.post(tickRun)
         AppLog.d("resumed live")
@@ -1515,6 +1527,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
             .apply { setReferenceCounted(false) }
             .also { wakeLock = it }
         wl.acquire(WAKE_LOCK_MS)
+        lastWakeRenewMs = System.currentTimeMillis()
     }
 
     private fun releaseWakeLock() {

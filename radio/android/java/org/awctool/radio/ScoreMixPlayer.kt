@@ -4,12 +4,16 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Process
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -38,6 +42,31 @@ internal class ScoreMixPlayer(
 
     companion object {
         private const val CHUNK_FRAMES = 2048
+
+        /** Cached in-process Opus decoder name (Android 16/17 ApexCodec), or null on older devices. */
+        private val inprocOpusDecoder: String? by lazy {
+            try {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+                    !info.isEncoder &&
+                        info.name.contains("inproc", ignoreCase = true) &&
+                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_AUDIO_OPUS, ignoreCase = true) }
+                }?.name
+            } catch (_: RuntimeException) {
+                null
+            }
+        }
+
+        private fun createDecoder(mime: String): MediaCodec {
+            if (mime.equals(MediaFormat.MIMETYPE_AUDIO_OPUS, ignoreCase = true)) {
+                inprocOpusDecoder?.let { name ->
+                    try {
+                        return MediaCodec.createByCodecName(name)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return MediaCodec.createDecoderByType(mime)
+        }
     }
 
     private val cacheCtx: Context? = cacheCtx?.applicationContext
@@ -189,9 +218,35 @@ internal class ScoreMixPlayer(
         override fun close() {}
     }
 
+    /**
+     * Allocate a stem PCM buffer via an immediately-unlinked mmap'd file in cacheDir.
+     * Unlike ByteBuffer.allocateDirect() (which ART counts against the 512 MB Java heap limit),
+     * FileChannel.map() uses OS virtual memory with 0 bytes on the ART heap, 0 leaked fds, and
+     * automatic kernel cleanup on process exit.
+     */
+    private fun allocStemBuffer(bytes: Int): ByteBuffer {
+        val ctx = cacheCtx
+        if (ctx != null && bytes > 0) {
+            try {
+                val tmpDir = File(ctx.cacheDir, "stem_tmp").apply { mkdirs() }
+                val f = File.createTempFile("stem_", ".pcm", tmpDir)
+                RandomAccessFile(f, "rw").use { raf ->
+                    f.delete() // unlink immediately; kernel keeps pages until mmap is unmapped
+                    raf.setLength(bytes.toLong())
+                    return raf.channel
+                        .map(FileChannel.MapMode.READ_WRITE, 0L, bytes.toLong())
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                }
+            } catch (e: Exception) {
+                AppLog.d("ScoreMixPlayer mmap fallback to direct buffer ($bytes B): $e")
+            }
+        }
+        return ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    }
+
     private fun growDirect(old: ByteBuffer, minCapBytes: Int): ByteBuffer {
         val newCap = max(old.capacity() * 2, minCapBytes)
-        val next = ByteBuffer.allocateDirect(newCap).order(ByteOrder.LITTLE_ENDIAN)
+        val next = allocStemBuffer(newCap)
         val pos = old.position()
         old.flip()
         next.put(old)
@@ -240,14 +295,14 @@ internal class ScoreMixPlayer(
                 release()
             }
 
-            var c = MediaCodec.createDecoderByType(mime)
+            var c = createDecoder(mime)
             if (floatDecode) {
                 fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
                 try {
                     c.configure(fmt, null, null, 0)
                 } catch (_: RuntimeException) {
                     c.release()
-                    c = MediaCodec.createDecoderByType(mime)
+                    c = createDecoder(mime)
                     val freshFmt = ex.getTrackFormat(0)
                     c.configure(freshFmt, null, null, 0)
                 }
@@ -267,6 +322,7 @@ internal class ScoreMixPlayer(
             configuredMime = mime
             configuredRate = rate
             configuredChannels = ch
+            android.util.Log.d("AWCRadio", "ScoreMixPlayer decoder=${c.name} pcmEncoding=$pcmEncoding floatReq=$floatDecode")
             return c
         }
 
@@ -288,8 +344,9 @@ internal class ScoreMixPlayer(
                 val c = prepareCodec(ex, fmt, mime, rate, channels)
                 val isFloat = { pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT }
                 var bps = if (isFloat()) 4 else 2
-                val initSamples = max(if (expectedFrames > 0) expectedFrames * 2 else 96000, 16384)
-                var direct = ByteBuffer.allocateDirect(initSamples * bps).order(ByteOrder.LITTLE_ENDIAN)
+                // Add small headroom (+4096 stereo samples) so exact-length stems never trigger growDirect
+                val initSamples = max(if (expectedFrames > 0) (expectedFrames + 2048) * 2 else 96000, 16384)
+                var direct = allocStemBuffer(initSamples * bps)
                 var outSamples = 0
 
                 val info = MediaCodec.BufferInfo()
@@ -371,7 +428,7 @@ internal class ScoreMixPlayer(
                                 bps = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
                                 val wantBytes = initSamples * bps
                                 if (direct.capacity() < wantBytes) {
-                                    direct = ByteBuffer.allocateDirect(wantBytes).order(ByteOrder.LITTLE_ENDIAN)
+                                    direct = allocStemBuffer(wantBytes)
                                 }
                             } else {
                                 pcmEncoding = newEnc

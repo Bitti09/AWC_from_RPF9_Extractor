@@ -103,12 +103,7 @@ internal class RadioBridgePlayer(
         val displayTitle = snap.title.ifEmpty { snap.label.ifEmpty { snap.stationName } }
         val displayArtist = if (snap.isPodcast) snap.stationName else snap.artist.ifEmpty { snap.stationName }
         val album = snap.label.ifEmpty { snap.stationName }
-        val activeSubtitle = when {
-            !snap.isOnDemand -> if (snap.artist.isEmpty()) snap.stationName else "${snap.artist} • ${snap.stationName}"
-            snap.isPodcast -> if (snap.artist.isEmpty()) snap.stationName else "${snap.stationName} • ${snap.artist}"
-            else -> "${snap.artist} • ${snap.label}"
-        }
-        val key = "${snap.mediaId}\u0000$displayTitle\u0000$displayArtist\u0000$album\u0000$activeSubtitle\u0000${snap.isOnDemand}\u0000${snap.stemNames.size}\u0000${snap.partStarts?.size ?: 0}"
+        val key = "${snap.mediaId}\u0000$displayTitle\u0000$displayArtist\u0000$album\u0000${snap.isOnDemand}\u0000${snap.stemNames.size}\u0000${snap.partStarts?.size ?: 0}"
         val prev = lastActiveMeta
         if (prev != null && key == lastMetaKey && snap.artwork === lastMetaArtwork) {
             return prev
@@ -129,7 +124,7 @@ internal class RadioBridgePlayer(
             .setArtist(displayArtist)
             .setAlbumTitle(album)
             .setDisplayTitle(displayTitle)
-            .setSubtitle(activeSubtitle)
+            .setSubtitle(displayArtist)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setExtras(activeExtras)

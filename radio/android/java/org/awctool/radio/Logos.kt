@@ -13,7 +13,10 @@ import java.util.zip.CRC32
 
 /** Station logos decoded from packs, with generated evening-sky fallback artwork. */
 internal object Logos {
-    private val cache = LruCache<String, Bitmap>(128)
+    private const val MAX_CACHE_KB = 16 * 1024 // 16 MB byte-budgeted bitmap cache
+    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
     private val colors = HashMap<String, StationColor>()
 
     @JvmStatic
@@ -48,6 +51,13 @@ internal object Logos {
     fun clear() {
         cache.evictAll()
         colors.clear()
+    }
+
+    /** Release cached Bitmaps when the UI is hidden so Android's LMKD doesn't kill the idle process. */
+    @JvmStatic
+    @Synchronized
+    fun trim() {
+        cache.evictAll()
     }
 
     @JvmStatic
