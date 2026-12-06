@@ -73,7 +73,7 @@ NEWS_NAME = "News"
 SCORE_NAMES = {"openworld": "Open World", "mission": "Missions", "compound": "Compounds", "activity": "Activities",
                "places": "Places", "menu": "Menu and Loading Screens"}
 SCORE_MIN = 0.0                             # include all score pieces regardless of length
-SCORE_MIX = 7                               # raise when awc_score.render() or pack layout changes: the packs are made anew
+SCORE_MIX = 8                               # raise when awc_score.render() or pack layout changes: the packs are made anew
 BYTES_PER_SEC = 16200                       # the game's Opus streams are about 129 kbit/s
 SCORE_BYTES_PER_SEC = 24500                 # mixed score pieces are encoded at 192 kbit/s
 
@@ -245,8 +245,22 @@ def station_entry(name, st, has_logo):
     if "news_items" in st:
         return {"name": name, "items": _plain(st["news_items"])}
     if st.get("score"):
-        return {"name": SCORE_NAMES[st["score"]], "group": st["score"], "logo": "",
-                "pieces": [{"k": "s_" + x["id"], "g": x["sub"], "t": x["title"], "s": x["sec"]} for x in st["pieces"]]}
+        pieces_out = []
+        for x in st["pieces"]:
+            rec = {"k": "s_" + x["id"], "g": x["sub"], "t": x["title"], "s": x["sec"]}
+            if x.get("name"):
+                rec["n"] = x["name"]
+            if x.get("bpm"):
+                rec["bpm"] = x["bpm"]
+            parts = x.get("parts") or []
+            if len(parts) > 1:
+                marks, t_acc = [], 0.0
+                for idx_p, pt in enumerate(parts, 1):
+                    marks.append([round(t_acc, 2), pt.get("name") or ("Part %d" % idx_p)])
+                    t_acc += float(pt.get("sec") or 0.0)
+                rec["p"] = marks
+            pieces_out.append(rec)
+        return {"name": SCORE_NAMES[st["score"]], "group": st["score"], "logo": "", "pieces": pieces_out}
     logo = "logos/%s.png" % icons.slug(name) if has_logo else ""
     if st.get("playlist"):
         return {"name": name, "logo": logo, "songs": _songs(st["songs"])}
@@ -319,7 +333,11 @@ def read_signature(path):
             for st in (meta.get("stations", []) + meta.get("podcasts", []) + meta.get("scores", [])
                        + meta.get("news", []) + meta.get("playlists", [])):                  # all must be in it
                 for item in entry_items(st):
-                    if "t/" + item["k"] not in meta["files"]:
+                    mix = item.get("mix")
+                    if mix:
+                        if any(c[0] not in meta["files"] for c in mix):
+                            return ""
+                    elif "t/" + item["k"] not in meta["files"]:
                         return ""
             return str(meta.get("sig", ""))
     except (OSError, ValueError, struct.error, AttributeError, KeyError, TypeError):
@@ -599,7 +617,8 @@ def _write_score(writer, pieces, min_sec, rpf, work, cancel, step, stage_dir=Non
                 hr = raw_hr - 65536 if raw_hr >= 32768 else raw_hr
                 gain = round(10.0 ** (-hr / 2000.0), 5)
                 fade_in_f = int(round((c[8] if len(c) >= 10 else 0) * rate / 1000.0))
-                clips.append(["s/%x" % pos, start_f, dur_f, is_loop, gain, fade_in_f, stem_frames])
+                stem_name = c[5] if len(c) >= 6 and c[5] else ""
+                clips.append(["s/%x" % pos, start_f, dur_f, is_loop, gain, fade_in_f, stem_frames, stem_name])
                 end_f = start_f + (dur_f if is_loop else min(dur_f, stem_frames))
                 if end_f > max_end:
                     max_end = end_f
