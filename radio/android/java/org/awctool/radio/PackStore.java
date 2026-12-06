@@ -153,6 +153,7 @@ final class PackStore {
             return old != null ? old : Catalog.empty();       // a passing problem must not stop a running station
         }
         Catalog result = Catalog.load(files, old, source -> open(ctx, DocumentsContract.buildDocumentUriUsingTree(tree, source.id)));
+        if (!result.scores.isEmpty()) MixCache.pruneStale(ctx, result.scores);
         if (old == null || !result.sameAs(old)) {
             AppLog.d("folder read: " + files.size() + " pack file(s), " + result.stations.size() + " station(s), "
                     + result.podcasts.size() + " podcast(s), " + result.scores.size() + " score group(s), "

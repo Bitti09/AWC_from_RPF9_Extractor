@@ -9,6 +9,8 @@ import android.media.MediaMuxer;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -88,6 +90,40 @@ final class MixCache {
             if (f.isFile() && f.delete()) n++;
         }
         return n;
+    }
+
+    /** Delete cached mixes whose pack sig prefix no longer matches any loaded score pack. */
+    static int pruneStale(Context c, List<Library.Station> scores) {
+        if (c == null || scores == null || scores.isEmpty()) return 0;
+        File d = dir(c);
+        if (!d.isDirectory()) return 0;
+        File[] files = d.listFiles();
+        if (files == null || files.length == 0) return 0;
+        Set<String> validPrefixes = new HashSet<>();
+        for (Library.Station s : scores) {
+            if (s.pack == null) continue;
+            String sig = s.pack.sig != null && !s.pack.sig.isEmpty()
+                    ? s.pack.sig.substring(0, Math.min(8, s.pack.sig.length()))
+                    : "v1";
+            validPrefixes.add(sig + "_");
+        }
+        if (validPrefixes.isEmpty()) return 0;
+        int removed = 0;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            if (!name.endsWith(".m4a")) continue;
+            boolean keep = false;
+            for (String pfx : validPrefixes) {
+                if (name.startsWith(pfx)) {
+                    keep = true;
+                    break;
+                }
+            }
+            if (!keep && f.delete()) removed++;
+        }
+        if (removed > 0) AppLog.d("MixCache: pruned " + removed + " stale cached mix(es)");
+        return removed;
     }
 
     static String formatBytes(long bytes) {
