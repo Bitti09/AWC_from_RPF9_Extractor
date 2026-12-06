@@ -652,9 +652,30 @@ class ScoreWindow(tk.Toplevel):
             self.nodes[row] = [p]
             self.nodes[groups[g]].append(p)
             self.nodes[subs[key]].append(p)
-        for row in list(groups.values()) + list(subs.values()):
+        if self._mission_cache is None:
+            self._mission_cache = mission.load_cache(self.pieces) or {}
+        sub_script = {}
+        for m in (self._mission_cache.get("missions") or []):
+            s = m.get("score_sub") or ""
+            if s and (s not in sub_script or len(m.get("matched_events") or []) > sub_script[s][0]):
+                sub_script[s] = (len(m.get("matched_events") or []), m.get("name") or m.get("id") or "")
+        for row in list(groups.values()):
             total = sum(p["sec"] for p in self.nodes[row])
             self.tree.item(row, values=(clock(total), "", tr("score_n", n=len(self.nodes[row])), "", ""))
+        for (_g, sub), row in subs.items():
+            sub_pcs = self.nodes[row]
+            total = sum(p["sec"] for p in sub_pcs)
+            br_txt = ""
+            scr_txt = ""
+            if len(sub_pcs) >= 2:
+                br = mission.branches_for_subgroup(sub, sub_pcs, self._mission_cache or None)
+                if len(br) > 1:
+                    br_txt = "%d branches" % len(br)
+                elif len(br) == 1:
+                    br_txt = "1 mix"
+                if sub in sub_script and sub_script[sub][1]:
+                    scr_txt = sub_script[sub][1]
+            self.tree.item(row, values=(clock(total), "", tr("score_n", n=len(sub_pcs)), br_txt, scr_txt))
         self.lbl_count.config(text=tr("score_count", n=len(shown), t=len(self.pieces),
                                       h="%.1f" % (sum(p["sec"] for p in shown) / 3600)))
 
