@@ -190,7 +190,7 @@ internal object MixCache {
                     AppLog.d("MixCache: encoding Opus $key (${mix.totalFrames / ScoreMix.RATE}s)")
                     encoded = encodeOpusToOgg(mix, stems, tmp, cancel) && tmp.isFile && tmp.length() > 2048
                 }
-                if (encoded && !cancel.get() && tmp != null) {
+                if (encoded && !cancel.get()) {
                     val dst = fileFor(app, key, ext)
                     if (dst.exists()) dst.delete()
                     if (!tmp.renameTo(dst)) {
@@ -204,9 +204,9 @@ internal object MixCache {
                     if (cancel.get()) {
                         AppLog.d("MixCache: cancelled $key")
                     } else {
-                        AppLog.d("MixCache: output too small for $key (${tmp?.length() ?: 0} B)")
+                        AppLog.d("MixCache: output too small for $key (${tmp.length()} B)")
                     }
-                    tmp?.delete()
+                    tmp.delete()
                 }
             } catch (e: Exception) {
                 AppLog.d("MixCache encode failed ($key): $e")

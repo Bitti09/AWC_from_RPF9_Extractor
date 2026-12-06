@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -179,6 +181,7 @@ class ScoreLayerActivity : ComponentActivity() {
         mixTotal = s.mixTotal()
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun LayerScreen() {
         val night = Color(Ui.NIGHT)
@@ -308,14 +311,18 @@ class ScoreLayerActivity : ComponentActivity() {
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
-                        val sliderFraction = if (durationSec > 0) {
-                            (shownPos / durationSec).toFloat().coerceIn(0f, 1f)
-                        } else 0f
+                        val sliderState = rememberSliderState(0f, 0, 0f..1f)
+                        if (!dragging) {
+                            sliderState.value = if (durationSec > 0) {
+                                (positionSec / durationSec).toFloat().coerceIn(0f, 1f)
+                            } else 0f
+                        }
 
                         Slider(
-                            value = sliderFraction,
+                            state = sliderState,
                             onValueChange = { frac ->
                                 dragging = true
+                                sliderState.value = frac
                                 dragPos = durationSec * frac
                             },
                             onValueChangeFinished = {

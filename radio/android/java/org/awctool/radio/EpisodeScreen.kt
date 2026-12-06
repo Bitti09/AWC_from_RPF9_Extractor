@@ -386,7 +386,7 @@ internal class EpisodeScreen(
             val solo = radio.soloStem()
             val mutedCount = radio.mutedStems().size
             val filtered = solo != null || mutedCount > 0
-            val layerCount = mix!!.layers().size
+            val layerCount = mix.layers().size
             layersBtn.setColorFilter(if (filtered) Ui.SUN else Color.WHITE)
             layersPill.setTextColor(if (filtered) Ui.SUN else Color.WHITE)
             val label = when {
