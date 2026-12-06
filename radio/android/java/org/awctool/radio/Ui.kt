@@ -128,12 +128,13 @@ internal object Ui {
         return loaded
     }
 
-    /** One line of the display lettering that gets smaller until it fits: clock digits, long station names. */
+    /** Display lettering that shrinks to fit; when `lines > 1`, wraps cleanly instead of truncating long titles. */
     class FitText(
         c: Context,
         private val largest: Float,
         private val smallest: Float,
-        color: Int
+        color: Int,
+        private val lines: Int = 1
     ) : TextView(c) {
         private val probe = Paint()
 
@@ -141,7 +142,7 @@ internal object Ui {
             typeface = displayFont(c)
             setTextColor(color)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, largest)
-            isSingleLine = true
+            maxLines = lines
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
         }
@@ -153,7 +154,17 @@ internal object Ui {
                 probe.set(paint)
                 probe.textSize = largest * px
                 val need = probe.measureText(text.toString())
-                val size = if (need <= room) largest * px else max(smallest * px, largest * px * room / need * 0.97f)
+                val singleSize = if (need <= room) largest * px else largest * px * room / need * 0.97f
+                val size = if (singleSize >= smallest * px) {
+                    singleSize
+                } else if (lines > 1) {
+                    // Wrap cleanly to 2 lines at a comfortable size, shrinking only if still too long for 2 lines
+                    val twoRoom = room * lines * 0.92f
+                    val twoSize = if (need <= twoRoom) min(largest * 0.8f * px, largest * px * twoRoom / need) else largest * px * twoRoom / need
+                    max(smallest * 0.85f * px, min(largest * 0.82f * px, twoSize))
+                } else {
+                    smallest * px
+                }
                 if (abs(size - textSize) > 0.5f) setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
             }
             super.onMeasure(widthSpec, heightSpec)

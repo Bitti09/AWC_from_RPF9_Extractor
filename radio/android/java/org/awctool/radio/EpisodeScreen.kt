@@ -5,22 +5,28 @@ import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * The large player for on-demand playback: podcasts, score groups, and music queues.
  */
-@SuppressLint("ViewConstructor")
+@SuppressLint("ClickableViewAccessibility", "ViewConstructor")
 internal class EpisodeScreen(
     private val activity: Activity,
     wide: Boolean,
@@ -75,6 +81,10 @@ internal class EpisodeScreen(
     private val back: FrameLayout
     private val forward: FrameLayout
     private var shown: Library.Station? = null
+    private var lastIndex = -1
+    private var lastRepeat = Episodes.REPEAT_OFF
+    private var pendingIndex = -1
+    private var pendingUntilMs = 0L
     private var colorShown = 0
     private var length = 0.0
     private var dragging = false
@@ -141,13 +151,14 @@ internal class EpisodeScreen(
             else LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
-        name = Ui.FitText(activity, if (wide) 26f else 32f, 20f, Color.WHITE)
+        name = Ui.FitText(activity, if (wide) 26f else 32f, 20f, Color.WHITE, lines = 2)
         col.addView(name, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         title = Ui.oneLine(Ui.strong(activity, "", 18f, Color.WHITE)).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(if (wide || small) 2f else 10f), 0, 0)
         }
         col.addView(title)
+        attachSwipe(art, cover, listOf(name, title), actions::skip, actions::close)
 
         bar = SeekBar(activity).apply {
             max = 1000
@@ -275,6 +286,145 @@ internal class EpisodeScreen(
 
     private fun dp(v: Float): Int = Ui.dp(context, v)
 
+    private fun attachSwipe(
+        container: View,
+        card: View,
+        paired: List<View>,
+        onSkip: (Int) -> Unit,
+        onClose: () -> Unit
+    ) {
+        val slop = ViewConfiguration.get(activity).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var draggingX = false
+        var tracker: VelocityTracker? = null
+        val flingDetector = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onFling(from: MotionEvent?, to: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (!draggingX && vy > abs(vx) * 1.3f && vy > dp(600f)) {
+                    onClose()
+                    return true
+                }
+                return false
+            }
+        })
+        container.setOnTouchListener { _, e ->
+            flingDetector.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x
+                    downY = e.y
+                    draggingX = false
+                    card.animate().cancel()
+                    for (v in paired) v.animate().cancel()
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().apply { addMovement(e) }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(e)
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (!draggingX && abs(dx) > slop && abs(dx) > abs(dy) * 1.2f) {
+                        draggingX = true
+                    }
+                    if (draggingX) {
+                        val w = max(1f, container.width.toFloat())
+                        val a = (1f - abs(dx) / (w * 1.2f)).coerceIn(0.35f, 1f)
+                        val s = (1f - abs(dx) / (w * 6f)).coerceIn(0.92f, 1f)
+                        card.translationX = dx
+                        card.alpha = a
+                        card.scaleX = s
+                        card.scaleY = s
+                        for (v in paired) {
+                            v.translationX = dx
+                            v.alpha = a
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracker?.addMovement(e)
+                    tracker?.computeCurrentVelocity(1000)
+                    val vx = tracker?.xVelocity ?: 0f
+                    tracker?.recycle()
+                    tracker = null
+                    if (draggingX) {
+                        val dx = e.x - downX
+                        val w = max(1f, container.width.toFloat())
+                        val commit = e.actionMasked == MotionEvent.ACTION_UP &&
+                            (abs(dx) > w * 0.25f || (abs(vx) > dp(450f) && dx * vx > 0f))
+                        if (commit) {
+                            val dir = if (dx < 0f) 1 else -1
+                            for (v in paired) {
+                                v.animate()
+                                    .translationX(-dir * w * 0.85f)
+                                    .alpha(0f)
+                                    .setDuration(130L)
+                                    .setInterpolator(DecelerateInterpolator())
+                                    .start()
+                            }
+                            card.animate()
+                                .translationX(-dir * w * 0.85f)
+                                .alpha(0f)
+                                .scaleX(0.92f)
+                                .scaleY(0.92f)
+                                .setDuration(130L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .withEndAction {
+                                    onSkip(dir)
+                                    previewAdjacent(dir)
+                                    card.translationX = dir * w * 0.42f
+                                    card.alpha = 0f
+                                    card.scaleX = 0.94f
+                                    card.scaleY = 0.94f
+                                    card.animate()
+                                        .translationX(0f)
+                                        .alpha(1f)
+                                        .scaleX(1f)
+                                        .scaleY(1f)
+                                        .setDuration(180L)
+                                        .setInterpolator(DecelerateInterpolator())
+                                        .start()
+                                    for (v in paired) {
+                                        v.translationX = dir * w * 0.42f
+                                        v.alpha = 0f
+                                        v.animate()
+                                            .translationX(0f)
+                                            .alpha(1f)
+                                            .setDuration(180L)
+                                            .setInterpolator(DecelerateInterpolator())
+                                            .start()
+                                    }
+                                }
+                                .start()
+                        } else {
+                            card.animate()
+                                .translationX(0f)
+                                .alpha(1f)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(180L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .start()
+                            for (v in paired) {
+                                v.animate()
+                                    .translationX(0f)
+                                    .alpha(1f)
+                                    .setDuration(180L)
+                                    .setInterpolator(DecelerateInterpolator())
+                                    .start()
+                            }
+                        }
+                        draggingX = false
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun space(row: LinearLayout) {
         row.addView(TextView(activity), LayoutParams(0, 1, 1f))
     }
@@ -337,7 +487,55 @@ internal class EpisodeScreen(
     }
 
     /** Shows the podcast, score group or queue of songs that the radio service is playing. */
+    private fun previewAdjacent(dir: Int) {
+        val st = shown ?: return
+        if (st.songs.isEmpty() || lastIndex < 0) return
+        val nextIdx = when {
+            dir > 0 && lastIndex + 1 < st.songs.size -> lastIndex + 1
+            dir > 0 && lastRepeat == Episodes.REPEAT_ALL -> 0
+            dir < 0 && lastIndex > 0 -> lastIndex - 1
+            dir < 0 && lastRepeat == Episodes.REPEAT_ALL -> st.songs.lastIndex
+            else -> return
+        }
+        pendingIndex = nextIdx
+        pendingUntilMs = System.currentTimeMillis() + 400L
+        val art = st.coverOf(nextIdx)
+        if (art !== coverShown) {
+            coverShown = art
+            cover.setImageBitmap(Logos.get(art, 256))
+            cover.contentDescription = Ui.nameOf(context, art)
+            paint(Logos.color(art).tint)
+        }
+        val t = st.songs[nextIdx]
+        val score = st.score != null
+        val music = st.music
+        when {
+            music -> {
+                set(name, t.title)
+                set(title, t.artist)
+            }
+            score -> {
+                set(name, t.title)
+                set(title, "${t.artist} • ${Ui.nameOf(context, st)}")
+            }
+            else -> {
+                set(name, st.name)
+                set(title, Ui.episodeName(context, st, nextIdx))
+            }
+        }
+    }
+
     fun show(podcast: Library.Station, radio: RadioService) {
+        val curIdx = radio.episodeIndex()
+        if (pendingIndex >= 0) {
+            if (curIdx == pendingIndex || System.currentTimeMillis() >= pendingUntilMs) {
+                pendingIndex = -1
+            } else {
+                return
+            }
+        }
+        lastIndex = curIdx
+        lastRepeat = radio.repeatMode()
         val score = podcast.score != null
         val music = podcast.music
         if (podcast !== shown) {

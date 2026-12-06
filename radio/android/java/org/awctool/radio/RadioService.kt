@@ -1311,6 +1311,12 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         }
         station = p
         stationName = p.name
+        if (p.music) {
+            val stName = Music.listOf(p.name)
+            if (Catalog.indexOf(PackStore.get(this).stations, stName) >= 0) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LAST, stName).apply()
+            }
+        }
         jingle = false
         itemStart = 0.0
         itemEnd = 0.0

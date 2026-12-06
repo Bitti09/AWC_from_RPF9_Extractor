@@ -12,7 +12,11 @@ import android.text.style.ImageSpan
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -74,6 +78,8 @@ internal class PlayerScreen(
     private val contentRow: LinearLayout
     private val compact: Boolean
     private var shown: Library.Station? = null
+    private var pendingStation: String? = null
+    private var pendingUntilMs = 0L
     private var colorShown = 0
     private var lastPlaying: Boolean? = null
     private var lastSleepLabel: String? = null
@@ -114,22 +120,6 @@ internal class PlayerScreen(
         }
         logo = Ui.SquareImage(activity, 28f).apply { elevation = dp(16f).toFloat() }
         art.addView(logo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        val swipe = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = true
-
-            override fun onFling(from: MotionEvent?, to: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (from == null || abs(vx) < abs(vy) * 1.3f || abs(to.x - from.x) < dp(48f)) {
-                    if (vy > abs(vx) * 1.3f && vy > dp(600f)) {
-                        actions.close()
-                        return true
-                    }
-                    return false
-                }
-                actions.skip(if (vx < 0) 1 else -1)
-                return true
-            }
-        })
-        art.setOnTouchListener { _, e -> swipe.onTouchEvent(e) }
         body.addView(
             art,
             if (wide) LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.8f)
@@ -147,7 +137,7 @@ internal class PlayerScreen(
             else LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
-        station = Ui.FitText(activity, if (wide) 26f else 32f, 20f, Color.WHITE)
+        station = Ui.FitText(activity, if (wide) 26f else 32f, 20f, Color.WHITE, lines = 2)
         col.addView(station, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         title = Ui.oneLine(Ui.strong(activity, "", 19f, Color.WHITE)).apply {
             gravity = Gravity.CENTER
@@ -156,6 +146,7 @@ internal class PlayerScreen(
         col.addView(title)
         artist = Ui.oneLine(Ui.text(activity, "", 15f, SOFT)).apply { gravity = Gravity.CENTER }
         col.addView(artist)
+        attachSwipe(art, logo, listOf(station, title, artist), actions::skip, actions::close)
 
         bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
@@ -243,6 +234,145 @@ internal class PlayerScreen(
 
     private fun dp(v: Float): Int = Ui.dp(context, v)
 
+    private fun attachSwipe(
+        container: View,
+        card: View,
+        paired: List<View>,
+        onSkip: (Int) -> Unit,
+        onClose: () -> Unit
+    ) {
+        val slop = ViewConfiguration.get(activity).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var draggingX = false
+        var tracker: VelocityTracker? = null
+        val flingDetector = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onFling(from: MotionEvent?, to: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (!draggingX && vy > abs(vx) * 1.3f && vy > dp(600f)) {
+                    onClose()
+                    return true
+                }
+                return false
+            }
+        })
+        container.setOnTouchListener { _, e ->
+            flingDetector.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x
+                    downY = e.y
+                    draggingX = false
+                    card.animate().cancel()
+                    for (v in paired) v.animate().cancel()
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().apply { addMovement(e) }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(e)
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (!draggingX && abs(dx) > slop && abs(dx) > abs(dy) * 1.2f) {
+                        draggingX = true
+                    }
+                    if (draggingX) {
+                        val w = max(1f, container.width.toFloat())
+                        val a = (1f - abs(dx) / (w * 1.2f)).coerceIn(0.35f, 1f)
+                        val s = (1f - abs(dx) / (w * 6f)).coerceIn(0.92f, 1f)
+                        card.translationX = dx
+                        card.alpha = a
+                        card.scaleX = s
+                        card.scaleY = s
+                        for (v in paired) {
+                            v.translationX = dx
+                            v.alpha = a
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracker?.addMovement(e)
+                    tracker?.computeCurrentVelocity(1000)
+                    val vx = tracker?.xVelocity ?: 0f
+                    tracker?.recycle()
+                    tracker = null
+                    if (draggingX) {
+                        val dx = e.x - downX
+                        val w = max(1f, container.width.toFloat())
+                        val commit = e.actionMasked == MotionEvent.ACTION_UP &&
+                            (abs(dx) > w * 0.25f || (abs(vx) > dp(450f) && dx * vx > 0f))
+                        if (commit) {
+                            val dir = if (dx < 0f) 1 else -1
+                            for (v in paired) {
+                                v.animate()
+                                    .translationX(-dir * w * 0.85f)
+                                    .alpha(0f)
+                                    .setDuration(130L)
+                                    .setInterpolator(DecelerateInterpolator())
+                                    .start()
+                            }
+                            card.animate()
+                                .translationX(-dir * w * 0.85f)
+                                .alpha(0f)
+                                .scaleX(0.92f)
+                                .scaleY(0.92f)
+                                .setDuration(130L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .withEndAction {
+                                    onSkip(dir)
+                                    previewAdjacent(dir)
+                                    card.translationX = dir * w * 0.42f
+                                    card.alpha = 0f
+                                    card.scaleX = 0.94f
+                                    card.scaleY = 0.94f
+                                    card.animate()
+                                        .translationX(0f)
+                                        .alpha(1f)
+                                        .scaleX(1f)
+                                        .scaleY(1f)
+                                        .setDuration(180L)
+                                        .setInterpolator(DecelerateInterpolator())
+                                        .start()
+                                    for (v in paired) {
+                                        v.translationX = dir * w * 0.42f
+                                        v.alpha = 0f
+                                        v.animate()
+                                            .translationX(0f)
+                                            .alpha(1f)
+                                            .setDuration(180L)
+                                            .setInterpolator(DecelerateInterpolator())
+                                            .start()
+                                    }
+                                }
+                                .start()
+                        } else {
+                            card.animate()
+                                .translationX(0f)
+                                .alpha(1f)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(180L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .start()
+                            for (v in paired) {
+                                v.animate()
+                                    .translationX(0f)
+                                    .alpha(1f)
+                                    .setDuration(180L)
+                                    .setInterpolator(DecelerateInterpolator())
+                                    .start()
+                            }
+                        }
+                        draggingX = false
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun extra(icon: Int, label: String): TextView {
         val sp = if (activity.resources.configuration.screenWidthDp < 360) 12f else 13f
         val d = activity.getDrawable(icon)!!.mutate().apply {
@@ -295,8 +425,47 @@ internal class PlayerScreen(
 
     fun color(): Int = colorShown
 
+    private fun previewAdjacent(dir: Int) {
+        val list = PackStore.get(context).stations
+        if (list.isEmpty()) return
+        val curIdx = list.indexOfFirst { it === shown || it.name == shown?.name }
+        if (curIdx < 0) return
+        val nextSt = list[((curIdx + dir) % list.size + list.size) % list.size]
+        pendingStation = nextSt.name
+        pendingUntilMs = System.currentTimeMillis() + 400L
+        shown = nextSt
+        logo.setImageBitmap(Logos.get(nextSt, 256))
+        logo.contentDescription = nextSt.name
+        paint(Logos.color(nextSt).tint)
+        set(station, nextSt.name)
+        val now = System.currentTimeMillis() / 1000.0
+        val items = nextSt.programme(RadioService.content(context), RadioService.crossfade(context)).itemsFrom(now, 2)
+        val cur = items.firstOrNull { now < it.end } ?: items.firstOrNull()
+        if (cur != null) {
+            var t = RadioService.itemTitle(context, cur)
+            var a = RadioService.itemArtist(context, cur)
+            if (cur.kind == Schedule.SONG && cur.track.partStart != null) {
+                val k = cur.track.partAt(now - cur.start)
+                if (k >= 0 && cur.track.partTitle != null && cur.track.partTitle[k].isNotEmpty()) {
+                    t = cur.track.partTitle[k]
+                    a = cur.track.partArtist?.getOrNull(k) ?: a
+                }
+            }
+            set(title, t)
+            set(artist, a)
+        }
+    }
+
     /** Shows what the radio is doing; `st` is the station on air, or the one that "play" would start. */
     fun show(st: Library.Station?, radio: RadioService?) {
+        val pend = pendingStation
+        if (pend != null) {
+            if (st?.name == pend || radio?.stationName == pend || System.currentTimeMillis() >= pendingUntilMs) {
+                pendingStation = null
+            } else {
+                return
+            }
+        }
         val has = st != null && st.hasMore()
         set(contentLabel, Content.summary(context, st))
         if (contentRow.isEnabled != has) {
