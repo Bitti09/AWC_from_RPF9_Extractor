@@ -314,8 +314,12 @@ final class EpisodeScreen extends LinearLayout {
         String place = score || music ? "" : getContext().getString(R.string.episode_of, i + 1, podcast.songs.size());
         if (!score && !music) set(kind, named ? place : getContext().getString(R.string.podcast));
         if (music) set(kind, Ui.nameOf(getContext(), podcast));
-        set(title, music ? radio.artist : score ? radio.artist + " • " + Ui.nameOf(getContext(), podcast)
+        int mixTotal = radio.mixTotal();
+        String subtitle = mixTotal > 0
+                ? getContext().getString(R.string.mixing_stems, radio.mixDone(), mixTotal)
+                : (music ? radio.artist : score ? radio.artist + " • " + Ui.nameOf(getContext(), podcast)
                 : failed || named ? radio.title : place);
+        set(title, subtitle);
         length = radio.duration();
         if (!dragging) {
             double at = radio.position();

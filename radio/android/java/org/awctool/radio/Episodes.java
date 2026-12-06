@@ -31,6 +31,14 @@ final class Episodes {
         void setVolume(float volume);
 
         void release();
+
+        default int loadingDone() {
+            return 0;
+        }
+
+        default int loadingTotal() {
+            return 0;
+        }
     }
 
     interface Factory {
@@ -85,6 +93,14 @@ final class Episodes {
 
     boolean isLoading() {
         return wanted && !started && !failed;
+    }
+
+    int loadingDone() {
+        return isLoading() && player != null ? player.loadingDone() : 0;
+    }
+
+    int loadingTotal() {
+        return isLoading() && player != null ? player.loadingTotal() : 0;
     }
 
     boolean hasFailed() {

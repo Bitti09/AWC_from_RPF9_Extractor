@@ -9,6 +9,7 @@
     <string name="folder_empty_title">No stations yet</string>
     <string name="folder_empty">There is no readable pack (.radiopak, .newspak, .podpak, .scorepak) in the folder “%1$s”. Copy packs into it and reload, or choose another folder.</string>
     <string name="loading">Loading …</string>
+    <string name="mixing_stems">Creating mix … (%1$d/%2$d)</string>
     <string name="up_next">Up next: %1$s</string>
     <string name="jingle">Jingle</string>
     <string name="live">LIVE</string>

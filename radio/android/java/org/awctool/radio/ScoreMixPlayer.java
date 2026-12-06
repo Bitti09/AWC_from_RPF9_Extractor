@@ -4,20 +4,27 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
 import android.media.MediaCodec;
+import android.media.MediaDataSource;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Real-time on-device stem mixer for interactive score pieces (implements Episodes.Player).
- * Decodes each unique Ogg Opus stem referenced by a ScoreMix from the pack FD via MediaCodec
- * into 48 kHz stereo PCM, then mixes clips live into an AudioTrack with exact looping, fades,
- * headroom gain, and 0.95 safety limiting.
+ * Reads each unique raw Ogg Opus stem via positional Pack.read(), decodes in parallel via
+ * Android MediaExtractor + MediaCodec into 48 kHz stereo PCM, and streams live-mixed chunks
+ * to an AudioTrack with exact looping, fades, signed headroom gain, and 0.95 safety limiting.
  */
 final class ScoreMixPlayer implements Episodes.Player {
     private static final int CHUNK_FRAMES = 2048;
@@ -30,6 +37,8 @@ final class ScoreMixPlayer implements Episodes.Player {
     private volatile float volume = 1f;
     private volatile long curFrame = 0;
     private volatile long pendingSeek = -1;
+    private final AtomicInteger decodedCount = new AtomicInteger(0);
+    private final int totalStems;
 
     private final Object stateLock = new Object();
     private Map<String, short[]> stems;
@@ -41,27 +50,54 @@ final class ScoreMixPlayer implements Episodes.Player {
         this.pack = pack;
         this.mix = mix;
         this.usage = usage;
+        this.totalStems = mix.uniqueStems().size();
         prepThread = new Thread(this::prepareStems, "ScoreMixPrep");
         prepThread.setDaemon(true);
         prepThread.start();
     }
 
+    @Override
+    public int loadingDone() {
+        return prepared ? 0 : decodedCount.get();
+    }
+
+    @Override
+    public int loadingTotal() {
+        return prepared ? 0 : totalStems;
+    }
+
     private void prepareStems() {
+        ExecutorService pool = null;
         try {
             Map<String, Integer> wanted = mix.uniqueStems();
-            Map<String, short[]> decoded = new HashMap<>(wanted.size() * 2);
-            for (Map.Entry<String, Integer> e : wanted.entrySet()) {
-                if (released) return;
-                Pack.Entry entry = pack.entry(e.getKey());
-                if (entry == null) {
-                    AppLog.d("ScoreMixPlayer: missing stem " + e.getKey());
-                    continue;
+            ConcurrentHashMap<String, short[]> decoded = new ConcurrentHashMap<>(wanted.size() * 2);
+            int workers = Math.max(1, Math.min(4, Math.min(wanted.size(), Runtime.getRuntime().availableProcessors())));
+            if (workers == 1) {
+                for (Map.Entry<String, Integer> e : wanted.entrySet()) {
+                    if (released) return;
+                    decodeOne(e.getKey(), e.getValue(), decoded);
                 }
-                short[] pcm = decodeOpusToStereoPcm(pack, entry, e.getValue());
-                if (released) return;
-                decoded.put(e.getKey(), pcm);
+            } else {
+                pool = Executors.newFixedThreadPool(workers);
+                List<Future<?>> futures = new ArrayList<>(wanted.size());
+                for (Map.Entry<String, Integer> e : wanted.entrySet()) {
+                    final String key = e.getKey();
+                    final int exp = e.getValue();
+                    futures.add(pool.submit(() -> {
+                        if (!released) decodeOne(key, exp, decoded);
+                    }));
+                }
+                for (Future<?> f : futures) {
+                    if (released) return;
+                    f.get();
+                }
             }
             if (released) return;
+            if (decoded.isEmpty()) {
+                AppLog.d("ScoreMixPlayer: no stems decoded");
+                failed = true;
+                return;
+            }
             int minBuf = AudioTrack.getMinBufferSize(
                     ScoreMix.RATE,
                     AudioFormat.CHANNEL_OUT_STEREO,
@@ -93,14 +129,56 @@ final class ScoreMixPlayer implements Episodes.Player {
             AppLog.d("ScoreMixPlayer prepare failed: " + e);
             failed = true;
             release();
+        } finally {
+            if (pool != null) pool.shutdownNow();
         }
     }
 
-    private static short[] decodeOpusToStereoPcm(Pack pack, Pack.Entry entry, int expectedFrames) throws Exception {
+    private void decodeOne(String stemKey, int expectedFrames, Map<String, short[]> decoded) {
+        try {
+            byte[] opus = pack.read(stemKey);
+            if (released) return;
+            short[] pcm = decodeOpusBytes(opus, expectedFrames);
+            if (!released && pcm != null) {
+                decoded.put(stemKey, pcm);
+            }
+        } catch (Exception e) {
+            AppLog.d("ScoreMixPlayer stem decode failed (" + stemKey + "): " + e);
+        } finally {
+            decodedCount.incrementAndGet();
+        }
+    }
+
+    private static final class ByteArraySource extends MediaDataSource {
+        private final byte[] data;
+
+        ByteArraySource(byte[] data) {
+            this.data = data;
+        }
+
+        @Override
+        public int readAt(long position, byte[] buffer, int offset, int size) {
+            if (position >= data.length) return -1;
+            int avail = (int) Math.min(size, data.length - position);
+            System.arraycopy(data, (int) position, buffer, offset, avail);
+            return avail;
+        }
+
+        @Override
+        public long getSize() {
+            return data.length;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    private short[] decodeOpusBytes(byte[] opusBytes, int expectedFrames) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec codec = null;
         try {
-            ex.setDataSource(pack.fd(), entry.offset, entry.length);
+            ex.setDataSource(new ByteArraySource(opusBytes));
             if (ex.getTrackCount() <= 0) return new short[0];
             ex.selectTrack(0);
             MediaFormat fmt = ex.getTrackFormat(0);
@@ -118,11 +196,15 @@ final class ScoreMixPlayer implements Episodes.Player {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inputDone = false;
             boolean outputDone = false;
+            int staleAfterEos = 0;
+            int idleLoops = 0;
 
-            while (!outputDone) {
+            while (!outputDone && !released) {
+                boolean progressed = false;
                 if (!inputDone) {
                     int inIdx = codec.dequeueInputBuffer(10000);
                     if (inIdx >= 0) {
+                        progressed = true;
                         ByteBuffer inBuf = codec.getInputBuffer(inIdx);
                         int n = ex.readSampleData(inBuf, 0);
                         if (n < 0) {
@@ -137,6 +219,8 @@ final class ScoreMixPlayer implements Episodes.Player {
                 }
                 int outIdx = codec.dequeueOutputBuffer(info, 10000);
                 if (outIdx >= 0) {
+                    progressed = true;
+                    staleAfterEos = 0;
                     if (info.size > 0) {
                         ByteBuffer ob = codec.getOutputBuffer(outIdx);
                         if (ob != null) {
@@ -166,14 +250,19 @@ final class ScoreMixPlayer implements Episodes.Player {
                         outputDone = true;
                     }
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    progressed = true;
                     MediaFormat ofmt = codec.getOutputFormat();
                     if (ofmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                     }
+                } else if (inputDone) {
+                    // Guard against decoders that omit EOS flag after flushing last Opus frame
+                    if (++staleAfterEos > 40) break;
                 }
+                if (progressed) idleLoops = 0;
+                else if (++idleLoops > 200) break;
             }
 
-            // Match expectedFrames (trim/pad) so loops stay sample-accurate with awc_score.py
             int wantSamples = expectedFrames > 0 ? expectedFrames * 2 : outLen;
             if (outLen != wantSamples) {
                 return Arrays.copyOf(out, wantSamples);

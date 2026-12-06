@@ -807,6 +807,14 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
         return episodes == null ? 0 : episodes.duration();
     }
 
+    int mixDone() {
+        return episodes == null ? 0 : episodes.loadingDone();
+    }
+
+    int mixTotal() {
+        return episodes == null ? 0 : episodes.loadingTotal();
+    }
+
     /** The pieces of the score are music: each starts at its beginning. */
     private static final Episodes.Memory FROM_THE_START = new Episodes.Memory() {
         @Override
