@@ -79,6 +79,9 @@ internal class RadioBridgePlayer(
 
     private var cachedArtBitmap: Bitmap? = null
     private var cachedArtBytes: ByteArray? = null
+    private var lastMetaKey: String? = null
+    private var lastMetaArtwork: Bitmap? = null
+    private var lastActiveMeta: MediaMetadata? = null
 
     private fun encodeArtwork(bmp: Bitmap?): ByteArray? {
         if (bmp == null) return null
@@ -89,6 +92,57 @@ internal class RadioBridgePlayer(
         cachedArtBitmap = bmp
         cachedArtBytes = bytes
         return bytes
+    }
+
+    /**
+     * Reuse the exact same MediaMetadata instance across STATE_BUFFERING -> STATE_READY transitions
+     * when no metadata field changed (Bundle.equals uses reference equality, so rebuilding it every
+     * time would force redundant MediaMetadata publishes and trigger Bluetooth AVRCP sync timeouts).
+     */
+    private fun stableActiveMeta(snap: Snapshot): MediaMetadata {
+        val displayTitle = snap.title.ifEmpty { snap.label.ifEmpty { snap.stationName } }
+        val displayArtist = if (snap.isPodcast) snap.stationName else snap.artist.ifEmpty { snap.stationName }
+        val album = snap.label.ifEmpty { snap.stationName }
+        val activeSubtitle = when {
+            !snap.isOnDemand -> if (snap.artist.isEmpty()) snap.stationName else "${snap.artist} • ${snap.stationName}"
+            snap.isPodcast -> if (snap.artist.isEmpty()) snap.stationName else "${snap.stationName} • ${snap.artist}"
+            else -> "${snap.artist} • ${snap.label}"
+        }
+        val key = "${snap.mediaId}\u0000$displayTitle\u0000$displayArtist\u0000$album\u0000$activeSubtitle\u0000${snap.isOnDemand}\u0000${snap.stemNames.size}\u0000${snap.partStarts?.size ?: 0}"
+        val prev = lastActiveMeta
+        if (prev != null && key == lastMetaKey && snap.artwork === lastMetaArtwork) {
+            return prev
+        }
+        val artBytes = encodeArtwork(snap.artwork)
+        val activeExtras = Bundle().apply {
+            putBoolean(EXTRA_IS_LIVE_RADIO, !snap.isOnDemand)
+            if (snap.stemNames.isNotEmpty()) {
+                putStringArrayList(EXTRA_STEM_NAMES, ArrayList(snap.stemNames))
+            }
+            if (snap.partStarts != null && snap.partTitles != null) {
+                putDoubleArray(EXTRA_PART_STARTS, snap.partStarts)
+                putStringArray(EXTRA_PART_TITLES, snap.partTitles)
+            }
+        }
+        val built = MediaMetadata.Builder()
+            .setTitle(displayTitle)
+            .setArtist(displayArtist)
+            .setAlbumTitle(album)
+            .setDisplayTitle(displayTitle)
+            .setSubtitle(activeSubtitle)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setExtras(activeExtras)
+            .apply {
+                if (artBytes != null) {
+                    setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+            }
+            .build()
+        lastMetaKey = key
+        lastMetaArtwork = snap.artwork
+        lastActiveMeta = built
+        return built
     }
 
     fun notifyStateChanged() {
@@ -136,39 +190,7 @@ internal class RadioBridgePlayer(
             cmdBuilder.addAll(Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE)
         }
 
-        val artBytes = encodeArtwork(snap.artwork)
-        val activeExtras = Bundle().apply {
-            putBoolean(EXTRA_IS_LIVE_RADIO, !snap.isOnDemand)
-            if (snap.stemNames.isNotEmpty()) {
-                putStringArrayList(EXTRA_STEM_NAMES, ArrayList(snap.stemNames))
-            }
-            if (snap.partStarts != null && snap.partTitles != null) {
-                putDoubleArray(EXTRA_PART_STARTS, snap.partStarts)
-                putStringArray(EXTRA_PART_TITLES, snap.partTitles)
-            }
-        }
-
-        val activeSubtitle = when {
-            !snap.isOnDemand -> if (snap.artist.isEmpty()) snap.stationName else "${snap.artist} • ${snap.stationName}"
-            snap.isPodcast -> if (snap.artist.isEmpty()) snap.stationName else "${snap.stationName} • ${snap.artist}"
-            else -> "${snap.artist} • ${snap.label}"
-        }
-
-        val activeMeta = MediaMetadata.Builder()
-            .setTitle(snap.title.ifEmpty { snap.label.ifEmpty { snap.stationName } })
-            .setArtist(if (snap.isPodcast) snap.stationName else snap.artist.ifEmpty { snap.stationName })
-            .setAlbumTitle(snap.label.ifEmpty { snap.stationName })
-            .setDisplayTitle(snap.title.ifEmpty { snap.label.ifEmpty { snap.stationName } })
-            .setSubtitle(activeSubtitle)
-            .setIsBrowsable(false)
-            .setIsPlayable(true)
-            .setExtras(activeExtras)
-            .apply {
-                if (artBytes != null) {
-                    setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                }
-            }
-            .build()
+        val activeMeta = stableActiveMeta(snap)
 
         val playlist = ArrayList<MediaItemData>(snap.queue.size.coerceAtLeast(1))
         val activeIdx = if (snap.queue.isNotEmpty()) {

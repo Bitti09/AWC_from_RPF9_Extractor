@@ -21,9 +21,10 @@ import kotlin.math.roundToLong
 
 /**
  * Real-time on-device 32-bit float stem mixer for interactive score pieces (implements Episodes.Player).
- * - Parallel 4-thread MediaExtractor + MediaCodec Opus decoding (16-bit or optional 32-bit float)
+ * - Parallel 4-thread MediaExtractor + reusable per-worker MediaCodec Opus decoders (16-bit or 32-bit float)
+ * - Off-heap direct ByteBuffer stem PCM storage (avoids 256 MB ART heap OOMs)
  * - 32-bit float AudioTrack (ENCODING_PCM_FLOAT) with AudioConfig pure-stereo & Bit-Perfect USB DAC
- * - Hardware-ramped AudioTrack.setVolume() and Process.THREAD_PRIORITY_AUDIO render thread
+ * - Thread-safe AudioTrack teardown inside the render thread's finally block (no STATE_UNINITIALIZED write race)
  * - Supports live per-stem Mute / Solo (for SCORE_MIX >= 8 stem names)
  */
 internal class ScoreMixPlayer(
@@ -72,21 +73,32 @@ internal class ScoreMixPlayer(
     private fun prepareStems() {
         var pool: ExecutorService? = null
         try {
-            val wanted = mix.uniqueStems()
+            val wanted = mix.uniqueStems().entries.toList()
             val decoded = ConcurrentHashMap<String, ScoreMix.Stem>(wanted.size * 2)
             val workers = max(1, min(4, min(wanted.size, Runtime.getRuntime().availableProcessors())))
-            if (workers == 1) {
-                for ((key, exp) in wanted) {
-                    if (released) return
-                    decodeOne(key, exp, decoded)
+            val nextIdx = AtomicInteger(0)
+
+            val workerLoop = Runnable {
+                val decoder = ReusableOpusDecoder()
+                try {
+                    while (!released) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= wanted.size) break
+                        val (key, exp) = wanted[idx]
+                        decodeOne(decoder, key, exp, decoded)
+                    }
+                } finally {
+                    decoder.release()
                 }
+            }
+
+            if (workers == 1) {
+                workerLoop.run()
             } else {
                 pool = Executors.newFixedThreadPool(workers)
-                val futures = ArrayList<Future<*>>(wanted.size)
-                for ((key, exp) in wanted) {
-                    futures.add(pool.submit {
-                        if (!released) decodeOne(key, exp, decoded)
-                    })
+                val futures = ArrayList<Future<*>>(workers)
+                for (w in 0 until workers) {
+                    futures.add(pool.submit(workerLoop))
                 }
                 for (f in futures) {
                     if (released) return
@@ -145,11 +157,16 @@ internal class ScoreMixPlayer(
         }
     }
 
-    private fun decodeOne(stemKey: String, expectedFrames: Int, decoded: MutableMap<String, ScoreMix.Stem>) {
+    private fun decodeOne(
+        decoder: ReusableOpusDecoder,
+        stemKey: String,
+        expectedFrames: Int,
+        decoded: MutableMap<String, ScoreMix.Stem>
+    ) {
         try {
             val opus = pack.read(stemKey)
             if (released) return
-            val stem = decodeOpusBytes(opus, expectedFrames)
+            val stem = decoder.decode(opus, expectedFrames)
             if (!released && stem.frames > 0) {
                 decoded[stemKey] = stem
             }
@@ -182,164 +199,226 @@ internal class ScoreMixPlayer(
         return next
     }
 
-    private fun decodeOpusBytes(opusBytes: ByteArray, expectedFrames: Int): ScoreMix.Stem {
-        val ex = MediaExtractor()
-        var codec: MediaCodec? = null
-        try {
-            ex.setDataSource(ByteArraySource(opusBytes))
-            if (ex.trackCount <= 0) return ScoreMix.Stem.EMPTY
-            ex.selectTrack(0)
-            var fmt = ex.getTrackFormat(0)
-            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return ScoreMix.Stem.EMPTY
-            var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            } else 2
-            codec = MediaCodec.createDecoderByType(mime)
+    /**
+     * Per-worker reusable MediaCodec decoder. Keeps a single codec instance alive across all stems
+     * of the same (mime, sampleRate, channels) format, flushing and queueing OpusHead CSD between clips
+     * to avoid 30+ codec allocations and MediaResourceManager reclamation.
+     */
+    private inner class ReusableOpusDecoder {
+        private var codec: MediaCodec? = null
+        private var configuredMime: String? = null
+        private var configuredRate: Int = 0
+        private var configuredChannels: Int = 0
+        private var pcmEncoding: Int = AudioFormat.ENCODING_PCM_16BIT
+
+        private fun prepareCodec(ex: MediaExtractor, fmt: MediaFormat, mime: String, rate: Int, ch: Int): MediaCodec {
+            val existing = codec
+            if (existing != null && mime == configuredMime && rate == configuredRate && ch == configuredChannels) {
+                try {
+                    existing.flush()
+                    // Re-submit CSD buffers (OpusHead, pre-skip, seek pre-roll) after flush
+                    for (csdKey in arrayOf("csd-0", "csd-1", "csd-2")) {
+                        val csd = fmt.getByteBuffer(csdKey) ?: continue
+                        val inIdx = existing.dequeueInputBuffer(10000)
+                        if (inIdx >= 0) {
+                            val inBuf = existing.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                inBuf.clear()
+                                val dup = csd.duplicate()
+                                dup.rewind()
+                                val len = dup.remaining()
+                                inBuf.put(dup)
+                                existing.queueInputBuffer(inIdx, 0, len, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                            }
+                        }
+                    }
+                    return existing
+                } catch (_: RuntimeException) {
+                    release()
+                }
+            } else {
+                release()
+            }
+
+            var c = MediaCodec.createDecoderByType(mime)
             if (floatDecode) {
                 fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
                 try {
-                    codec.configure(fmt, null, null, 0)
+                    c.configure(fmt, null, null, 0)
                 } catch (_: RuntimeException) {
-                    codec.release()
-                    codec = MediaCodec.createDecoderByType(mime)
-                    fmt = ex.getTrackFormat(0)
-                    codec.configure(fmt, null, null, 0)
+                    c.release()
+                    c = MediaCodec.createDecoderByType(mime)
+                    val freshFmt = ex.getTrackFormat(0)
+                    c.configure(freshFmt, null, null, 0)
                 }
             } else {
-                codec.configure(fmt, null, null, 0)
+                c.configure(fmt, null, null, 0)
             }
-            codec.start()
-
-            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            c.start()
+            pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             try {
-                val initOut = codec.outputFormat
+                val initOut = c.outputFormat
                 if (initOut.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                     pcmEncoding = initOut.getInteger(MediaFormat.KEY_PCM_ENCODING)
                 }
             } catch (_: RuntimeException) {
             }
+            codec = c
+            configuredMime = mime
+            configuredRate = rate
+            configuredChannels = ch
+            return c
+        }
 
-            val isFloat = { pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT }
-            var bps = if (isFloat()) 4 else 2
-            val initSamples = max(if (expectedFrames > 0) expectedFrames * 2 else 96000, 16384)
-            var direct = ByteBuffer.allocateDirect(initSamples * bps).order(ByteOrder.LITTLE_ENDIAN)
-            var outSamples = 0
+        fun decode(opusBytes: ByteArray, expectedFrames: Int): ScoreMix.Stem {
+            val ex = MediaExtractor()
+            try {
+                ex.setDataSource(ByteArraySource(opusBytes))
+                if (ex.trackCount <= 0) return ScoreMix.Stem.EMPTY
+                ex.selectTrack(0)
+                val fmt = ex.getTrackFormat(0)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return ScoreMix.Stem.EMPTY
+                val rate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else ScoreMix.RATE
+                var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else 2
 
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var staleAfterEos = 0
-            var idleLoops = 0
+                val c = prepareCodec(ex, fmt, mime, rate, channels)
+                val isFloat = { pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT }
+                var bps = if (isFloat()) 4 else 2
+                val initSamples = max(if (expectedFrames > 0) expectedFrames * 2 else 96000, 16384)
+                var direct = ByteBuffer.allocateDirect(initSamples * bps).order(ByteOrder.LITTLE_ENDIAN)
+                var outSamples = 0
 
-            while (!outputDone && !released) {
-                var progressed = false
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(10000)
-                    if (inIdx >= 0) {
-                        progressed = true
-                        val inBuf = codec.getInputBuffer(inIdx)
-                        val n = if (inBuf != null) ex.readSampleData(inBuf, 0) else -1
-                        if (n < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            val pts = ex.sampleTime
-                            codec.queueInputBuffer(inIdx, 0, n, if (pts < 0) 0 else pts, 0)
-                            ex.advance()
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                var staleAfterEos = 0
+                var idleLoops = 0
+
+                while (!outputDone && !released) {
+                    var progressed = false
+                    if (!inputDone) {
+                        val inIdx = c.dequeueInputBuffer(10000)
+                        if (inIdx >= 0) {
+                            progressed = true
+                            val inBuf = c.getInputBuffer(inIdx)
+                            val n = if (inBuf != null) ex.readSampleData(inBuf, 0) else -1
+                            if (n < 0) {
+                                c.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val pts = ex.sampleTime
+                                c.queueInputBuffer(inIdx, 0, n, if (pts < 0) 0 else pts, 0)
+                                ex.advance()
+                            }
                         }
                     }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 10000)
-                if (outIdx >= 0) {
-                    progressed = true
-                    staleAfterEos = 0
-                    if (info.size > 0) {
-                        val ob = codec.getOutputBuffer(outIdx)
-                        if (ob != null) {
-                            ob.position(info.offset)
-                            ob.limit(info.offset + info.size)
-                            ob.order(ByteOrder.LITTLE_ENDIAN)
-                            val floatNow = isFloat()
-                            bps = if (floatNow) 4 else 2
-                            val rawSamples = info.size / bps
-                            val stereoSamples = if (channels == 1) rawSamples * 2 else rawSamples
-                            val needBytes = (outSamples + stereoSamples) * bps
-                            if (needBytes > direct.capacity()) {
-                                direct = growDirect(direct, needBytes)
-                            }
-                            if (channels == 1) {
-                                if (floatNow) {
-                                    for (i in 0 until rawSamples) {
-                                        val s = ob.float
-                                        direct.putFloat(s)
-                                        direct.putFloat(s)
+                    val outIdx = c.dequeueOutputBuffer(info, 10000)
+                    if (outIdx >= 0) {
+                        progressed = true
+                        staleAfterEos = 0
+                        if (info.size > 0) {
+                            val ob = c.getOutputBuffer(outIdx)
+                            if (ob != null) {
+                                ob.position(info.offset)
+                                ob.limit(info.offset + info.size)
+                                ob.order(ByteOrder.LITTLE_ENDIAN)
+                                val floatNow = isFloat()
+                                bps = if (floatNow) 4 else 2
+                                val rawSamples = info.size / bps
+                                val stereoSamples = if (channels == 1) rawSamples * 2 else rawSamples
+                                val needBytes = (outSamples + stereoSamples) * bps
+                                if (needBytes > direct.capacity()) {
+                                    direct = growDirect(direct, needBytes)
+                                }
+                                if (channels == 1) {
+                                    if (floatNow) {
+                                        for (i in 0 until rawSamples) {
+                                            val s = ob.float
+                                            direct.putFloat(s)
+                                            direct.putFloat(s)
+                                        }
+                                    } else {
+                                        for (i in 0 until rawSamples) {
+                                            val s = ob.short
+                                            direct.putShort(s)
+                                            direct.putShort(s)
+                                        }
                                     }
                                 } else {
-                                    for (i in 0 until rawSamples) {
-                                        val s = ob.short
-                                        direct.putShort(s)
-                                        direct.putShort(s)
-                                    }
+                                    direct.put(ob)
+                                }
+                                outSamples += stereoSamples
+                            }
+                        }
+                        c.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        progressed = true
+                        val ofmt = c.outputFormat
+                        if (ofmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (ofmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            val newEnc = ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            if (newEnc != pcmEncoding && outSamples == 0) {
+                                pcmEncoding = newEnc
+                                bps = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+                                val wantBytes = initSamples * bps
+                                if (direct.capacity() < wantBytes) {
+                                    direct = ByteBuffer.allocateDirect(wantBytes).order(ByteOrder.LITTLE_ENDIAN)
                                 }
                             } else {
-                                direct.put(ob)
+                                pcmEncoding = newEnc
                             }
-                            outSamples += stereoSamples
                         }
+                    } else if (inputDone) {
+                        if (++staleAfterEos > 40) break
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true
-                    }
-                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    progressed = true
-                    val ofmt = codec.outputFormat
-                    if (ofmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    }
-                    if (ofmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        val newEnc = ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        if (newEnc != pcmEncoding && outSamples == 0) {
-                            pcmEncoding = newEnc
-                            bps = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                            val wantBytes = initSamples * bps
-                            if (direct.capacity() < wantBytes) {
-                                direct = ByteBuffer.allocateDirect(wantBytes).order(ByteOrder.LITTLE_ENDIAN)
-                            }
-                        } else {
-                            pcmEncoding = newEnc
-                        }
-                    }
-                } else if (inputDone) {
-                    if (++staleAfterEos > 40) break
+                    if (progressed) idleLoops = 0
+                    else if (++idleLoops > 200) break
                 }
-                if (progressed) idleLoops = 0
-                else if (++idleLoops > 200) break
-            }
 
-            if (released || outSamples == 0) return ScoreMix.Stem.EMPTY
-            val floatOut = isFloat()
-            bps = if (floatOut) 4 else 2
-            val wantSamples = if (expectedFrames > 0) expectedFrames * 2 else outSamples
-            val wantBytes = wantSamples * bps
-            if (wantBytes > direct.capacity()) {
-                direct = growDirect(direct, wantBytes)
+                if (released || outSamples == 0) return ScoreMix.Stem.EMPTY
+                val floatOut = isFloat()
+                bps = if (floatOut) 4 else 2
+                val wantSamples = if (expectedFrames > 0) expectedFrames * 2 else outSamples
+                val wantBytes = wantSamples * bps
+                if (wantBytes > direct.capacity()) {
+                    direct = growDirect(direct, wantBytes)
+                }
+                if (direct.position() < wantBytes) {
+                    while (direct.position() < wantBytes) direct.put(0)
+                }
+                return ScoreMix.Stem(direct, floatOut, wantSamples)
+            } catch (e: RuntimeException) {
+                // Force fresh codec on next stem if this one threw
+                release()
+                throw e
+            } finally {
+                try { ex.release() } catch (_: RuntimeException) {}
             }
-            // Zero-pad tail if decoded shorter than expectedFrames
-            if (direct.position() < wantBytes) {
-                while (direct.position() < wantBytes) direct.put(0)
+        }
+
+        fun release() {
+            val c = codec
+            codec = null
+            configuredMime = null
+            configuredRate = 0
+            configuredChannels = 0
+            if (c != null) {
+                try { c.stop() } catch (_: RuntimeException) {}
+                try { c.release() } catch (_: RuntimeException) {}
             }
-            return ScoreMix.Stem(direct, floatOut, wantSamples)
-        } finally {
-            if (codec != null) {
-                try { codec.stop() } catch (_: RuntimeException) {}
-                try { codec.release() } catch (_: RuntimeException) {}
-            }
-            try { ex.release() } catch (_: RuntimeException) {}
         }
     }
 
-    private fun renderLoop() {
+    private fun renderLoop(at: AudioTrack) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         } catch (_: RuntimeException) {
@@ -347,19 +426,17 @@ internal class ScoreMixPlayer(
         val outFloat = FloatArray(CHUNK_FRAMES * 2)
         try {
             while (!released) {
+                if (at.state != AudioTrack.STATE_INITIALIZED) break
                 val sk = pendingSeek
                 if (sk >= 0) {
                     pendingSeek = -1
                     curFrame = sk.coerceIn(0L, mix.totalFrames)
                     finished = false
-                    val at = track
-                    if (at != null) {
-                        try {
-                            at.pause()
-                            at.flush()
-                            if (playing) at.play()
-                        } catch (_: RuntimeException) {
-                        }
+                    try {
+                        at.pause()
+                        at.flush()
+                        if (playing && !released) at.play()
+                    } catch (_: RuntimeException) {
                     }
                 }
 
@@ -377,14 +454,16 @@ internal class ScoreMixPlayer(
 
                 val count = min(CHUNK_FRAMES.toLong(), mix.totalFrames - pos).toInt()
                 val s = stems
-                val at = track
-                if (s == null || at == null || released) break
+                if (s == null || released || at.state != AudioTrack.STATE_INITIALIZED) break
 
                 mix.mixChunkFloat(pos, count, s, outFloat, mutedStems, soloStem)
+                if (released || at.state != AudioTrack.STATE_INITIALIZED) break
                 val written = at.write(outFloat, 0, count * 2, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) {
-                    AppLog.d("ScoreMixPlayer AudioTrack.write error $written")
-                    failed = true
+                    if (!released) {
+                        AppLog.d("ScoreMixPlayer AudioTrack.write error $written")
+                        failed = true
+                    }
                     break
                 }
                 if (pendingSeek < 0) {
@@ -395,6 +474,16 @@ internal class ScoreMixPlayer(
             if (!released) {
                 AppLog.d("ScoreMixPlayer render error: $e")
                 failed = true
+            }
+        } finally {
+            // AudioTrack stop/release happens strictly on the render thread after exiting write()
+            try { at.pause() } catch (_: RuntimeException) {}
+            try { at.flush() } catch (_: RuntimeException) {}
+            try { at.stop() } catch (_: RuntimeException) {}
+            try { at.release() } catch (_: RuntimeException) {}
+            synchronized(stateLock) {
+                if (track === at) track = null
+                if (released) stems = null
             }
         }
     }
@@ -420,7 +509,7 @@ internal class ScoreMixPlayer(
                 return
             }
             if (renderThread == null) {
-                renderThread = Thread(::renderLoop, "ScoreMixRender").apply {
+                renderThread = Thread({ renderLoop(at) }, "ScoreMixRender").apply {
                     isDaemon = true
                     start()
                 }
@@ -457,7 +546,7 @@ internal class ScoreMixPlayer(
                 failed = true
             }
             if (renderThread == null) {
-                renderThread = Thread(::renderLoop, "ScoreMixRender").apply {
+                renderThread = Thread({ renderLoop(at) }, "ScoreMixRender").apply {
                     isDaemon = true
                     start()
                 }
@@ -478,16 +567,32 @@ internal class ScoreMixPlayer(
     }
 
     override fun release() {
+        val threadToJoin: Thread?
         synchronized(stateLock) {
             released = true
             playing = false
             val at = track
+            threadToJoin = renderThread
             if (at != null) {
-                try { at.stop() } catch (_: RuntimeException) {}
-                try { at.release() } catch (_: RuntimeException) {}
-                track = null
+                if (threadToJoin == null) {
+                    // Render thread never started; safe to release directly here
+                    try { at.stop() } catch (_: RuntimeException) {}
+                    try { at.release() } catch (_: RuntimeException) {}
+                    track = null
+                    stems = null
+                } else {
+                    // Pause + flush unblocks WRITE_BLOCKING without uninitializing AudioTrack;
+                    // renderLoop's finally block handles stop() and release() safely.
+                    try { at.pause() } catch (_: RuntimeException) {}
+                    try { at.flush() } catch (_: RuntimeException) {}
+                    threadToJoin.interrupt()
+                }
+            } else {
+                stems = null
             }
-            stems = null
+        }
+        if (threadToJoin != null && Thread.currentThread() !== threadToJoin) {
+            try { threadToJoin.join(250) } catch (_: InterruptedException) {}
         }
         cacheKey?.let { MixCache.cancelPending(it) }
     }
