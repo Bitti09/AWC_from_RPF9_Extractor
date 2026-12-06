@@ -30,6 +30,7 @@ internal object MixCache {
     private const val OPUS_COMPLEXITY = 10
     private const val AAC_BITRATE = 256_000
     private const val CHUNK_FRAMES = 2048
+    private const val MAX_CACHE_BYTES = 512L * 1024 * 1024 // 512 MB LRU cap
 
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val encoder = Executors.newSingleThreadExecutor { r ->
@@ -65,7 +66,10 @@ internal object MixCache {
     fun existing(c: Context, key: String): File? {
         for (ext in arrayOf(".wav", ".ogg", ".m4a")) {
             val f = fileFor(c, key, ext)
-            if (f.isFile && f.length() > 2048) return f
+            if (f.isFile && f.length() > 2048) {
+                f.setLastModified(System.currentTimeMillis())
+                return f
+            }
         }
         return null
     }
@@ -183,6 +187,7 @@ internal object MixCache {
                         tmp.delete()
                     } else {
                         AppLog.d("MixCache: cached ${dst.name} (${formatBytes(dst.length())})")
+                        enforceLruLimit(outDir, dst)
                     }
                 } else {
                     AppLog.d("MixCache: output too small for $key (${tmp?.length() ?: 0} B)")
@@ -194,6 +199,26 @@ internal object MixCache {
             } finally {
                 inFlight.remove(key)
             }
+        }
+    }
+
+    private fun enforceLruLimit(outDir: File, keep: File?) {
+        val files = outDir.listFiles()?.filter { it.isFile && isCacheFile(it.name) } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_CACHE_BYTES) return
+        val sorted = files.sortedBy { it.lastModified() }
+        var evicted = 0
+        for (f in sorted) {
+            if (total <= MAX_CACHE_BYTES) break
+            if (keep != null && f.name == keep.name) continue
+            val len = f.length()
+            if (f.delete()) {
+                total -= len
+                evicted++
+            }
+        }
+        if (evicted > 0) {
+            AppLog.d("MixCache: LRU evicted $evicted old mix(es), now ${formatBytes(total)}")
         }
     }
 

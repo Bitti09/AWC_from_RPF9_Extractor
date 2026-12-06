@@ -8,9 +8,14 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.ScrollView
 import android.widget.TextView
@@ -47,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -176,6 +182,23 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun SettingsScreen() {
+        DisposableEffect(Unit) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    outputLabel = AudioConfig.describeActiveOutput(this@SettingsActivity)
+                    AudioConfig.syncBitPerfectUsb(this@SettingsActivity, AudioAttributes.USAGE_MEDIA)
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    outputLabel = AudioConfig.describeActiveOutput(this@SettingsActivity)
+                }
+            }
+            am?.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+            onDispose {
+                am?.unregisterAudioDeviceCallback(cb)
+            }
+        }
         val night = Color(Ui.NIGHT)
         val surface = Color(Ui.SURFACE)
         val sun = Color(Ui.SUN)
