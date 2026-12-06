@@ -130,13 +130,14 @@ class ScoreWindow(tk.Toplevel):
         ttk.Spinbox(flt, from_=0, to=600, increment=10, width=5, textvariable=self.minsec).pack(side="left")
         self.btn_export_names = ttk.Button(flt, text=tr("score_btn_export_names"), command=self.export_names)
         self.btn_export_names.pack(side="left", padx=(12, 0))
-        ttk.Label(flt, text=tr("score_lbl_branch")).pack(side="left", padx=(12, 4))
-        self.cmb_branch = ttk.Combobox(flt, textvariable=self.branch_var, state="disabled", width=26)
+        self.branch_bar = ttk.Frame(flt)
+        ttk.Label(self.branch_bar, text=tr("score_lbl_branch")).pack(side="left", padx=(12, 4))
+        self.cmb_branch = ttk.Combobox(self.branch_bar, textvariable=self.branch_var, state="disabled", width=26)
         self.cmb_branch.pack(side="left")
         self.cmb_branch.bind("<<ComboboxSelected>>", self._on_branch_select)
-        self.btn_play_branch = ttk.Button(flt, text=tr("score_btn_play_branch"), command=self.play_branch_mix, state="disabled")
+        self.btn_play_branch = ttk.Button(self.branch_bar, text=tr("score_btn_play_branch"), command=self.play_branch_mix, state="disabled")
         self.btn_play_branch.pack(side="left", padx=(6, 0))
-        self.btn_branch_mix = ttk.Button(flt, text=tr("score_btn_branch_mix"), command=self.export_branch_mix, state="disabled")
+        self.btn_branch_mix = ttk.Button(self.branch_bar, text=tr("score_btn_branch_mix"), command=self.export_branch_mix, state="disabled")
         self.btn_branch_mix.pack(side="left", padx=(4, 0))
         self.lbl_count = ttk.Label(flt, text="")
         self.lbl_count.pack(side="right")
@@ -327,7 +328,14 @@ class ScoreWindow(tk.Toplevel):
         return out
 
     def _sync_branch_widgets(self):
-        ok = (not self.busy) and bool(self._branch_list)
+        has_cache = bool(self._mission_cache)
+        if has_cache:
+            if not self.branch_bar.winfo_ismapped():
+                self.branch_bar.pack(side="left", before=self.lbl_count)
+        else:
+            if self.branch_bar.winfo_ismapped():
+                self.branch_bar.pack_forget()
+        ok = has_cache and (not self.busy) and bool(self._branch_list)
         self.cmb_branch.config(state="readonly" if ok else "disabled")
         self.btn_play_branch.config(state="normal" if ok else "disabled")
         self.btn_branch_mix.config(state="normal" if ok else "disabled")
@@ -356,6 +364,7 @@ class ScoreWindow(tk.Toplevel):
             return
         if self._mission_cache is None:
             self._mission_cache = mission.load_cache(self.pieces) or {}
+        self._sync_branch_widgets()
         if not self._mission_cache:
             self._sync_branch_widgets()
             return
@@ -657,6 +666,7 @@ class ScoreWindow(tk.Toplevel):
             self.nodes[subs[key]].append(p)
         if self._mission_cache is None:
             self._mission_cache = mission.load_cache(self.pieces) or {}
+        self._sync_branch_widgets()
         sub_script = {}
         for m in (self._mission_cache.get("missions") or []):
             s = m.get("score_sub") or ""
