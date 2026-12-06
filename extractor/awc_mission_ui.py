@@ -71,7 +71,19 @@ class MissionMixWindow(tk.Toplevel):
 
         self._build()
         theme.style_window(self)
-        if not self.score_pieces:
+        cached = mission.load_cache(self.score_pieces)
+        if cached:
+            self.scripts_dir.set(cached.get("scripts_dir", ""))
+            self.names_file.set(cached.get("names_path", ""))
+            self.scan_result = cached
+            self.missions = cached.get("missions", [])
+            self._fill_missions()
+            self.btn_md.config(state="normal")
+            self.status.config(
+                text=f"Loaded cached scan: {len(self.missions)} music scripts "
+                     f"({cached.get('matched_count', 0)} matched, {cached.get('subgroup_count', 0)} linked)."
+            )
+        elif not self.score_pieces:
             self.status.config(text=tr("score_pick"))
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(120, self._poll)
@@ -428,12 +440,20 @@ class MissionMixWindow(tk.Toplevel):
                 elif kind == "scan_done":
                     self.scan_result = msg[1]
                     self.missions = self.scan_result["missions"]
+                    try:
+                        mission.save_cache(
+                            self.scan_result,
+                            scripts_dir=self.scripts_dir.get().strip(),
+                            names_path=self.names_file.get().strip(),
+                        )
+                    except OSError:
+                        pass
                     self._fill_missions()
                     self._set_busy(False)
                     self.bar["value"] = 1.0
                     self.status.config(
                         text=f"{len(self.missions)} music scripts ({self.scan_result['matched_count']} matched, "
-                             f"{self.scan_result['subgroup_count']} linked to score subgroups)."
+                             f"{self.scan_result['subgroup_count']} linked to score subgroups) — cached."
                     )
                 elif kind == "mix_done":
                     res = msg[1]

@@ -778,6 +778,93 @@ def render_mix(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def cache_file() -> str:
+    """Path to the local Mission Mixes scan cache (%APPDATA%/AWC-Tool/missions.json)."""
+    d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "AWC-Tool")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "missions.json")
+
+
+def save_cache(scan_result: dict, scripts_dir: str = "", names_path: str = "") -> str:
+    """Persist scan_result (without duplicating score.json piece dicts) to missions.json."""
+    compact_missions = []
+    for m in scan_result.get("missions", []):
+        compact_missions.append({
+            "id": m["id"],
+            "name": m["name"],
+            "format": m["format"],
+            "file": m["file"],
+            "functions": m["functions"],
+            "call_sites": m["call_sites"],
+            "hashes": m["hashes"],
+            "matched_events": m["matched_events"],
+            "score_sub": m["score_sub"],
+            "branches": m["branches"],
+        })
+    payload = {
+        "v": 1,
+        "scripts_dir": scripts_dir,
+        "names_path": names_path,
+        "total_indexed": scan_result.get("total_indexed", 0),
+        "total_files": scan_result.get("total_files", 0),
+        "matched_count": scan_result.get("matched_count", 0),
+        "subgroup_count": scan_result.get("subgroup_count", 0),
+        "missions": compact_missions,
+    }
+    path = cache_file()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+def load_cache(pieces: list | None = None) -> dict | None:
+    """Load cached mission scan from missions.json and re-attach score.json pieces."""
+    path = cache_file()
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("v") != 1:
+            return None
+    except (OSError, ValueError):
+        return None
+
+    sub_to_pieces = defaultdict(list)
+    for p in (pieces or []):
+        sub = (p.get("sub") or p.get("group") or "").strip()
+        if sub and p.get("name"):
+            sub_to_pieces[sub].append(p)
+
+    for m in data.get("missions", []):
+        sub = m.get("score_sub") or ""
+        m["pieces"] = sub_to_pieces.get(sub, []) if sub else []
+        if m["pieces"] and not m.get("branches"):
+            m["branches"] = suggest_branches(m["pieces"], m.get("matched_events"))
+    return data
+
+
+def branches_for_subgroup(sub: str, sub_pieces: list, cached_scan: dict | None = None) -> list[dict]:
+    """Return branch presets for a score subgroup (uses cached script events if present, else score.json only)."""
+    if not sub_pieces:
+        return []
+    matched_events = None
+    if cached_scan:
+        # Pick the mission in cached_scan with the most matched events for this subgroup
+        best = None
+        for m in cached_scan.get("missions", []):
+            if (m.get("score_sub") or "") == sub:
+                if best is None or len(m.get("matched_events", [])) > len(best.get("matched_events", [])):
+                    best = m
+        if best is not None:
+            if best.get("branches"):
+                return best["branches"]
+            matched_events = best.get("matched_events")
+    return suggest_branches(sub_pieces, matched_events)
+
+
 def export_markdown(scan_result: dict, out_path: str) -> None:
     """Write a Markdown summary table of matched mission scripts and music events."""
     missions = scan_result.get("missions", [])

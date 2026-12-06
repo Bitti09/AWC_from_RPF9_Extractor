@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from tkinter import filedialog, messagebox, ttk
 
 import awc_core as core
+import awc_mission as mission
 import awc_names as names
 import awc_score as score
 import awc_theme as theme
@@ -94,6 +95,10 @@ class ScoreWindow(tk.Toplevel):
         self.minsec = tk.StringVar(value=str(int(score_min())))
         self.fmt = tk.StringVar(value=tr("score_fmt_opus"))
         self.stems_only = tk.BooleanVar(value=False)
+        self.branch_var = tk.StringVar()
+        self._branch_sub = ""
+        self._branch_list = []
+        self._mission_cache = None
         self._build()
         theme.style_window(self)
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -125,6 +130,11 @@ class ScoreWindow(tk.Toplevel):
         ttk.Spinbox(flt, from_=0, to=600, increment=10, width=5, textvariable=self.minsec).pack(side="left")
         self.btn_export_names = ttk.Button(flt, text=tr("score_btn_export_names"), command=self.export_names)
         self.btn_export_names.pack(side="left", padx=(12, 0))
+        ttk.Label(flt, text=tr("score_lbl_branch")).pack(side="left", padx=(12, 4))
+        self.cmb_branch = ttk.Combobox(flt, textvariable=self.branch_var, state="disabled", width=26)
+        self.cmb_branch.pack(side="left")
+        self.btn_branch_mix = ttk.Button(flt, text=tr("score_btn_branch_mix"), command=self.export_branch_mix, state="disabled")
+        self.btn_branch_mix.pack(side="left", padx=(6, 0))
         self.lbl_count = ttk.Label(flt, text="")
         self.lbl_count.pack(side="right")
         for var in (self.search, self.minsec):
@@ -258,6 +268,7 @@ class ScoreWindow(tk.Toplevel):
             w.config(state="disabled" if busy else "normal")
         self.cmb_fmt.config(state="disabled" if busy else "readonly")
         self._sync_fmt_widgets()
+        self._sync_branch_widgets()
         self.btn_play.config(state="normal" if self.pieces else "disabled")
         self.btn_cancel.config(state="normal" if busy else "disabled")
 
@@ -312,12 +323,93 @@ class ScoreWindow(tk.Toplevel):
                 out.append(p)
         return out
 
+    def _sync_branch_widgets(self):
+        ok = (not self.busy) and bool(self._branch_list)
+        self.cmb_branch.config(state="readonly" if ok else "disabled")
+        self.btn_branch_mix.config(state="normal" if ok else "disabled")
+
+    def _update_branches_for_selection(self, sel):
+        self._branch_sub = ""
+        self._branch_list = []
+        self.cmb_branch["values"] = []
+        self.branch_var.set("")
+        if not sel:
+            self._sync_branch_widgets()
+            return
+        row = sel[0]
+        row_pieces = self.nodes.get(row) or []
+        if not row_pieces:
+            self._sync_branch_widgets()
+            return
+        subs = {p.get("sub") for p in row_pieces if p.get("sub")}
+        if len(subs) != 1:
+            self._sync_branch_widgets()
+            return
+        sub = next(iter(subs))
+        sub_pieces = [p for p in self.pieces if p.get("sub") == sub]
+        if len(sub_pieces) < 2:
+            self._sync_branch_widgets()
+            return
+        if self._mission_cache is None:
+            self._mission_cache = mission.load_cache(self.pieces) or {}
+        branches = mission.branches_for_subgroup(sub, sub_pieces, self._mission_cache or None)
+        if branches:
+            self._branch_sub = sub
+            self._branch_list = branches
+            self.cmb_branch["values"] = [b["label"] for b in branches]
+            self.cmb_branch.current(0)
+        self._sync_branch_widgets()
+
+    def export_branch_mix(self):
+        if not self._branch_list or not self._branch_sub:
+            return
+        idx = self.cmb_branch.current()
+        if not (0 <= idx < len(self._branch_list)):
+            return
+        br = self._branch_list[idx]
+        if not self.app.ffmpeg:
+            messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
+            return
+        base_name = safe("%s_%s" % (self._branch_sub, br["label"]))
+        out_path = filedialog.asksaveasfilename(
+            parent=self,
+            title=tr("score_btn_branch_mix"),
+            defaultextension=".opus",
+            initialfile=base_name + ".opus",
+            filetypes=[("Ogg Opus", "*.opus"), (tr("ft_all"), "*.*")],
+        )
+        if not out_path:
+            return
+        path = self.archive.get().strip()
+        pieces_by_name = {p["name"]: p for p in self.pieces if p.get("name")}
+        seq = list(br["items"])
+        title = "%s — %s" % (self._branch_sub, br["label"])
+        album = self._branch_sub
+        ffmpeg = self.app.ffmpeg
+
+        def job():
+            res = mission.render_mix(
+                path,
+                pieces_by_name,
+                seq,
+                out_path,
+                title=title,
+                album=album,
+                ffmpeg=ffmpeg,
+                on_progress=lambda frac, msg: self.q.put(("packs", frac, msg)),
+                cancel=self.cancel,
+            )
+            self.q.put(("done", tr("mm_saved_mix", dur=clock(res["duration_sec"]), ch=res["chapters"], path=res["path"])))
+
+        self._work(job)
+
     def _on_select(self, _e=None):
         self.stream_tree.delete(*self.stream_tree.get_children())
         self.stream_rows.clear()
         self.btn_play_stem.config(state="disabled")
         self.btn_save_stem.config(state="disabled")
         sel = self.tree.selection()
+        self._update_branches_for_selection(sel)
         if not sel or self.tree.get_children(sel[0]):
             self.lbl_det.config(text=tr("score_det_empty"))
             return
