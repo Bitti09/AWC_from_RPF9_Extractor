@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -44,6 +45,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,6 +173,7 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
         autoUpdate = Updates.automatic(this)
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun SettingsScreen() {
         val night = Color(Ui.NIGHT)
@@ -296,15 +299,21 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
                             Text(getString(R.string.crossfade_length), color = text, fontSize = 15.sp)
                             Text(getString(R.string.seconds_short, fadeSec), color = sun, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         }
+                        val sliderState = rememberSliderState(
+                            fadeSec.toFloat(),
+                            RadioService.FADE_MAX - 2,
+                            1f..RadioService.FADE_MAX.toFloat()
+                        )
                         Slider(
-                            value = fadeSec.toFloat(),
-                            onValueChange = { fadeSec = it.roundToInt().coerceIn(1, RadioService.FADE_MAX) },
+                            state = sliderState,
+                            onValueChange = {
+                                sliderState.value = it
+                                fadeSec = it.roundToInt().coerceIn(1, RadioService.FADE_MAX)
+                            },
                             onValueChangeFinished = {
                                 prefs.edit().putInt(RadioService.PREF_FADE_SEC, fadeSec).apply()
                             },
                             enabled = fadeOn,
-                            valueRange = 1f..RadioService.FADE_MAX.toFloat(),
-                            steps = RadioService.FADE_MAX - 2,
                             colors = SliderDefaults.colors(
                                 thumbColor = sun,
                                 activeTrackColor = sun,
