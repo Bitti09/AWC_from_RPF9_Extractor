@@ -20,6 +20,7 @@ final class Library {
         boolean music;                     // a queue of songs played on demand (see Music); songs are its songs
         List<Music.Song> entries;          // ... and where each of them comes from
         private java.util.Map<String, Pack> packs;                 // ... and the file each one lies in
+        private java.util.Map<String, ScoreMix> mixes;             // live-mixed interactive score recipes, by track key
         final List<Schedule.Track> songs = new ArrayList<>();
         final List<Schedule.Track> jingles = new ArrayList<>();
         final List<Schedule.Track> ads = new ArrayList<>();
@@ -79,6 +80,10 @@ final class Library {
             Pack own = packs == null ? null : packs.get(t.key);
             if (own != null) return own;
             return newsPack != null && pack.entry("t/" + t.key) == null ? newsPack : pack;
+        }
+
+        ScoreMix mixOf(Schedule.Track t) {
+            return mixes == null || t == null ? null : mixes.get(t.key);
         }
 
         /** Whose picture the i-th recording wears: in a queue the station or playlist it comes from. */
@@ -174,7 +179,7 @@ final class Library {
         }
     }
 
-    /** The score of a pack: [{"name", "group", "pieces": [{"k", "g", "t", "s"}]}], the pieces in their order. */
+    /** The score of a pack: [{"name", "group", "pieces": [{"k", "g", "t", "s", "mix"?}]}], the pieces in their order. */
     static void parseScores(JSONArray arr, List<Station> out) throws Exception {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
@@ -182,7 +187,14 @@ final class Library {
             JSONArray pieces = o.getJSONArray("pieces");
             for (int j = 0; j < pieces.length(); j++) {
                 JSONObject p = pieces.getJSONObject(j);                  // "artist": the sub group, e.g. a mission
-                group.songs.add(new Schedule.Track(p.getString("k"), p.optString("t", ""), p.optString("g", ""), p.getDouble("s")));
+                String key = p.getString("k");
+                double sec = p.getDouble("s");
+                group.songs.add(new Schedule.Track(key, p.optString("t", ""), p.optString("g", ""), sec));
+                JSONArray mixArr = p.optJSONArray("mix");
+                if (mixArr != null && mixArr.length() > 0) {
+                    if (group.mixes == null) group.mixes = new java.util.HashMap<>();
+                    group.mixes.put(key, ScoreMix.parse(sec, mixArr));
+                }
             }
             if (!group.songs.isEmpty()) out.add(group);
         }

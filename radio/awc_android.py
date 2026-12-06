@@ -73,7 +73,7 @@ NEWS_NAME = "News"
 SCORE_NAMES = {"openworld": "Open World", "mission": "Missions", "compound": "Compounds", "activity": "Activities",
                "places": "Places", "menu": "Menu and Loading Screens"}
 SCORE_MIN = 0.0                             # include all score pieces regardless of length
-SCORE_MIX = 6                               # raise when awc_score.render() sounds different: the packs are made anew
+SCORE_MIX = 7                               # raise when awc_score.render() or pack layout changes: the packs are made anew
 BYTES_PER_SEC = 16200                       # the game's Opus streams are about 129 kbit/s
 SCORE_BYTES_PER_SEC = 24500                 # mixed score pieces are encoded at 192 kbit/s
 
@@ -499,58 +499,43 @@ def _chunk_score_pieces(pieces, max_pcm_bytes=600_000_000):
 
 
 def _write_score(writer, pieces, min_sec, rpf, work, cancel, step, stage_dir=None):
-    """Mix the pieces of a score group and add them to the pack. Returns {file key: length} of those added: a piece
-    that turns out shorter than min_sec (mostly silence) is left out. Uses chunked clip pre-decoding, ProcessPoolExecutor
-    (zero GIL contention), and resumable staging in `stage_dir`."""
+    """Write a score group to the pack: copy/menu/places pieces as finished Ogg Opus tracks (t/s_<id>),
+    and interactive pieces as deduplicated raw Ogg Opus stems (s/<pos_hex>) + compact timeline recipes
+    for real-time on-device mixing in ScoreMixPlayer. Returns (lengths, mixes)."""
     import awc_score  # noqa: PLC0415
-    ffmpeg = find_ffmpeg()
-    if not ffmpeg:
-        raise ExportError("FFmpeg is needed to mix the score")
 
     stage = stage_dir or work
     os.makedirs(stage, exist_ok=True)
     lengths = {}
-    todo = []
-    for piece in pieces:
-        if cancel.is_set():
-            raise Cancelled()
-        key = "s_" + piece["id"]
-        dst = os.path.join(stage, key + ".opus")
-        len_f = os.path.join(stage, key + ".len")
-        if os.path.isfile(dst) and os.path.isfile(len_f):
-            try:
-                seconds = float(open(len_f, "r", encoding="utf-8").read().strip())
-                if seconds >= min_sec:
-                    writer.add_file("t/" + key, dst)
-                    lengths[key] = round(seconds, 2)
-                step()
-                continue
-            except (OSError, ValueError):
-                pass
-        todo.append(piece)
+    mixes = {}
 
-    if not todo:
-        return lengths
+    copy_pieces = [p for p in pieces if p.get("copy")]
+    mix_pieces = [p for p in pieces if not p.get("copy")]
 
-    copy_pieces = [p for p in todo if p.get("copy")]
-    mix_pieces = [p for p in todo if not p.get("copy")]
-    workers = awc_score.worker_count()
+    # 1) Copy/places/menu pieces (1:1 Opus copy or light FFmpeg for multi-layer menu tracks)
+    if copy_pieces:
+        ffmpeg = find_ffmpeg()
+        workers = awc_score.worker_count()
+        todo_copy = []
+        for piece in copy_pieces:
+            if cancel.is_set():
+                raise Cancelled()
+            key = "s_" + piece["id"]
+            dst = os.path.join(stage, key + ".opus")
+            len_f = os.path.join(stage, key + ".len")
+            if os.path.isfile(dst) and os.path.isfile(len_f):
+                try:
+                    seconds = float(open(len_f, "r", encoding="utf-8").read().strip())
+                    if seconds >= min_sec:
+                        writer.add_file("t/" + key, dst)
+                        lengths[key] = round(seconds, 2)
+                    step()
+                    continue
+                except (OSError, ValueError):
+                    pass
+            todo_copy.append(piece)
 
-    def record_done(piece_id, dst, seconds):
-        key = "s_" + piece_id
-        try:
-            with open(os.path.join(stage, key + ".len"), "w", encoding="utf-8") as lf:
-                lf.write("%.4f" % seconds)
-        except OSError:
-            pass
-        if seconds >= min_sec:
-            writer.add_file("t/" + key, dst)
-            lengths[key] = round(seconds, 2)
-        step()
-
-    try:
-        # 1) Copy/places/menu pieces (fast I/O / light FFmpeg)
-        if copy_pieces:
+        if todo_copy:
             def mix_copy(piece):
                 if cancel.is_set():
                     return None
@@ -559,55 +544,92 @@ def _write_score(writer, pieces, min_sec, rpf, work, cancel, step, stage_dir=Non
                                        tags={"TITLE": piece["title"], "ALBUM": piece["sub"]}, check_space=False)
                 return piece["id"], dst, sec
 
-            with ThreadPoolExecutor(max_workers=min(workers, len(copy_pieces))) as pool:
-                futures = [pool.submit(mix_copy, x) for x in copy_pieces]
-                try:
-                    for fu in as_completed(futures):
-                        res = fu.result()
-                        if res:
-                            record_done(*res)
-                except BaseException:
-                    for fu in futures:
-                        fu.cancel()
-                    raise
-
-        # 2) Interactive score pieces: chunk by sub-group -> pre-decode unique clips once -> ProcessPoolExecutor
-        if mix_pieces:
-            chunks = _chunk_score_pieces(mix_pieces)
-            use_proc = not getattr(sys, "frozen", False)
-            pool_cls = ProcessPoolExecutor if use_proc else ThreadPoolExecutor
-            with pool_cls(max_workers=min(workers, max(len(c) for c in chunks))) as pool:
-                for idx_c, chunk in enumerate(chunks):
-                    if cancel.is_set():
-                        raise Cancelled()
-                    pcm_dir = os.path.join(work, "pcm_%d" % idx_c)
+            try:
+                with ThreadPoolExecutor(max_workers=min(workers, len(todo_copy))) as pool:
+                    futures = [pool.submit(mix_copy, x) for x in todo_copy]
                     try:
-                        awc_score.predecode_clips(rpf, chunk, pcm_dir, ffmpeg, cancel=cancel.is_set)
-                        job_args = [
-                            (rpf, p, os.path.join(stage, "s_" + p["id"] + ".opus"), ffmpeg,
-                             {"TITLE": p["title"], "ALBUM": p["sub"]}, awc_score.BITRATE, "opus", pcm_dir)
-                            for p in chunk
-                        ]
-                        futures = [pool.submit(awc_score._render_worker, a) for a in job_args]
-                        try:
-                            for fu in as_completed(futures):
-                                if cancel.is_set():
-                                    raise Cancelled()
-                                pid, dst, sec = fu.result()
-                                record_done(pid, dst, sec)
-                        except BaseException:
-                            for fu in futures:
-                                fu.cancel()
-                            raise
-                    finally:
-                        shutil.rmtree(pcm_dir, ignore_errors=True)
-    except InterruptedError:
-        raise Cancelled() from None
-    except awc_score.ScoreError as e:
-        raise ExportError(str(e)) from None
+                        for fu in as_completed(futures):
+                            res = fu.result()
+                            if res:
+                                pid, dst, seconds = res
+                                key = "s_" + pid
+                                try:
+                                    with open(os.path.join(stage, key + ".len"), "w", encoding="utf-8") as lf:
+                                        lf.write("%.4f" % seconds)
+                                except OSError:
+                                    pass
+                                if seconds >= min_sec:
+                                    writer.add_file("t/" + key, dst)
+                                    lengths[key] = round(seconds, 2)
+                                step()
+                    except BaseException:
+                        for fu in futures:
+                            fu.cancel()
+                        raise
+            except InterruptedError:
+                raise Cancelled() from None
+            except awc_score.ScoreError as e:
+                raise ExportError(str(e)) from None
+
+    # 2) Interactive score pieces: deduplicate raw Opus stems + emit exact timeline recipes (zero FFmpeg!)
+    if mix_pieces:
+        rate = awc_score.RATE
+        unique_stems = {}                                    # pos -> size
+        piece_recipes = []
+        for piece in mix_pieces:
+            if cancel.is_set():
+                raise Cancelled()
+            placed, total = awc_score.timeline(piece["parts"])
+            if not placed or total < min_sec:
+                step()
+                continue
+            clips = []
+            max_end = 0
+            for begin, length, c in sorted(placed, key=lambda x: x[0]):
+                pos, size, stem_frames = int(c[0]), int(c[1]), int(c[2])
+                if size <= 0 or stem_frames <= 0:
+                    continue
+                unique_stems.setdefault(pos, size)
+                start_f = int(round(begin * rate))
+                dur_f = int(round(length * rate))
+                if dur_f <= 0:
+                    continue
+                is_loop = 1 if c[4] else 0
+                raw_hr = c[14] if len(c) >= 15 else 0
+                hr = raw_hr - 65536 if raw_hr >= 32768 else raw_hr
+                gain = round(10.0 ** (-hr / 2000.0), 5)
+                fade_in_f = int(round((c[8] if len(c) >= 10 else 0) * rate / 1000.0))
+                clips.append(["s/%x" % pos, start_f, dur_f, is_loop, gain, fade_in_f, stem_frames])
+                end_f = start_f + (dur_f if is_loop else min(dur_f, stem_frames))
+                if end_f > max_end:
+                    max_end = end_f
+            if clips and max_end > 0:
+                sec = round(max_end / float(rate), 2)
+                if sec >= min_sec:
+                    key = "s_" + piece["id"]
+                    piece_recipes.append((key, sec, clips))
+            step()
+
+        # Extract each unique raw Opus stem ONCE (headroom=0; gain is applied in ScoreMixPlayer)
+        stem_tmp = os.path.join(work, "_stem.opus")
+        with open(rpf, "rb") as rpf_fh:
+            for pos, size in sorted(unique_stems.items()):
+                if cancel.is_set():
+                    raise Cancelled()
+                awc_score._write_stream(rpf_fh, pos, size, stem_tmp, headroom=0)
+                writer.add_file("s/%x" % pos, stem_tmp)
+        try:
+            os.remove(stem_tmp)
+        except OSError:
+            pass
+
+        for key, sec, clips in piece_recipes:
+            lengths[key] = sec
+            mixes[key] = clips
+
     if cancel.is_set():
         raise Cancelled()
-    return lengths
+    return lengths, mixes
 
 
 def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache_dirs=()):
@@ -656,16 +678,24 @@ def export_packs(stations, index, rpf, folder, progress=None, cancel=None, cache
                              t("st_mix" if score else "st_extract", station=name, i=count[0], n=len(jobs[name])))
 
                 try:
-                    lengths = {}
+                    lengths, mixes = {}, {}
                     if score:
-                        lengths = _write_score(writer, stations[name]["pieces"], stations[name].get("min", SCORE_MIN), rpf, work,
-                                               cancel, step, stage_dir=stage_dir)
+                        lengths, mixes = _write_score(writer, stations[name]["pieces"], stations[name].get("min", SCORE_MIN), rpf, work,
+                                                      cancel, step, stage_dir=stage_dir)
                     else:
                         _write_tracks(writer, jobs[name], index, rpf, work, pool, workers, cache_dirs, cancel, step)
                     logo = b"" if score or "news_items" in stations[name] else _logo(name)
                     entry = station_entry(name, stations[name], bool(logo))
-                    if score:                                 # the pieces that are in it, with their real length
-                        entry["pieces"] = [dict(x, s=lengths[x["k"]]) for x in entry["pieces"] if x["k"] in lengths]
+                    if score:                                 # the pieces that are in it, with their real length and optional live mix recipe
+                        out_pieces = []
+                        for x in entry["pieces"]:
+                            if x["k"] not in lengths:
+                                continue
+                            rec = dict(x, s=lengths[x["k"]])
+                            if x["k"] in mixes:
+                                rec["mix"] = mixes[x["k"]]
+                            out_pieces.append(rec)
+                        entry["pieces"] = out_pieces
                     if logo:
                         writer.add_bytes(entry["logo"], logo)
                     meta = {"v": VERSION, "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

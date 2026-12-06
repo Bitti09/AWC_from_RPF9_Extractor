@@ -824,8 +824,11 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
 
     private Episodes newEpisodes(Library.Station p) {
         Episodes.Memory memory = p.score == null && !p.music ? new Heard(this) : FROM_THE_START;
-        Episodes e = new Episodes(p.songs, track -> new PackPlayer(p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA),
-                memory);
+        Episodes e = new Episodes(p.songs, track -> {
+            ScoreMix mix = p.mixOf(track);
+            if (mix != null) return new ScoreMixPlayer(p.packOf(track), mix, AudioAttributes.USAGE_MEDIA);
+            return new PackPlayer(p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA);
+        }, memory);
         if (p.music) e.setRepeat(repeatMode());
         return e;
     }
