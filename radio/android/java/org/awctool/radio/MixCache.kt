@@ -1,7 +1,6 @@
 package org.awctool.radio
 
 import android.content.Context
-import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -177,7 +176,6 @@ internal object MixCache {
         }
         val app = c.applicationContext
         val zeroReencode = AudioConfig.zeroReencodeCache(app)
-        val floatInput = AudioConfig.floatDecode(app)
         val future = encoder.submit {
             val outDir = dir(app)
             outDir.mkdirs()
@@ -197,7 +195,7 @@ internal object MixCache {
                         tmp = File(outDir, "$key.ogg.part")
                         try {
                             AppLog.d("MixCache: encoding Opus $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                            encoded = encodeToFile(mix, stems, tmp, opus = true, preferFloat = floatInput, cancel = cancel) && tmp.isFile && tmp.length() > 2048
+                            encoded = encodeToFile(mix, stems, tmp, opus = true, cancel = cancel) && tmp.isFile && tmp.length() > 2048
                         } catch (e: Exception) {
                             AppLog.d("MixCache Opus encode failed, falling back to AAC ($key): $e")
                             tmp.delete()
@@ -208,7 +206,7 @@ internal object MixCache {
                         ext = ".m4a"
                         tmp = File(outDir, "$key.m4a.part")
                         AppLog.d("MixCache: encoding AAC $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                        encoded = encodeToFile(mix, stems, tmp, opus = false, preferFloat = floatInput, cancel = cancel) && tmp.isFile && tmp.length() > 2048
+                        encoded = encodeToFile(mix, stems, tmp, opus = false, cancel = cancel) && tmp.isFile && tmp.length() > 2048
                     }
                 }
                 if (encoded && !cancel.get() && tmp != null) {
@@ -329,19 +327,16 @@ internal object MixCache {
         stems: Map<String, ScoreMix.Stem>,
         outFile: File,
         opus: Boolean,
-        preferFloat: Boolean,
         cancel: AtomicBoolean
     ): Boolean {
         val mime = if (opus) MediaFormat.MIMETYPE_AUDIO_OPUS else MediaFormat.MIMETYPE_AUDIO_AAC
-        fun baseFormat(): MediaFormat = MediaFormat.createAudioFormat(mime, ScoreMix.RATE, 2).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, if (opus) OPUS_BITRATE else AAC_BITRATE)
-            if (!opus) {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            }
+        val fmt = MediaFormat.createAudioFormat(mime, ScoreMix.RATE, 2)
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, if (opus) OPUS_BITRATE else AAC_BITRATE)
+        if (!opus) {
+            fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         }
 
-        var codec = MediaCodec.createEncoderByType(mime)
-        val fmt = baseFormat()
+        val codec = MediaCodec.createEncoderByType(mime)
         if (opus) {
             val cplx = try {
                 val range = codec.codecInfo.getCapabilitiesForType(mime)?.encoderCapabilities?.complexityRange
@@ -352,42 +347,15 @@ internal object MixCache {
             fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx)
         }
 
-        var useFloat = false
+        // AOSP C2SoftOpusEnc and C2SoftAacEnc only process 16-bit signed PCM input internally
+        // (even if KEY_PCM_ENCODING=FLOAT is passed without error). Use Zero-Reencode WAV for 32-bit float.
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIdx = -1
         var eosDrained = false
         try {
-            if (preferFloat) {
-                fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
-                try {
-                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    useFloat = true
-                } catch (_: RuntimeException) {
-                    codec.release()
-                    codec = MediaCodec.createEncoderByType(mime)
-                    val fallbackFmt = baseFormat()
-                    if (opus && fmt.containsKey(MediaFormat.KEY_COMPLEXITY)) {
-                        fallbackFmt.setInteger(MediaFormat.KEY_COMPLEXITY, fmt.getInteger(MediaFormat.KEY_COMPLEXITY))
-                    }
-                    codec.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    useFloat = false
-                }
-            } else {
-                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            }
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            if (useFloat) {
-                try {
-                    val inFmt = codec.inputFormat
-                    if (inFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                        inFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) != AudioFormat.ENCODING_PCM_FLOAT
-                    ) {
-                        useFloat = false
-                    }
-                } catch (_: RuntimeException) {
-                }
-            }
             val muxFmt = if (opus && Build.VERSION.SDK_INT >= 29) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
             } else {
@@ -396,9 +364,8 @@ internal object MixCache {
             muxer = MediaMuxer(outFile.absolutePath, muxFmt)
 
             val mixBuf = FloatArray(CHUNK_FRAMES * 2)
-            val outPcm = if (useFloat) null else ShortArray(CHUNK_FRAMES * 2)
-            val frameBytes = if (useFloat) 8 else 4
-            val pcmBytes = ByteArray(CHUNK_FRAMES * frameBytes)
+            val outPcm = ShortArray(CHUNK_FRAMES * 2)
+            val pcmBytes = ByteArray(CHUNK_FRAMES * 4)
             val info = MediaCodec.BufferInfo()
 
             var posFrame = 0L
@@ -419,19 +386,13 @@ internal object MixCache {
                             )
                             inputDone = true
                         } else if (inBuf != null) {
-                            val maxFrames = minOf(CHUNK_FRAMES, inBuf.capacity() / frameBytes)
+                            val maxFrames = minOf(CHUNK_FRAMES, inBuf.capacity() / 4)
                             val count = minOf(maxFrames.toLong(), mix.totalFrames - posFrame).toInt()
-                            val nBytes = count * frameBytes
+                            mix.mixChunkPcm16(posFrame, count, stems, mixBuf, outPcm)
+                            val nBytes = count * 4
                             inBuf.clear()
-                            if (useFloat) {
-                                mix.mixChunkFloat(posFrame, count, stems, mixBuf)
-                                ByteBuffer.wrap(pcmBytes, 0, nBytes).order(ByteOrder.LITTLE_ENDIAN)
-                                    .asFloatBuffer().put(mixBuf, 0, count * 2)
-                            } else {
-                                mix.mixChunkPcm16(posFrame, count, stems, mixBuf, outPcm!!)
-                                ByteBuffer.wrap(pcmBytes, 0, nBytes).order(ByteOrder.LITTLE_ENDIAN)
-                                    .asShortBuffer().put(outPcm, 0, count * 2)
-                            }
+                            ByteBuffer.wrap(pcmBytes, 0, nBytes).order(ByteOrder.LITTLE_ENDIAN)
+                                .asShortBuffer().put(outPcm, 0, count * 2)
                             inBuf.put(pcmBytes, 0, nBytes)
                             val ptsUs = posFrame * 1_000_000L / ScoreMix.RATE
                             codec.queueInputBuffer(inIdx, 0, nBytes, ptsUs, 0)
