@@ -388,12 +388,11 @@ class MusicPanel(tk.Frame):
                                                     font=("Segoe UI", 9))
         self.banner.bind("<Configure>", lambda e: self.banner.itemconfigure(self._txt_title, width=max(180, e.width - 156)), add="+")
 
-        # Playlist selector + live search bar
+        # All-music toggle + live search bar (stations are selected from the left sidebar)
         filt = tk.Frame(self, bg=bg)
         filt.pack(fill="x", padx=12, pady=(8, 8))
-        self.box_list = ttk.Combobox(filt, state="readonly", width=24)
-        self.box_list.pack(side="left", padx=(0, 8))
-        self.box_list.bind("<<ComboboxSelected>>", self._playlist_chosen)
+        self.btn_all = ttk.Button(filt, text=t("od_all"), command=lambda: self.select_station(ALL_KEY))
+        self.btn_all.pack(side="left", padx=(0, 8))
         self.var_search = tk.StringVar()
         self.var_search.trace_add("write", lambda *_: self._apply_filter())
         self.ent_search = ttk.Entry(filt, textvariable=self.var_search)
@@ -418,7 +417,7 @@ class MusicPanel(tk.Frame):
         ctl = tk.Frame(bottom, bg=bg)
         ctl.pack(fill="x", pady=(2, 6))
         ttk.Button(ctl, text="⏮", width=3, command=lambda: self.step(-1)).pack(side="left")
-        self.btn_play = ttk.Button(ctl, text=t("btn_play"), style="Accent.TButton", command=self.toggle)
+        self.btn_play = ttk.Button(ctl, text=t("btn_play_plain"), style="Accent.TButton", command=self.toggle)
         self.btn_play.pack(side="left", padx=6)
         ttk.Button(ctl, text="⏭", width=3, command=lambda: self.step(1)).pack(side="left")
         self.btn_shuffle = ttk.Button(ctl, text="", command=self._toggle_shuffle)
@@ -430,6 +429,7 @@ class MusicPanel(tk.Frame):
                                   on_change=self._vol_frac, width=110, height=20)
         self.vol_bar.set(self.app.vol.get() / 100.0)
         self.vol_bar.pack(side="left")
+        ttk.Button(ctl, text="ⓘ", width=3, command=self.app.toggle_meta).pack(side="right")
 
         # Sortable multi-column dark Treeview (default sorted by Artist)
         mid = tk.Frame(self, bg=bg)
@@ -492,22 +492,24 @@ class MusicPanel(tk.Frame):
 
     def open_catalog(self, index, prefer_station=None):
         self.ordered_keys, self.playlists = build_playlists(index)
-        labels = [self._display_name(k) for k in self.ordered_keys]
-        self.box_list["values"] = labels
         target = prefer_station if prefer_station in self.playlists else (
             self.active_key if self.active_key in self.playlists else ALL_KEY
         )
         self.active_key = target
-        self.box_list.current(self.ordered_keys.index(target))
+        self._update_all_button()
         self.vol_bar.set(self.app.vol.get() / 100.0)
         self._apply_filter(reset_scroll=True)
         self._refresh(full=True)
 
-    def _playlist_chosen(self, _e=None):
-        idx = self.box_list.current()
-        if 0 <= idx < len(self.ordered_keys):
-            self.active_key = self.ordered_keys[idx]
-            self._apply_filter(reset_scroll=True)
+    def _update_all_button(self):
+        self.btn_all.config(style="Accent.TButton" if self.active_key == ALL_KEY else "TButton")
+
+    def select_station(self, name):
+        self.active_key = ALL_KEY if name == ALL_KEY else name
+        self._update_all_button()
+        self._apply_filter(reset_scroll=True)
+        self.app._mark_selected()
+        self.app._refresh_meta()
 
     def _apply_filter(self, reset_scroll=False):
         self.tree["displaycolumns"] = ("artist", "title", "station", "sec") if self.active_key == ALL_KEY else ("artist", "title", "sec")
@@ -580,7 +582,7 @@ class MusicPanel(tk.Frame):
         self.lbl_next.config(
             text=("%s %s – %s" % (t("lbl_next"), nxt[1]["artist"], nxt[1]["title"])) if nxt else ""
         )
-        self.btn_play.config(text=t("btn_pause" if self.queue.wanted else "btn_play"))
+        self.btn_play.config(text=t("btn_pause" if self.queue.wanted else "btn_play_plain"))
         self.btn_shuffle.config(text=t("od_shuffle_on" if self.queue.shuffle else "od_shuffle_off"))
         self.btn_repeat.config(text=t("od_repeat_" + self.queue.repeat))
 

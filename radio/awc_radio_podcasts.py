@@ -209,10 +209,11 @@ class PodcastPanel(tk.Frame):
         ctl.pack(fill="x", pady=(2, 4))
         ttk.Button(ctl, text="⏮", width=3, command=lambda: self._do(self.listener.step, -1)).pack(side="left")
         ttk.Button(ctl, text=t("pod_back", n=BACK), command=lambda: self._do(self.listener.jump, -BACK)).pack(side="left", padx=4)
-        self.btn_play = ttk.Button(ctl, text=t("btn_play"), style="Accent.TButton", command=self._toggle)
+        self.btn_play = ttk.Button(ctl, text=t("btn_play_plain"), style="Accent.TButton", command=self._toggle)
         self.btn_play.pack(side="left")
         ttk.Button(ctl, text=t("pod_forward", n=FORWARD), command=lambda: self._do(self.listener.jump, FORWARD)).pack(side="left", padx=4)
         ttk.Button(ctl, text="⏭", width=3, command=lambda: self._do(self.listener.step, 1)).pack(side="left")
+        ttk.Button(ctl, text="ⓘ", width=3, command=self.app.toggle_meta).pack(side="right")
         vol = tk.Frame(bottom, bg=bg)
         vol.pack(fill="x")
         ttk.Label(vol, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(0, 6))
@@ -283,7 +284,7 @@ class PodcastPanel(tk.Frame):
             self.lbl_pos.config(text=self.radio.fmt_time(listener.position()))
             self.lbl_len.config(text=self.radio.fmt_time(listener.duration))
             self.bar.set(listener.position() / max(1.0, listener.duration))
-        self.btn_play.config(text=self.radio.t("btn_pause" if listener.wanted else "btn_play"))
+        self.btn_play.config(text=self.radio.t("btn_pause" if listener.wanted else "btn_play_plain"))
 
     # ---------------------------------------------------------------- controls
     def _do(self, action, *args):

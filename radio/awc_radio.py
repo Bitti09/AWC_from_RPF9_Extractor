@@ -62,7 +62,7 @@ STR = {
         "kind_news": "NEWS", "news": "News", "kind_talk": "TALK", "talk": "Talk",
         "dj_needs_ffmpeg": "The DJ needs FFmpeg (ffmpeg.exe) next to the program or in your PATH.",
         "lbl_fade": "Crossfade (clubs, mixes)", "fade_off": "Off", "fade_s": "{n} s",
-        "st_fade_note": "The programme now differs from devices with another crossfade setting (standard: 3 s).", "btn_play": "▶ Play (live)", "btn_pause": "⏸ Pause",
+        "st_fade_note": "The programme now differs from devices with another crossfade setting (standard: 3 s).", "btn_play": "▶ Play (live)", "btn_play_plain": "▶ Play", "btn_pause": "⏸ Pause",
         "sync_hint": "Live: the stations run by the clock, everyone with the same time and time zone hears the same.", "lbl_volume": "Volume", "n_songs": "{n} songs", "n_shows": "{n} shows", "n_segments": "{n} segments", "kind_show": "SHOW", "st_loading": "Loading …",
         "lbl_next": "Up next:", "tune": "Tune in to a station on the left", "no_logo_hint": "",
         "pod_header": "Podcasts", "pod_episode": "Episode {n}", "pod_summary": "{n} episodes · {m} min", "pod_heard": "heard",
@@ -94,7 +94,7 @@ STR = {
         "kind_news": "NACHRICHTEN", "news": "Nachrichten", "kind_talk": "TALK", "talk": "Talk",
         "dj_needs_ffmpeg": "Für den DJ wird FFmpeg (ffmpeg.exe) neben dem Programm oder im PATH gebraucht.",
         "lbl_fade": "Überblenden (Clubs, Mixe)", "fade_off": "Aus", "fade_s": "{n} s",
-        "st_fade_note": "Das Programm weicht jetzt von Geräten mit anderer Überblendung ab (Standard: 3 s).", "btn_play": "▶ Abspielen (live)", "btn_pause": "⏸ Pause",
+        "st_fade_note": "Das Programm weicht jetzt von Geräten mit anderer Überblendung ab (Standard: 3 s).", "btn_play": "▶ Abspielen (live)", "btn_play_plain": "▶ Abspielen", "btn_pause": "⏸ Pause",
         "sync_hint": "Live: Die Sender laufen nach der Uhr, alle mit derselben Zeit und Zeitzone hören dasselbe.", "lbl_volume": "Lautstärke", "n_songs": "{n} Songs", "n_shows": "{n} Sendungen", "n_segments": "{n} Beiträge", "kind_show": "SENDUNG", "st_loading": "Lade …",
         "lbl_next": "Als Nächstes:", "tune": "Links einen Sender wählen", "no_logo_hint": "",
         "pod_header": "Podcasts", "pod_episode": "Folge {n}", "pod_summary": "{n} Folgen · {m} Min.", "pod_heard": "gehört",
@@ -1123,6 +1123,8 @@ class RadioApp(tk.Tk):
         threading.Thread(target=self._prepare_loop, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<space>", self._on_space_key)
+        self.bind("<i>", self._on_info_key)
+        self.bind("<Escape>", lambda _e: self.meta_drawer.close() if hasattr(self, "meta_drawer") and self.meta_drawer.is_open else None)
         self.bind("<Alt-Left>", lambda _e: self._on_step_key(-1))
         self.bind("<Alt-Right>", lambda _e: self._on_step_key(1))
         self.after(100, self._poll)
@@ -1248,6 +1250,7 @@ class RadioApp(tk.Tk):
                                   on_change=self._vol_slider_changed, width=140, height=20)
         self.vol_bar.set(self._vol_val / 100.0)
         self.vol_bar.pack(side="left")
+        ttk.Button(ctl, text="ⓘ", width=3, command=self.toggle_meta).pack(side="right")
 
         class _VolProxy:
             def __init__(self_p, app):
@@ -1289,6 +1292,8 @@ class RadioApp(tk.Tk):
         self.epg_tree.tag_configure("live", foreground=ACCENT)
         self.epg_tree.tag_configure("dim", foreground=DIM)
         self._epg_cache_rows = None
+        self._awc_meta_cache = {}
+        self.meta_drawer = ui.MetadataDrawer(body, target_width=410, display_font=self.display_font)
         self.status = tk.Label(self.radio, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="w", padx=12, pady=4)
         self.status.pack(fill="x", side="bottom")
 
@@ -1657,12 +1662,23 @@ class RadioApp(tk.Tk):
                 bound = (card, accent, cv, box, lab, sub)
                 self.cards[name] = (card, cv, box, lab, sub, None, accent)
             for w in bound:
-                w.bind("<Button-1>", lambda e, n=name, p=pod: self._open_podcast(n) if p else self._tune(n))
+                w.bind("<Button-1>", lambda e, n=name, p=pod: self._open_podcast(n) if p else self._station_clicked(n))
         self._refresh_live_cards(force=True)
         self._mark_selected()
 
+    def _station_clicked(self, name):
+        if self.music_open and self.music_panel is not None:
+            self.music_panel.select_station(name)
+            self._see_card(name)
+        else:
+            self._tune(name)
+
     def _mark_selected(self):
-        active_name = None if self.music_open else (self.podcast or self.station)
+        if self.music_open and self.music_panel is not None:
+            ak = self.music_panel.active_key
+            active_name = None if ak == "__all__" else ak
+        else:
+            active_name = self.podcast or self.station
         for name, widgets in self.cards.items():
             sel = name == active_name
             col = CARD_SEL if sel else CARD
@@ -1752,8 +1768,10 @@ class RadioApp(tk.Tk):
         self.right.pack_forget()
         self.music_panel.pack(side="left", fill="both", expand=True)
         self.btn_ondemand.config(text=t("btn_back_radio"))
-        self._mark_selected()
         self.music_panel.open_catalog(self.index, self.station)
+        self._mark_selected()
+        if self.music_panel.active_key and self.music_panel.active_key != "__all__":
+            self._see_card(self.music_panel.active_key)
 
     def _leave_music(self):
         if self.music_panel is not None and self.music_open:
@@ -1779,10 +1797,262 @@ class RadioApp(tk.Tk):
         self._tune(names[(cur + delta) % len(names)])
 
     def _on_mousewheel(self, e):
-        """Scroll the left station list only when the pointer is over it (not over dropdowns or song lists)."""
+        """Scroll the left station list or metadata drawer when the pointer is over them."""
         w = e.widget
-        if w is not None and str(w).startswith(str(self.left)):
+        if w is None:
+            return
+        sw = str(w)
+        if hasattr(self, "meta_drawer") and self.meta_drawer.is_open and sw.startswith(str(self.meta_drawer)):
+            self.meta_drawer.scroll_wheel(e.delta)
+        elif sw.startswith(str(self.left)):
             self.canvas.yview_scroll(int(-e.delta / 120) * 2, "units")
+
+    def _on_info_key(self, e):
+        if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            return
+        self.toggle_meta()
+        return "break"
+
+    def toggle_meta(self):
+        if not hasattr(self, "meta_drawer"):
+            return
+        if self.meta_drawer.is_open:
+            self.meta_drawer.close()
+        else:
+            self._refresh_meta(force=True)
+            self.meta_drawer.open()
+
+    def _inspect_awc(self, base, idx):
+        key = (base, idx)
+        if key in self._awc_meta_cache:
+            return self._awc_meta_cache[key]
+        info = {}
+        try:
+            rpf = self.cfg.get("rpf", "")
+            item = (self.index or {}).get("items", {}).get(str(base))
+            if rpf and item and os.path.isfile(rpf):
+                awc = core.AwcRef(dict(item, path=rpf)).open()
+                st = awc.streams[idx] if 0 <= idx < len(awc.streams) else None
+                info = {
+                    "archive": rpf,
+                    "base": awc.base,
+                    "size": awc.size,
+                    "stream_count": len(awc.streams),
+                    "tid": awc.tid,
+                    "block_count": awc.block_count,
+                    "n_blocks": awc.n_blocks,
+                    "block_size": awc.block_size,
+                    "data_off": awc.data_off,
+                    "data_size": awc.data_size,
+                    "truncated": awc.truncated,
+                    "cues": list(awc.cues),
+                }
+                if st is not None:
+                    og = core.headroom_to_opus_gain(st.headroom)
+                    info["stream"] = {
+                        "index": st.index,
+                        "id": st.id,
+                        "codec": st.codec,
+                        "codec_name": st.codec_name,
+                        "sample_rate": st.sample_rate,
+                        "channels": st.opus_channels,
+                        "header_samples": st.header_samples,
+                        "headroom_cb": st.headroom,
+                        "headroom_db": round(-st.headroom / 100.0, 2) if st.headroom else 0.0,
+                        "opus_output_gain": og,
+                        "opus_output_gain_db": round(og / 256.0, 2) if og else 0.0,
+                        "est_seconds": round(st.est_seconds, 3),
+                    }
+        except Exception as e:  # noqa: BLE001
+            info["error"] = str(e)
+        self._awc_meta_cache[key] = info
+        return info
+
+    def _collect_metadata(self):
+        """Gather all track, schedule, AWC container, and raw index metadata for the active item."""
+        now = time.time()
+        mode = "Live Radio"
+        station_name = self.station or ""
+        kind = ""
+        tr_ = None
+        live_item = None
+        cache_key = ""
+
+        if self.music_open and self.music_panel is not None:
+            mode = "On-Demand Music"
+            cur = self.music_panel.queue.current
+            if cur is not None:
+                station_name, tr_ = cur
+                kind = "song"
+                cache_key = _tkey(tr_)
+        elif self.podcast is not None and self.pod_panel is not None:
+            mode = "Podcast"
+            station_name = self.podcast
+            li = self.pod_panel.listener
+            if 0 <= li.index < len(li.episodes):
+                tr_ = li.episodes[li.index]
+                kind = "podcast"
+                cache_key = _tkey(tr_)
+        else:
+            if self.cur_item is not None:
+                live_item = self.cur_item
+            elif self.sched is not None:
+                its = self.sched.items_from(now, 2)
+                live_item = next((it for it in its if now < it[1]), its[0] if its else None)
+            if live_item is not None:
+                kind, tr_ = live_item[2], live_item[3]
+                cache_key = self._key(live_item)
+
+        if tr_ is None:
+            return [], "", ("none", mode, station_name)
+
+        base = tr_.get("base")
+        idx = tr_.get("idx", 0)
+        seg_active = None
+        if live_item is not None and tr_.get("m"):
+            seg_active = segment_at(tr_, max(0.0, now - live_item[0]))
+        sig = (mode, station_name, kind, base, idx, cache_key, seg_active[1] if seg_active else None, self.state)
+
+        sections = []
+        raw_dump = {"mode": mode, "station": station_name, "kind": kind, "track": tr_}
+
+        # 1. Track & Playback
+        track_rows = [
+            ("Mode", mode),
+            ("Station / Show", station_name or "—"),
+            ("Type", kind or "—"),
+            ("Title", tr_.get("title") or tr_.get("name") or "—"),
+        ]
+        if tr_.get("artist"):
+            track_rows.append(("Artist", tr_["artist"]))
+        if "sec" in tr_:
+            track_rows.append(("Duration", "%s (%.3f s)" % (fmt_time(tr_["sec"]), float(tr_["sec"]))))
+        if live_item is not None:
+            s_t = time.strftime("%H:%M:%S", time.localtime(live_item[0]))
+            e_t = time.strftime("%H:%M:%S", time.localtime(live_item[1]))
+            track_rows.append(("Live Window", "%s → %s" % (s_t, e_t)))
+            track_rows.append(("Playback State", self.state))
+        if seg_active:
+            seg_lbl = seg_active[1] + (" — " + seg_active[2] if seg_active[2] else "")
+            track_rows.append(("Active Segment", "%s (at %s)" % (seg_lbl, fmt_time(seg_active[0]))))
+        sections.append(("Track & Playback", track_rows))
+
+        # 2. Schedule & Mix
+        mix_rows = []
+        if live_item is not None:
+            fi, fo = live_item[4], live_item[5]
+            if fi:
+                mix_rows.append(("Fade-in", "%.2fs (start %.2fs, curve %s)" % (fi[1], fi[0], fi[2])))
+            if fo:
+                mix_rows.append(("Fade-out", "%.2fs (start %.2fs, curve %s)" % (fo[1], fo[0], fo[2])))
+            voices = self._voices(live_item)
+            if voices:
+                v_txt = ", ".join("@%.1fs (base %s idx %s)" % (at, x[0], x[1]) for at, x in voices)
+                mix_rows.append(("DJ Voice-over", "%d clip(s): %s" % (len(voices), v_txt)))
+                raw_dump["voices"] = voices
+            bed = self._bed(live_item)
+            if bed:
+                mix_rows.append(("Music Bed", "%s (base %s idx %s)" % (bed.get("title") or "bed", bed.get("base"), bed.get("idx"))))
+                raw_dump["bed"] = bed
+            ducks = self._ducks(live_item)
+            if ducks:
+                mix_rows.append(("Ducking", ", ".join("%.1fs–%.1fs" % (a, b) for a, b in ducks)))
+                raw_dump["ducks"] = ducks
+        if tr_.get("cut"):
+            mix_rows.append(("Cut Range", "%.2fs → %.2fs" % (tr_["cut"][0], tr_["cut"][1])))
+        if tr_.get("stems"):
+            mix_rows.append(("Mixed Stems", ", ".join(str(s) for s in tr_["stems"])))
+        if tr_.get("parts"):
+            mix_rows.append(("Joined Parts", "%d part(s): %s" % (
+                len(tr_["parts"]), ", ".join("%s[%s]" % (b, i) for b, i in tr_["parts"][:8]) + (
+                    " …" if len(tr_["parts"]) > 8 else ""))))
+        if mix_rows:
+            sections.append(("Schedule & Mix", mix_rows))
+
+        # 3. AWC Container & Audio
+        awc_rows = []
+        if base is not None:
+            awc_info = self._inspect_awc(base, idx)
+            raw_dump["awc"] = awc_info
+            if awc_info.get("archive"):
+                awc_rows.append(("Archive", os.path.basename(awc_info["archive"])))
+                awc_rows.append(("Archive Path", awc_info["archive"]))
+            awc_rows.append(("AWC Base Offset", "0x%X (%d)" % (base, base)))
+            if "size" in awc_info:
+                awc_rows.append(("AWC Size", "%s bytes (%.2f MB)" % ("{:,}".format(awc_info["size"]), awc_info["size"] / 1048576.0)))
+            if "stream_count" in awc_info:
+                awc_rows.append(("Stream Index", "%d of %d" % (idx, awc_info["stream_count"])))
+            else:
+                awc_rows.append(("Stream Index", str(idx)))
+            sid = tr_.get("sid")
+            if sid is not None:
+                awc_rows.append(("Stream ID / Hash", "0x%08X (%d)" % (sid, sid)))
+            if awc_info.get("tid") is not None:
+                awc_rows.append(("Track ID (0xBD)", str(awc_info["tid"])))
+            st = awc_info.get("stream")
+            if st:
+                awc_rows.append(("Codec", "%s (0x%02X)" % (st["codec_name"], st["codec"])))
+                awc_rows.append(("Sample Rate", "%d Hz" % st["sample_rate"]))
+                awc_rows.append(("Channels", str(st["channels"])))
+                awc_rows.append(("Header Samples", "{:,}".format(st["header_samples"])))
+                awc_rows.append(("AWC Headroom", "%d cB (%.2f dB)" % (st["headroom_cb"], st["headroom_db"])))
+                awc_rows.append(("OpusHead Gain", "%d Q7.8 (%.2f dB)" % (st["opus_output_gain"], st["opus_output_gain_db"])))
+            if "n_blocks" in awc_info:
+                awc_rows.append(("Blocks", "%d / %d (block_size %s)" % (
+                    awc_info["n_blocks"], awc_info["block_count"], "{:,}".format(awc_info["block_size"]))))
+                awc_rows.append(("Data Chunk", "offset 0x%X, size %s bytes%s" % (
+                    awc_info["data_off"], "{:,}".format(awc_info["data_size"]),
+                    " [TRUNCATED]" if awc_info.get("truncated") else "")))
+            if awc_info.get("error"):
+                awc_rows.append(("Inspect Error", awc_info["error"]))
+            sections.append(("AWC Container & Audio", awc_rows))
+
+            # 4. Markers / Cues
+            marker_rows = []
+            for m in (tr_.get("m") or []):
+                t_s = fmt_time(m[0]) if m else "?"
+                lbl = " — ".join(str(x) for x in m[1:] if x)
+                marker_rows.append((t_s, lbl or str(m)))
+            if not marker_rows and awc_info.get("cues"):
+                for ts, tid in awc_info["cues"]:
+                    marker_rows.append((fmt_time(ts), "TrackID %d" % tid))
+            if marker_rows:
+                sections.append(("Markers & Cues (%d)" % len(marker_rows), marker_rows))
+
+        # 5. Cache & Raw Index
+        cache_rows = []
+        if cache_key:
+            cache_rows.append(("Cache Key", cache_key))
+            cp = os.path.join(cache_dir(), cache_key + ".opus")
+            if os.path.isfile(cp):
+                sz = os.path.getsize(cp)
+                cache_rows.append(("Cache File", "%s (%.1f KB)" % (cp, sz / 1024.0)))
+            else:
+                cache_rows.append(("Cache File", "Not cached yet"))
+        item_entry = (self.index or {}).get("items", {}).get(str(base)) if base is not None else None
+        if item_entry:
+            raw_dump["index_item"] = item_entry
+            if "g" in item_entry:
+                cache_rows.append(("Archive Group", str(item_entry["g"])))
+            if "len" in item_entry:
+                cache_rows.append(("Index Length", "%s bytes" % "{:,}".format(item_entry["len"])))
+        shown = {"base", "idx", "sid", "title", "name", "artist", "sec", "cut", "stems", "parts", "m"}
+        for k, v in sorted(tr_.items()):
+            if k not in shown:
+                cache_rows.append(("raw.%s" % k, json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)))
+        if cache_rows:
+            sections.append(("Cache & Raw Index", cache_rows))
+
+        json_text = json.dumps(raw_dump, indent=2, ensure_ascii=False, default=str)
+        return sections, json_text, sig
+
+    def _refresh_meta(self, force=False):
+        if not hasattr(self, "meta_drawer"):
+            return
+        if not force and not self.meta_drawer.is_open:
+            return
+        sections, json_text, sig = self._collect_metadata()
+        self.meta_drawer.set_data(sections, json_text, sig=None if force else sig)
 
     def _on_space_key(self, e):
         if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text)):
@@ -1829,6 +2099,7 @@ class RadioApp(tk.Tk):
         self._draw_banner_logo(name)
         self.banner.itemconfigure(self._txt_station, text=name)
         self._refresh_epg(force=True)
+        self._refresh_meta()
         self._sync()
 
     def _fade(self):
@@ -2123,6 +2394,8 @@ class RadioApp(tk.Tk):
         try:
             now = time.time()
             self._refresh_live_cards()
+            if hasattr(self, "meta_drawer") and self.meta_drawer.is_open:
+                self._refresh_meta()
             if self.state == "loading" and self.cur:
                 key = self._key(self.cur_item)
                 if self._over(now, 0.0):          # extraction took so long that the item is over: catch up

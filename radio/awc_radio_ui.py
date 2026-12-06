@@ -418,3 +418,183 @@ class SeekBar(tk.Canvas):
         if self._interactive and (self._hover or self._dragging):
             tr = 6 if self._dragging else 5
             self.create_oval(fx - tr, cy - tr, fx + tr, cy + tr, fill=TEXT, outline=self._fill, width=1.5)
+
+
+# ---------------------------------------------------------------------------- Right-side slide-in Metadata Drawer
+class MetadataDrawer(tk.Frame):
+    """Animated right-side slide-in drawer displaying structured key-value metadata for the active track."""
+
+    def __init__(self, master, target_width=410, display_font="Segoe UI", on_close=None):
+        super().__init__(master, bg=SURFACE, highlightthickness=0)
+        self._target_w = target_width
+        self._cur_w = 0
+        self._open = False
+        self._anim_id = None
+        self._on_close = on_close
+        self._accent = SUN
+        self._json_text = ""
+        self._last_sig = None
+
+        # Subtle left border separator
+        self._edge = tk.Frame(self, bg=BORDER, width=1)
+        self._edge.pack(side="left", fill="y")
+
+        main = tk.Frame(self, bg=SURFACE)
+        main.pack(side="left", fill="both", expand=True)
+
+        # Header
+        hdr = tk.Frame(main, bg=NIGHT, height=48)
+        hdr.pack(fill="x")
+        hdr.pack_propagate(False)
+        tk.Label(hdr, text="Metadata", bg=NIGHT, fg=TEXT,
+                 font=(display_font, 16, "bold") if display_font == "Segoe UI" else (display_font, 18)).pack(
+            side="left", padx=(14, 8), pady=6)
+        ttk.Button(hdr, text="✕", width=3, command=self.close).pack(side="right", padx=(4, 10), pady=8)
+        self._btn_copy = ttk.Button(hdr, text="Copy JSON", command=self._copy_json)
+        self._btn_copy.pack(side="right", padx=4, pady=8)
+        self._lbl_toast = tk.Label(hdr, text="", bg=NIGHT, fg=SUN, font=("Segoe UI", 8))
+        self._lbl_toast.pack(side="right", padx=(0, 6))
+
+        tk.Frame(main, bg=BORDER, height=1).pack(fill="x")
+
+        # Scrollable content area
+        wrap = tk.Frame(main, bg=SURFACE)
+        wrap.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(wrap, bg=SURFACE, highlightthickness=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bg=SURFACE)
+        self._win_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+
+    @property
+    def is_open(self):
+        return self._open
+
+    def set_accent(self, color):
+        self._accent = color or SUN
+        self._lbl_toast.config(fg=self._accent)
+
+    def _on_canvas_resize(self, e):
+        self.canvas.itemconfigure(self._win_id, width=max(120, e.width))
+
+    def scroll_wheel(self, delta):
+        self.canvas.yview_scroll(int(-delta / 120) * 3, "units")
+
+    def open(self):
+        if self._open and self._cur_w >= self._target_w:
+            return
+        self._open = True
+        self.lift()
+        self._animate(self._target_w)
+
+    def close(self):
+        if not self._open and self._cur_w <= 0:
+            return
+        self._open = False
+        self._animate(0)
+        if self._on_close:
+            self._on_close()
+
+    def toggle(self):
+        if self._open:
+            self.close()
+        else:
+            self.open()
+
+    def _animate(self, goal):
+        if self._anim_id is not None:
+            try:
+                self.after_cancel(self._anim_id)
+            except tk.TclError:
+                pass
+            self._anim_id = None
+        start = self._cur_w
+        steps = 10
+        step_i = [0]
+
+        def tick():
+            step_i[0] += 1
+            t = step_i[0] / float(steps)
+            # Smooth cubic ease-out
+            eased = 1.0 - (1.0 - t) ** 3
+            w = int(round(start + (goal - start) * eased))
+            self._cur_w = w
+            if w <= 1 and goal == 0:
+                self._cur_w = 0
+                self.place_forget()
+                self._anim_id = None
+                return
+            self.place(relx=1.0, rely=0.0, relheight=1.0, anchor="ne", width=max(1, w))
+            self.lift()
+            if step_i[0] < steps:
+                self._anim_id = self.after(12, tick)
+            else:
+                self._cur_w = goal
+                self._anim_id = None
+
+        tick()
+
+    def _flash(self, text):
+        self._lbl_toast.config(text=text)
+        self.after(1400, lambda: self._lbl_toast.config(text=""))
+
+    def _copy_text(self, value, label="Copied"):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(str(value))
+            self._flash(label)
+        except tk.TclError:
+            pass
+
+    def _copy_json(self):
+        if self._json_text:
+            self._copy_text(self._json_text, "Copied JSON")
+
+    def set_data(self, sections, json_text="", sig=None):
+        """Render [(section_title, [(key, val), ...]), ...] if changed."""
+        if sig is not None and sig == self._last_sig:
+            return
+        self._last_sig = sig
+        self._json_text = json_text or ""
+        for w in self.inner.winfo_children():
+            w.destroy()
+        if not sections:
+            tk.Label(self.inner, text="No active track.", bg=SURFACE, fg=MUTED,
+                     font=("Segoe UI", 10), anchor="w").pack(fill="x", padx=14, pady=18)
+            return
+        wrap_px = max(180, self._target_w - 150)
+        for sec_idx, (sec_title, rows) in enumerate(sections):
+            if not rows:
+                continue
+            tk.Label(self.inner, text=sec_title.upper(), bg=SURFACE, fg=self._accent,
+                     font=("Segoe UI", 8, "bold"), anchor="w").pack(
+                fill="x", padx=14, pady=(14 if sec_idx > 0 else 10, 4))
+            card = tk.Frame(self.inner, bg=NIGHT)
+            card.pack(fill="x", padx=12, pady=(0, 4))
+            for r_idx, (k, v) in enumerate(rows):
+                if r_idx > 0:
+                    tk.Frame(card, bg=SURFACE, height=1).pack(fill="x", padx=8)
+                val_s = str(v)
+                row = tk.Frame(card, bg=NIGHT, cursor="hand2")
+                row.pack(fill="x", padx=10, pady=5)
+                if len(val_s) > 46 or "\n" in val_s:
+                    lk = tk.Label(row, text=k, bg=NIGHT, fg=MUTED, font=("Segoe UI", 8), anchor="w")
+                    lk.pack(fill="x")
+                    lv = tk.Label(row, text=val_s, bg=NIGHT, fg=TEXT, font=("Consolas", 9),
+                                  anchor="w", justify="left", wraplength=self._target_w - 60)
+                    lv.pack(fill="x", pady=(1, 0))
+                else:
+                    lk = tk.Label(row, text=k, bg=NIGHT, fg=MUTED, font=("Segoe UI", 9), anchor="w", width=15)
+                    lk.pack(side="left", anchor="nw")
+                    lv = tk.Label(row, text=val_s, bg=NIGHT, fg=TEXT, font=("Segoe UI", 9),
+                                  anchor="w", justify="left", wraplength=wrap_px)
+                    lv.pack(side="left", fill="x", expand=True)
+                for w in (row, lk, lv):
+                    w.bind("<Button-1>", lambda _e, val=val_s, key=k: self._copy_text(val, "Copied %s" % key))
+        tk.Label(self.inner, text="Click any row to copy value.", bg=SURFACE, fg=MUTED,
+                 font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=14, pady=(8, 16))
+        self.canvas.yview_moveto(0.0)
