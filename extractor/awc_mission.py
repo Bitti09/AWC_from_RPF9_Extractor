@@ -678,6 +678,7 @@ def render_mix(
     if not items:
         raise ValueError("No valid pieces in mix sequence.")
 
+    cancel_fn = cancel.is_set if hasattr(cancel, "is_set") else cancel
     tmp_dir = tempfile.mkdtemp(prefix="awcmix_")
     try:
         unique_pieces = []
@@ -690,12 +691,12 @@ def render_mix(
         wav_paths = {}
         total_steps = len(unique_pieces) + 2
         for idx, name in enumerate(unique_pieces):
-            if cancel is not None and cancel.is_set():
+            if cancel_fn and cancel_fn():
                 raise InterruptedError("Cancelled")
             if on_progress:
                 on_progress(idx / total_steps, f"Rendering {name} ({idx + 1}/{len(unique_pieces)})…")
             wpath = os.path.join(tmp_dir, f"{idx:03d}.wav")
-            score.render(audio_rpf, pieces_by_name[name], wpath, ffmpeg=ff, cancel=cancel, fmt="wav")
+            score.render(audio_rpf, pieces_by_name[name], wpath, ffmpeg=ff, cancel=cancel_fn, fmt="wav")
             wav_paths[name] = wpath
 
         silence_wav = None
@@ -711,7 +712,7 @@ def render_mix(
                 creationflags=NO_WINDOW,
             )
 
-        if cancel is not None and cancel.is_set():
+        if cancel_fn and cancel_fn():
             raise InterruptedError("Cancelled")
 
         if on_progress:
