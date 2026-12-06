@@ -215,6 +215,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private var cachedQueue: List<RadioBridgePlayer.QueueEntry> = emptyList()
     private var pendingSoloStems: Set<String> = emptySet()
     private var pendingMutedStems: Set<String> = emptySet()
+    private var cachedArtworkSource: Library.Station? = null
+    private var cachedArtworkBitmap: Bitmap? = null
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PREF_CONTENT || key == PREF_FADE_ON || key == PREF_FADE_SEC) applyProgramme()
@@ -1405,6 +1407,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     }
 
     override fun onStationsChanged() {
+        cachedArtworkSource = null
+        cachedArtworkBitmap = null
         if (state != STOPPED && episodes != null) {
             val now = PackStore.get(this).onDemand(stationName)
             if (now == null) {
@@ -1613,7 +1617,25 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private fun logo(): Bitmap? {
         val st = station ?: return null
         val ep = episodes
-        return Logos.get(if (ep != null) st.coverOf(ep.index()) else st, 512)
+        val cover = if (ep != null) st.coverOf(ep.index()) else st
+        if (cover === cachedArtworkSource && cachedArtworkBitmap != null) {
+            return cachedArtworkBitmap
+        }
+        val raw = Logos.get(cover, 256) ?: return null
+        val w = 512
+        val h = 256
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawColor(Logos.color(cover).tint)
+        val pad = 20
+        val box = h - pad * 2
+        val left = (w - box) / 2
+        val dst = android.graphics.Rect(left, pad, left + box, pad + box)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+        canvas.drawBitmap(raw, null, dst, paint)
+        cachedArtworkSource = cover
+        cachedArtworkBitmap = out
+        return out
     }
 
     private fun registerReceivers() {
