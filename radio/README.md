@@ -160,6 +160,11 @@ The current list of all stations with their content and length: [all stations](d
 
 ## AWC Radio for Android
 
+> 🔀 **Fork notice:** In this fork of [Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor),
+> the Android app (**`AWC-Radio(next)`**, `org.awctool.radio.next`) is a **100% Kotlin rewrite** using Jetpack Media3,
+> Jetpack Compose Material 3, and Gradle 9 / AGP 9, and has **moved to a higher Android SDK (`minSdk 29` / Android 10+,
+> `compileSdk 37.1`, `targetSdk 37` / Android 17)**. Build with `.\gradlew.bat assembleRelease` (JDK 25 + Android SDK) in `radio/android/`.
+
 The phone app plays the same live programme as the PC: same clock, same order, same transitions (in the same time
 zone). It consists of the app and the packs:
 
@@ -220,7 +225,7 @@ radio/
   awc_radio_podcasts.py The podcasts in the radio on the PC
   awc_album.py          The soundtrack album: which recordings hold its tracks, and its cover
   awc_android.py        Writes the packs for the Android app (stations, podcasts, news, score), and its dialog
-  android/              The Android app: Java source, resources, build_apk.py, make_logo.py, tests
+  android/              The Android app (`AWC-Radio(next)`): 100% Kotlin source, Gradle/AGP 9 build, resources, tests
   Start AWC-Radio.bat   Launcher
   build_exe.bat         Builds dist\AWC-Radio.exe with PyInstaller
   docs/STATIONS.md      How the station definitions are stored in the audio config

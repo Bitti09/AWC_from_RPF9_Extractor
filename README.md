@@ -12,6 +12,12 @@
 |:---:|:---:|
 | <img src="radio/docs/screenshots/09-app-radio.png" width="300" alt="stations"> | <img src="radio/docs/screenshots/10-app-player.png" width="300" alt="player"> |
 
+> 🔀 **Fork notice:** This is a fork of [Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor).
+> In this fork, the Android app (**`AWC-Radio(next)`**, `org.awctool.radio.next`) has been rewritten in **100% Kotlin**
+> (Jetpack Media3, Jetpack Compose Material 3, 32-bit float audio pipeline, Android 14+ Bit-Perfect USB DAC, live stem
+> mixing) and **moved to a higher Android SDK: `minSdk 29` (Android 10+), `compileSdk 37.1`, `targetSdk 37` (Android 17)**.
+> Because it uses its own application ID, it installs cleanly side-by-side with the upstream `AWC-Radio` app (Android 7+).
+
 > ⚠️ **Please read the [disclaimer](DISCLAIMER.md).** No game data is included: you need your own copy of the game.
 > Nothing is decrypted, no copy protection is circumvented and nothing in the game is changed.
 
@@ -112,7 +118,7 @@ at the same time.
 | 📦 **Packs** | One file per station (`.radiopak`), per podcast (`.podpak`), one with the news (`.newspak`), one each for the soundtrack album and the jukebox (`.playlistpak`) and one per score group (`.scorepak`), all in one folder on the phone: add or update single ones without copying everything again |
 | 🔒 **Offline** | Everything it plays comes from the packs on the phone. The internet is used for updates only: asking github.com for the list of releases (can be switched off) and loading the new app when you choose to |
 | 🌍 **Languages** | English and German |
-| 📋 **Needs** | Android 7.0 or newer |
+| 📋 **Needs** | Android 10 (API 29) or newer (`AWC-Radio(next)` in this fork; upstream `AWC-Radio` supports Android 7.0+) |
 
 **Set it up**
 

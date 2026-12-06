@@ -12,6 +12,12 @@
 |:---:|:---:|
 | <img src="radio/docs/screenshots/09-app-radio-de.png" width="300" alt="Sender"> | <img src="radio/docs/screenshots/10-app-player-de.png" width="300" alt="Player"> |
 
+> 🔀 **Fork-Hinweis:** Dies ist ein Fork von [Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor).
+> In diesem Fork wurde die Android-App (**`AWC-Radio(next)`**, `org.awctool.radio.next`) vollständig in **100 % Kotlin**
+> neu geschrieben (Jetpack Media3, Jetpack Compose Material 3, 32-Bit-Float-Audio-Pipeline, Android-14+-Bit-Perfect-USB-DAC,
+> Live-Stem-Mixing) und auf ein **höheres Android-SDK angehoben: `minSdk 29` (Android 10+), `compileSdk 37.1`, `targetSdk 37` (Android 17)**.
+> Durch die eigene Paket-ID lässt sie sich problemlos parallel zur ursprünglichen `AWC-Radio`-App (Android 7+) installieren.
+
 > ⚠️ **Bitte lies den [Disclaimer](DISCLAIMER.de.md).** Es sind keine Spieldaten enthalten: Du brauchst dein eigenes
 > Exemplar des Spiels. Nichts wird entschlüsselt, kein Kopierschutz umgangen und nichts am Spiel verändert.
 
