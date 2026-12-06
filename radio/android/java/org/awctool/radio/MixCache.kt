@@ -2,10 +2,8 @@ package org.awctool.radio
 
 import android.content.Context
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.os.Build
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -22,15 +20,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Modes (controlled by AudioConfig.zeroReencodeCache):
  * - Zero-reencode mode (ON): uncompressed 32-bit IEEE float WAV (.wav, 48 kHz stereo) — 100% bit-identical
  *   to the live mix, zero MediaCodec encoding, played natively by Media3 DefaultAudioSink in 32-bit float.
- * - Compact mode (OFF, default):
- *   - Android 10+ (API 29+): 192 kbps Opus (complexity 10) in Ogg (.ogg), matching Windows awc_score.py
- *   - Android 7-9 (API 24-28) or fallback: 256 kbps AAC-LC (.m4a)
+ * - Compact mode (OFF, default): 192 kbps Opus (complexity 10) in Ogg (.ogg, API 29+), matching Windows awc_score.py.
  */
 internal object MixCache {
     private const val DIR_NAME = "score_mixes"
     private const val OPUS_BITRATE = 192_000
     private const val OPUS_COMPLEXITY = 10
-    private const val AAC_BITRATE = 256_000
     private const val CHUNK_FRAMES = 2048
     private const val MAX_CACHE_BYTES = 512L * 1024 * 1024 // 512 MB LRU cap
 
@@ -76,13 +71,13 @@ internal object MixCache {
     }
 
     private fun isCacheFile(name: String): Boolean =
-        name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".m4a")
+        name.endsWith(".wav") || name.endsWith(".ogg")
 
     private fun fileFor(c: Context, key: String, ext: String): File = File(dir(c), key + ext)
 
     @JvmStatic
     fun existing(c: Context, key: String): File? {
-        for (ext in arrayOf(".wav", ".ogg", ".m4a")) {
+        for (ext in arrayOf(".wav", ".ogg")) {
             val f = fileFor(c, key, ext)
             if (f.isFile && f.length() > 2048) {
                 f.setLastModified(System.currentTimeMillis())
@@ -182,32 +177,18 @@ internal object MixCache {
             var tmp: File? = null
             try {
                 if (cancel.get() || existing(app, key) != null) return@submit
-                var encoded = false
-                var ext = ".m4a"
+                val ext: String
+                val encoded: Boolean
                 if (zeroReencode) {
                     ext = ".wav"
                     tmp = File(outDir, "$key.wav.part")
                     AppLog.d("MixCache: writing 32-bit float WAV $key (${mix.totalFrames / ScoreMix.RATE}s)")
                     encoded = writeFloat32Wav(mix, stems, tmp, cancel) && tmp.isFile && tmp.length() > 2048
                 } else {
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        ext = ".ogg"
-                        tmp = File(outDir, "$key.ogg.part")
-                        try {
-                            AppLog.d("MixCache: encoding Opus $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                            encoded = encodeToFile(mix, stems, tmp, opus = true, cancel = cancel) && tmp.isFile && tmp.length() > 2048
-                        } catch (e: Exception) {
-                            AppLog.d("MixCache Opus encode failed, falling back to AAC ($key): $e")
-                            tmp.delete()
-                            encoded = false
-                        }
-                    }
-                    if (!encoded && !cancel.get()) {
-                        ext = ".m4a"
-                        tmp = File(outDir, "$key.m4a.part")
-                        AppLog.d("MixCache: encoding AAC $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                        encoded = encodeToFile(mix, stems, tmp, opus = false, cancel = cancel) && tmp.isFile && tmp.length() > 2048
-                    }
+                    ext = ".ogg"
+                    tmp = File(outDir, "$key.ogg.part")
+                    AppLog.d("MixCache: encoding Opus $key (${mix.totalFrames / ScoreMix.RATE}s)")
+                    encoded = encodeOpusToOgg(mix, stems, tmp, cancel) && tmp.isFile && tmp.length() > 2048
                 }
                 if (encoded && !cancel.get() && tmp != null) {
                     val dst = fileFor(app, key, ext)
@@ -322,33 +303,27 @@ internal object MixCache {
         return !cancel.get()
     }
 
-    private fun encodeToFile(
+    private fun encodeOpusToOgg(
         mix: ScoreMix,
         stems: Map<String, ScoreMix.Stem>,
         outFile: File,
-        opus: Boolean,
         cancel: AtomicBoolean
     ): Boolean {
-        val mime = if (opus) MediaFormat.MIMETYPE_AUDIO_OPUS else MediaFormat.MIMETYPE_AUDIO_AAC
+        val mime = MediaFormat.MIMETYPE_AUDIO_OPUS
         val fmt = MediaFormat.createAudioFormat(mime, ScoreMix.RATE, 2)
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, if (opus) OPUS_BITRATE else AAC_BITRATE)
-        if (!opus) {
-            fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        }
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, OPUS_BITRATE)
 
         val codec = MediaCodec.createEncoderByType(mime)
-        if (opus) {
-            val cplx = try {
-                val range = codec.codecInfo.getCapabilitiesForType(mime)?.encoderCapabilities?.complexityRange
-                if (range != null) OPUS_COMPLEXITY.coerceIn(range.lower, range.upper) else OPUS_COMPLEXITY
-            } catch (_: RuntimeException) {
-                OPUS_COMPLEXITY
-            }
-            fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx)
+        val cplx = try {
+            val range = codec.codecInfo.getCapabilitiesForType(mime)?.encoderCapabilities?.complexityRange
+            if (range != null) OPUS_COMPLEXITY.coerceIn(range.lower, range.upper) else OPUS_COMPLEXITY
+        } catch (_: RuntimeException) {
+            OPUS_COMPLEXITY
         }
+        fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx)
 
-        // AOSP C2SoftOpusEnc and C2SoftAacEnc only process 16-bit signed PCM input internally
-        // (even if KEY_PCM_ENCODING=FLOAT is passed without error). Use Zero-Reencode WAV for 32-bit float.
+        // AOSP C2SoftOpusEnc only processes 16-bit signed PCM input internally.
+        // Use Zero-Reencode WAV mode for lossless 32-bit float caching.
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIdx = -1
@@ -356,12 +331,7 @@ internal object MixCache {
         try {
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            val muxFmt = if (opus && Build.VERSION.SDK_INT >= 29) {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
-            } else {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            }
-            muxer = MediaMuxer(outFile.absolutePath, muxFmt)
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
 
             val mixBuf = FloatArray(CHUNK_FRAMES * 2)
             val outPcm = ShortArray(CHUNK_FRAMES * 2)
