@@ -133,7 +133,7 @@ def configure_style(root):
                 borderwidth=0, relief="flat", rowheight=30, font=("Segoe UI", 10))
     s.map("Modern.Treeview", background=[("selected", RAISED_HOVER)], foreground=[("selected", TEXT)])
     s.configure("Modern.Treeview.Heading", background=NIGHT, foreground=MUTED, borderwidth=0,
-                relief="flat", padding=(10, 7), font=("Segoe UI", 9, "bold"))
+                relief="flat", padding=(4, 7), font=("Segoe UI", 9, "bold"))
     s.map("Modern.Treeview.Heading", background=[("active", RAISED)], foreground=[("active", TEXT)])
     s.layout("Modern.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
 
