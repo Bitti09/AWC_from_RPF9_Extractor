@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.io.Closeable
 import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -164,10 +165,16 @@ internal object PackStore {
     @Throws(Exception::class)
     private fun open(ctx: Context, uri: Uri): Pack {
         val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("cannot open the file")
+        val fis = FileInputStream(pfd.fileDescriptor)
         return try {
-            val fis = FileInputStream(pfd.fileDescriptor)
-            Pack(fis.channel, pfd.fileDescriptor, pfd)
+            // Retain strong reference to both fis and pfd so GC cannot finalize fis and close its FileChannel.
+            val owner = Closeable {
+                try { fis.close() } catch (_: IOException) {}
+                try { pfd.close() } catch (_: IOException) {}
+            }
+            Pack(fis.channel, pfd.fileDescriptor, owner)
         } catch (e: Exception) {
+            try { fis.close() } catch (_: IOException) {}
             try { pfd.close() } catch (_: IOException) {}
             throw e
         }
