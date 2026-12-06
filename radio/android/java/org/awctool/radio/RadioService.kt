@@ -1140,7 +1140,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         return st.mixOf(t)
     }
 
-    fun currentScorePack(): Pack? {
+    internal fun currentScorePack(): Pack? {
         if (!isScore()) return null
         val st = station ?: return null
         val t = episodes?.current() ?: return null
