@@ -60,7 +60,7 @@ public class AlarmService extends Service {
     boolean fallback;                       // true: the phone's alarm tone, not the radio
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final List<PackPlayer> players = new ArrayList<>();
+    private final List<Media3PackPlayer> players = new ArrayList<>();
     private Engine engine;
     private MediaPlayer tone;
     private ToneGenerator beeper;
@@ -209,7 +209,7 @@ public class AlarmService extends Service {
             station = list.get(i);
             final Library.Station tuned = station;
             engine = new Engine(station.programme(RadioService.content(this), RadioService.crossfade(this)), () -> System.currentTimeMillis() / 1000.0, track -> {
-                PackPlayer p = new PackPlayer(tuned.packOf(track), "t/" + track.key, AudioAttributes.USAGE_ALARM);
+                Media3PackPlayer p = new Media3PackPlayer(this, tuned.packOf(track), "t/" + track.key, AudioAttributes.USAGE_ALARM);
                 players.add(p);
                 return p;
             });
@@ -274,8 +274,8 @@ public class AlarmService extends Service {
                     updateNotification();
                 }
             }
-            for (Iterator<PackPlayer> p = players.iterator(); p.hasNext(); ) {
-                PackPlayer player = p.next();
+            for (Iterator<Media3PackPlayer> p = players.iterator(); p.hasNext(); ) {
+                Media3PackPlayer player = p.next();
                 if (player.isReleased()) p.remove();
                 else if (player.isPlaying()) heardAt = now;
             }

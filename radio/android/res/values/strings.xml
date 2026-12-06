@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AWC Radio</string>
+    <string name="app_name">AWC-Radio(next)</string>
 
     <string name="choose_folder">Choose folder …</string>
     <string name="setup_title">Welcome</string>
@@ -153,6 +153,14 @@
     <string name="crossfade_sync">For clubs and mixes, phone and PC play the same at the same moment only with the same crossfade (standard: %1$d s).</string>
     <string name="float_decode">32-bit float score decoding</string>
     <string name="float_decode_what">Decode interactive score stems in 32-bit float (uses twice the memory; falls back to 16-bit if unsupported).</string>
+    <string name="settings_audio_hifi">High-Fidelity Audio (Media3)</string>
+    <string name="audio_output">Audio output &amp; Bluetooth</string>
+    <string name="bit_perfect_usb">Bit-perfect USB DAC</string>
+    <string name="bit_perfect_usb_what">Android 14+: bypass system mixer &amp; resampler on USB-C DACs (disables system volume mixing while active).</string>
+    <string name="pure_stereo">Pure stereo (bypass spatializer)</string>
+    <string name="pure_stereo_what">Android 12L+: prevent artificial spatial audio upmixing on stereo music.</string>
+    <string name="zero_reencode_cache">Zero-reencode mix cache (32-bit WAV)</string>
+    <string name="zero_reencode_cache_what">Store cached score mixes as uncompressed 32-bit float WAV instead of 192 kbps Opus (~23 MB/min).</string>
     <string name="news">News</string>
     <string name="talk">Talk</string>
     <string name="score_places">Music in places</string>

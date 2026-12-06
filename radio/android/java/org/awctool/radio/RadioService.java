@@ -685,7 +685,7 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
 
     private Engine newEngine(Library.Station st) {
         Engine e = new Engine(st.programme(content(this), crossfade(this)), clock,
-                track -> new PackPlayer(st.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA));
+                track -> new Media3PackPlayer(this, st.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA));
         e.setDj(dj(this));
         return e;
     }
@@ -842,10 +842,10 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
                 Pack pk = p.packOf(track);
                 String ck = MixCache.keyFor(pk, track.key);
                 java.io.File cached = MixCache.existing(this, ck);
-                if (cached != null) return new CachedMixPlayer(cached, AudioAttributes.USAGE_MEDIA);
-                return new ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck, floatDecode(this));
+                if (cached != null) return new Media3PackPlayer(this, cached, AudioAttributes.USAGE_MEDIA);
+                return new ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck, AudioConfig.floatDecode(this));
             }
-            return new PackPlayer(p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA);
+            return new Media3PackPlayer(this, p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA);
         }, memory);
         if (p.music) e.setRepeat(repeatMode());
         return e;
@@ -1055,6 +1055,7 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
         lastItemShown = null;
         updateSession();
         updateNotification();
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_DETACH);
         handler.postDelayed(pauseTimeout, PAUSE_TIMEOUT_MS);
         AppLog.d("paused");
     }
@@ -1228,8 +1229,11 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH
                 | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM | PlaybackState.ACTION_SEEK_TO;
         if (pod) actions |= PlaybackState.ACTION_REWIND | PlaybackState.ACTION_FAST_FORWARD;
+        int reportedState = (ps == PlaybackState.STATE_PLAYING && episodes.isLoading())
+                ? PlaybackState.STATE_BUFFERING : ps;
         PlaybackState.Builder pb = new PlaybackState.Builder().setActions(actions)
-                .setState(ps, (long) (episodes.position() * 1000), ps == PlaybackState.STATE_PLAYING && !episodes.isLoading() ? 1f : 0f)
+                .setState(reportedState, (long) (episodes.position() * 1000),
+                        reportedState == PlaybackState.STATE_PLAYING ? 1f : 0f)
                 .setActiveQueueItemId(episodes.index());
         if (pod) {
             pb.addCustomAction(jumpAction(-BACK_SECONDS, R.string.act_rewind, R.drawable.ic_rewind))
@@ -1261,7 +1265,7 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
 
     private Bitmap logo() {
         if (station == null) return null;
-        return Logos.get(episodes != null ? station.coverOf(episodes.index()) : station, 256);
+        return Logos.get(episodes != null ? station.coverOf(episodes.index()) : station, 512);
     }
 
     // ------------------------------------------------------------------------------------------ receivers, focus, wake lock
