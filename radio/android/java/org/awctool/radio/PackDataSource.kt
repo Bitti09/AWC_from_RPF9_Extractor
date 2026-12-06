@@ -6,14 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 
 /**
  * Media3 BaseDataSource that reads a byte-range entry directly from an AWCPACK1 file
- * via positional FileChannel.read(ByteBuffer, pos) — zero temp copies, thread-safe, seekable.
+ * via Pack's persistent FileChannel.read(ByteBuffer, pos) — zero temp copies, thread-safe,
+ * seekable, and zero FileInputStream/CloseGuard leaks.
  */
 @UnstableApi
 internal class PackDataSource(
@@ -22,8 +21,6 @@ internal class PackDataSource(
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private var uri: Uri? = null
-    private var channel: FileChannel? = null
-    private var fis: FileInputStream? = null
     private var readPos: Long = 0L
     private var bytesRemaining: Long = 0L
     private var opened = false
@@ -35,9 +32,6 @@ internal class PackDataSource(
         if (start < 0 || start > entry.length) {
             throw IOException("Position $start outside pack entry (${entry.length})")
         }
-        val stream = FileInputStream(pack.fd())
-        fis = stream
-        channel = stream.channel
         readPos = entry.offset + start
         bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             minOf(dataSpec.length, entry.length - start)
@@ -52,10 +46,9 @@ internal class PackDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining <= 0L) return C.RESULT_END_OF_INPUT
-        val ch = channel ?: return C.RESULT_END_OF_INPUT
         val toRead = minOf(length.toLong(), bytesRemaining).toInt()
         val bb = ByteBuffer.wrap(buffer, offset, toRead)
-        val n = ch.read(bb, readPos)
+        val n = pack.readAt(readPos, bb)
         if (n <= 0) return C.RESULT_END_OF_INPUT
         readPos += n
         bytesRemaining -= n
@@ -67,10 +60,6 @@ internal class PackDataSource(
 
     override fun close() {
         uri = null
-        channel = null
-        // Do NOT close pack.fd() — FileInputStream(FileDescriptor) only wraps the shared fd;
-        // closing it would close the underlying descriptor on some Android versions.
-        fis = null
         if (opened) {
             opened = false
             transferEnded()

@@ -1,6 +1,10 @@
 package org.awctool.radio
 
 import org.json.JSONArray
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -10,9 +14,9 @@ import kotlin.math.tanh
 
 /**
  * Timeline recipe for a live-mixed interactive score piece (matching awc_score.py).
- * Supports both 16-bit and 32-bit float decoded stems, outputs 32-bit float stereo with
- * stereo-linked 0.95 tanh safety limiting, and parses optional stem layer names (SCORE_MIX >= 8)
- * with live Mute / Solo support.
+ * Stores decoded stereo stem PCM off-heap in direct native ByteBuffers (16-bit or 32-bit float)
+ * to avoid ART Java heap OOMs on multi-stem pieces, outputs 32-bit float stereo with
+ * stereo-linked 0.95 tanh safety limiting, and supports live Mute / Solo (SCORE_MIX >= 8).
  */
 class ScoreMix(durationSec: Double, val clips: List<Clip>) {
 
@@ -48,22 +52,42 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         }
     }
 
-    /** Decoded stereo stem PCM: either 16-bit signed (default, half RAM) or 32-bit float. */
+    /**
+     * Off-heap decoded stereo stem PCM backed by a direct native ByteBuffer.
+     * Bypasses the 256 MB ART Java heap ceiling on complex multi-stem score pieces.
+     */
     class Stem {
-        @JvmField val pcm16: ShortArray?
-        @JvmField val pcm32: FloatArray?
-        @JvmField val frames: Int
+        @Suppress("unused")
+        private val raw: ByteBuffer? // keep direct backing buffer strongly referenced
+        val pcm16: ShortBuffer?
+        val pcm32: FloatBuffer?
+        val frames: Int
 
-        constructor(pcm16: ShortArray?) {
-            this.pcm16 = pcm16
-            this.pcm32 = null
-            this.frames = if (pcm16 != null) pcm16.size / 2 else 0
+        constructor(directBuf: ByteBuffer?, isFloat: Boolean, sampleCount: Int) {
+            this.raw = directBuf
+            if (directBuf == null || sampleCount <= 0) {
+                this.pcm16 = null
+                this.pcm32 = null
+                this.frames = 0
+            } else {
+                val dup = directBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                dup.position(0)
+                if (isFloat) {
+                    dup.limit(min(dup.capacity(), sampleCount * 4))
+                    this.pcm16 = null
+                    this.pcm32 = dup.asFloatBuffer()
+                    this.frames = this.pcm32.limit() / 2
+                } else {
+                    dup.limit(min(dup.capacity(), sampleCount * 2))
+                    this.pcm16 = dup.asShortBuffer()
+                    this.pcm32 = null
+                    this.frames = this.pcm16.limit() / 2
+                }
+            }
         }
 
-        constructor(pcm32: FloatArray?) {
-            this.pcm16 = null
-            this.pcm32 = pcm32
-            this.frames = if (pcm32 != null) pcm32.size / 2 else 0
+        companion object {
+            val EMPTY = Stem(null, false, 0)
         }
     }
 
@@ -177,11 +201,11 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
                 val outIdx = ((f - posFrame) * 2).toInt()
                 val srcIdx = srcFrame * 2
                 if (p32 != null) {
-                    outFloat[outIdx] += p32[srcIdx] * g
-                    outFloat[outIdx + 1] += p32[srcIdx + 1] * g
+                    outFloat[outIdx] += p32.get(srcIdx) * g
+                    outFloat[outIdx + 1] += p32.get(srcIdx + 1) * g
                 } else if (p16 != null) {
-                    outFloat[outIdx] += p16[srcIdx] * g
-                    outFloat[outIdx + 1] += p16[srcIdx + 1] * g
+                    outFloat[outIdx] += p16.get(srcIdx) * g
+                    outFloat[outIdx + 1] += p16.get(srcIdx + 1) * g
                 }
                 f++
             }

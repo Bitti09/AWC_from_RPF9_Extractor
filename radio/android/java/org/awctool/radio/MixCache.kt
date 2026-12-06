@@ -14,6 +14,8 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * On-device disk cache for live-mixed interactive score pieces inside getCacheDir()/score_mixes/.
@@ -33,10 +35,26 @@ internal object MixCache {
     private const val MAX_CACHE_BYTES = 512L * 1024 * 1024 // 512 MB LRU cap
 
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private val queueLock = Any()
+    private var activeKey: String? = null
+    private var activeCancel: AtomicBoolean? = null
+    private var activeFuture: Future<*>? = null
     private val encoder = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ScoreMixCacheEnc").apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
+        }
+    }
+
+    /** Cancel any in-flight or queued encode matching `key` (e.g. when user skips away mid-playback). */
+    @JvmStatic
+    fun cancelPending(key: String?) {
+        if (key == null) return
+        synchronized(queueLock) {
+            if (activeKey == key) {
+                activeCancel?.set(true)
+                activeFuture?.cancel(false)
+            }
         }
     }
 
@@ -120,7 +138,12 @@ internal object MixCache {
         if (validPrefixes.isEmpty()) return 0
         var removed = 0
         for (f in files) {
-            if (!f.isFile || !isCacheFile(f.name)) continue
+            if (!f.isFile) continue
+            if (f.name.endsWith(".part") && f.delete()) {
+                removed++
+                continue
+            }
+            if (!isCacheFile(f.name)) continue
             if (validPrefixes.none { f.name.startsWith(it) } && f.delete()) removed++
         }
         if (removed > 0) AppLog.d("MixCache: pruned $removed stale cached mix(es)")
@@ -140,46 +163,53 @@ internal object MixCache {
     fun encodeAsync(c: Context?, key: String?, mix: ScoreMix?, stems: Map<String, ScoreMix.Stem>?) {
         if (c == null || key == null || mix == null || stems.isNullOrEmpty()) return
         if (existing(c, key) != null) return
-        if (!inFlight.add(key)) return
+        val cancel = AtomicBoolean(false)
+        synchronized(queueLock) {
+            // Cancel any previous track's in-flight encode so rapid skips never stack encodes or retain old stems
+            if (activeKey != null && activeKey != key) {
+                activeCancel?.set(true)
+                activeFuture?.cancel(false)
+            }
+            if (!inFlight.add(key)) return
+            activeKey = key
+            activeCancel = cancel
+        }
         val app = c.applicationContext
         val zeroReencode = AudioConfig.zeroReencodeCache(app)
-        encoder.execute {
+        val future = encoder.submit {
             val outDir = dir(app)
             outDir.mkdirs()
             var tmp: File? = null
             try {
-                if (existing(app, key) != null) return@execute
+                if (cancel.get() || existing(app, key) != null) return@submit
                 var encoded = false
                 var ext = ".m4a"
                 if (zeroReencode) {
                     ext = ".wav"
                     tmp = File(outDir, "$key.wav.part")
                     AppLog.d("MixCache: writing 32-bit float WAV $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                    writeFloat32Wav(mix, stems, tmp)
-                    encoded = tmp.isFile && tmp.length() > 2048
+                    encoded = writeFloat32Wav(mix, stems, tmp, cancel) && tmp.isFile && tmp.length() > 2048
                 } else {
                     if (Build.VERSION.SDK_INT >= 29) {
                         ext = ".ogg"
                         tmp = File(outDir, "$key.ogg.part")
                         try {
                             AppLog.d("MixCache: encoding Opus $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                            encodeToFile(mix, stems, tmp, opus = true)
-                            encoded = tmp.isFile && tmp.length() > 2048
+                            encoded = encodeToFile(mix, stems, tmp, opus = true, cancel = cancel) && tmp.isFile && tmp.length() > 2048
                         } catch (e: Exception) {
                             AppLog.d("MixCache Opus encode failed, falling back to AAC ($key): $e")
                             tmp.delete()
                             encoded = false
                         }
                     }
-                    if (!encoded) {
+                    if (!encoded && !cancel.get()) {
                         ext = ".m4a"
                         tmp = File(outDir, "$key.m4a.part")
                         AppLog.d("MixCache: encoding AAC $key (${mix.totalFrames / ScoreMix.RATE}s)")
-                        encodeToFile(mix, stems, tmp, opus = false)
-                        encoded = tmp.isFile && tmp.length() > 2048
+                        encoded = encodeToFile(mix, stems, tmp, opus = false, cancel = cancel) && tmp.isFile && tmp.length() > 2048
                     }
                 }
-                if (encoded && tmp != null) {
+                if (encoded && !cancel.get() && tmp != null) {
                     val dst = fileFor(app, key, ext)
                     if (dst.exists()) dst.delete()
                     if (!tmp.renameTo(dst)) {
@@ -190,15 +220,30 @@ internal object MixCache {
                         enforceLruLimit(outDir, dst)
                     }
                 } else {
-                    AppLog.d("MixCache: output too small for $key (${tmp?.length() ?: 0} B)")
+                    if (cancel.get()) {
+                        AppLog.d("MixCache: cancelled $key")
+                    } else {
+                        AppLog.d("MixCache: output too small for $key (${tmp?.length() ?: 0} B)")
+                    }
                     tmp?.delete()
                 }
             } catch (e: Exception) {
                 AppLog.d("MixCache encode failed ($key): $e")
                 tmp?.delete()
             } finally {
+                if (tmp != null && tmp.exists()) tmp.delete()
                 inFlight.remove(key)
+                synchronized(queueLock) {
+                    if (activeKey == key) {
+                        activeKey = null
+                        activeCancel = null
+                        activeFuture = null
+                    }
+                }
             }
+        }
+        synchronized(queueLock) {
+            if (activeKey == key) activeFuture = future
         }
     }
 
@@ -226,7 +271,7 @@ internal object MixCache {
      * Write an uncompressed 48 kHz stereo 32-bit IEEE float WAV (WAVE_FORMAT_IEEE_FLOAT = 3).
      * Zero re-encoding, 100% bit-identical to ScoreMix.mixChunkFloat().
      */
-    private fun writeFloat32Wav(mix: ScoreMix, stems: Map<String, ScoreMix.Stem>, outFile: File) {
+    private fun writeFloat32Wav(mix: ScoreMix, stems: Map<String, ScoreMix.Stem>, outFile: File, cancel: AtomicBoolean): Boolean {
         val dataBytes = mix.totalFrames * 8L // 2 channels * 4 bytes/sample
         if (dataBytes > 0x7FFF_0000L) throw IllegalStateException("WAV too large")
         val dataSize = dataBytes.toInt()
@@ -264,6 +309,7 @@ internal object MixCache {
             out.write(header.array())
             var posFrame = 0L
             while (posFrame < mix.totalFrames) {
+                if (cancel.get()) return false
                 val count = minOf(CHUNK_FRAMES.toLong(), mix.totalFrames - posFrame).toInt()
                 mix.mixChunkFloat(posFrame, count, stems, mixBuf)
                 rawWrap.clear()
@@ -273,9 +319,16 @@ internal object MixCache {
             }
             out.flush()
         }
+        return !cancel.get()
     }
 
-    private fun encodeToFile(mix: ScoreMix, stems: Map<String, ScoreMix.Stem>, outFile: File, opus: Boolean) {
+    private fun encodeToFile(
+        mix: ScoreMix,
+        stems: Map<String, ScoreMix.Stem>,
+        outFile: File,
+        opus: Boolean,
+        cancel: AtomicBoolean
+    ): Boolean {
         val mime = if (opus) MediaFormat.MIMETYPE_AUDIO_OPUS else MediaFormat.MIMETYPE_AUDIO_AAC
         val fmt = MediaFormat.createAudioFormat(mime, ScoreMix.RATE, 2)
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, if (opus) OPUS_BITRATE else AAC_BITRATE)
@@ -299,6 +352,7 @@ internal object MixCache {
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIdx = -1
+        var eosDrained = false
         try {
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
@@ -319,7 +373,7 @@ internal object MixCache {
             var outputDone = false
             var staleAfterEos = 0
 
-            while (!outputDone) {
+            while (!outputDone && !cancel.get()) {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10000)
                     if (inIdx >= 0) {
@@ -347,7 +401,7 @@ internal object MixCache {
                     }
                 }
 
-                while (!outputDone) {
+                while (!outputDone && !cancel.get()) {
                     val outIdx = codec.dequeueOutputBuffer(info, if (inputDone) 10000 else 0)
                     if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         if (inputDone && ++staleAfterEos > 200) outputDone = true
@@ -368,11 +422,13 @@ internal object MixCache {
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            eosDrained = true
                             outputDone = true
                         }
                     }
                 }
             }
+            return eosDrained && !cancel.get()
         } finally {
             try { codec.stop() } catch (_: RuntimeException) {}
             try { codec.release() } catch (_: RuntimeException) {}

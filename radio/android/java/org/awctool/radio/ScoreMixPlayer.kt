@@ -8,6 +8,7 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Process
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -117,6 +118,11 @@ internal class ScoreMixPlayer(
                 .setBufferSizeInBytes(bufBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            cacheCtx?.let { ctx ->
+                AudioConfig.preferredUsbOutput(ctx)?.let { usb ->
+                    at.setPreferredDevice(usb)
+                }
+            }
             at.setVolume(volume)
             synchronized(stateLock) {
                 if (released) {
@@ -166,15 +172,25 @@ internal class ScoreMixPlayer(
         override fun close() {}
     }
 
+    private fun growDirect(old: ByteBuffer, minCapBytes: Int): ByteBuffer {
+        val newCap = max(old.capacity() * 2, minCapBytes)
+        val next = ByteBuffer.allocateDirect(newCap).order(ByteOrder.LITTLE_ENDIAN)
+        val pos = old.position()
+        old.flip()
+        next.put(old)
+        next.position(pos)
+        return next
+    }
+
     private fun decodeOpusBytes(opusBytes: ByteArray, expectedFrames: Int): ScoreMix.Stem {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
             ex.setDataSource(ByteArraySource(opusBytes))
-            if (ex.trackCount <= 0) return ScoreMix.Stem(ShortArray(0))
+            if (ex.trackCount <= 0) return ScoreMix.Stem.EMPTY
             ex.selectTrack(0)
             var fmt = ex.getTrackFormat(0)
-            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return ScoreMix.Stem(ShortArray(0))
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return ScoreMix.Stem.EMPTY
             var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             } else 2
@@ -203,10 +219,11 @@ internal class ScoreMixPlayer(
             } catch (_: RuntimeException) {
             }
 
-            val initCap = max(if (expectedFrames > 0) expectedFrames * 2 else 96000, 16384)
-            var out16: ShortArray? = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) null else ShortArray(initCap)
-            var out32: FloatArray? = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) FloatArray(initCap) else null
-            var outLen = 0
+            val isFloat = { pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT }
+            var bps = if (isFloat()) 4 else 2
+            val initSamples = max(if (expectedFrames > 0) expectedFrames * 2 else 96000, 16384)
+            var direct = ByteBuffer.allocateDirect(initSamples * bps).order(ByteOrder.LITTLE_ENDIAN)
+            var outSamples = 0
 
             val info = MediaCodec.BufferInfo()
             var inputDone = false
@@ -242,43 +259,32 @@ internal class ScoreMixPlayer(
                             ob.position(info.offset)
                             ob.limit(info.offset + info.size)
                             ob.order(ByteOrder.LITTLE_ENDIAN)
-                            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                var buf = out32 ?: FloatArray(initCap).also { out32 = it }
-                                val rawSamples = info.size / 4
-                                val stereoSamples = if (channels == 1) rawSamples * 2 else rawSamples
-                                if (outLen + stereoSamples > buf.size) {
-                                    buf = buf.copyOf(max(buf.size * 2, outLen + stereoSamples))
-                                    out32 = buf
-                                }
-                                if (channels == 1) {
+                            val floatNow = isFloat()
+                            bps = if (floatNow) 4 else 2
+                            val rawSamples = info.size / bps
+                            val stereoSamples = if (channels == 1) rawSamples * 2 else rawSamples
+                            val needBytes = (outSamples + stereoSamples) * bps
+                            if (needBytes > direct.capacity()) {
+                                direct = growDirect(direct, needBytes)
+                            }
+                            if (channels == 1) {
+                                if (floatNow) {
                                     for (i in 0 until rawSamples) {
                                         val s = ob.float
-                                        buf[outLen++] = s
-                                        buf[outLen++] = s
+                                        direct.putFloat(s)
+                                        direct.putFloat(s)
                                     }
                                 } else {
-                                    ob.asFloatBuffer().get(buf, outLen, rawSamples)
-                                    outLen += rawSamples
-                                }
-                            } else {
-                                var buf = out16 ?: ShortArray(initCap).also { out16 = it }
-                                val rawSamples = info.size / 2
-                                val stereoSamples = if (channels == 1) rawSamples * 2 else rawSamples
-                                if (outLen + stereoSamples > buf.size) {
-                                    buf = buf.copyOf(max(buf.size * 2, outLen + stereoSamples))
-                                    out16 = buf
-                                }
-                                if (channels == 1) {
                                     for (i in 0 until rawSamples) {
                                         val s = ob.short
-                                        buf[outLen++] = s
-                                        buf[outLen++] = s
+                                        direct.putShort(s)
+                                        direct.putShort(s)
                                     }
-                                } else {
-                                    ob.asShortBuffer().get(buf, outLen, rawSamples)
-                                    outLen += rawSamples
                                 }
+                            } else {
+                                direct.put(ob)
                             }
+                            outSamples += stereoSamples
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
@@ -292,7 +298,17 @@ internal class ScoreMixPlayer(
                         channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     }
                     if (ofmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        pcmEncoding = ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        val newEnc = ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        if (newEnc != pcmEncoding && outSamples == 0) {
+                            pcmEncoding = newEnc
+                            bps = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+                            val wantBytes = initSamples * bps
+                            if (direct.capacity() < wantBytes) {
+                                direct = ByteBuffer.allocateDirect(wantBytes).order(ByteOrder.LITTLE_ENDIAN)
+                            }
+                        } else {
+                            pcmEncoding = newEnc
+                        }
                     }
                 } else if (inputDone) {
                     if (++staleAfterEos > 40) break
@@ -301,14 +317,19 @@ internal class ScoreMixPlayer(
                 else if (++idleLoops > 200) break
             }
 
-            val wantSamples = if (expectedFrames > 0) expectedFrames * 2 else outLen
-            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT && out32 != null) {
-                val res = if (outLen != wantSamples) out32.copyOf(wantSamples) else out32
-                return ScoreMix.Stem(res)
+            if (released || outSamples == 0) return ScoreMix.Stem.EMPTY
+            val floatOut = isFloat()
+            bps = if (floatOut) 4 else 2
+            val wantSamples = if (expectedFrames > 0) expectedFrames * 2 else outSamples
+            val wantBytes = wantSamples * bps
+            if (wantBytes > direct.capacity()) {
+                direct = growDirect(direct, wantBytes)
             }
-            val arr = out16 ?: return ScoreMix.Stem(ShortArray(0))
-            val res = if (outLen != wantSamples) arr.copyOf(wantSamples) else arr
-            return ScoreMix.Stem(res)
+            // Zero-pad tail if decoded shorter than expectedFrames
+            if (direct.position() < wantBytes) {
+                while (direct.position() < wantBytes) direct.put(0)
+            }
+            return ScoreMix.Stem(direct, floatOut, wantSamples)
         } finally {
             if (codec != null) {
                 try { codec.stop() } catch (_: RuntimeException) {}
@@ -468,5 +489,6 @@ internal class ScoreMixPlayer(
             }
             stems = null
         }
+        cacheKey?.let { MixCache.cancelPending(it) }
     }
 }

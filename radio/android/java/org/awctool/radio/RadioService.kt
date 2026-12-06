@@ -13,6 +13,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaDescription
@@ -272,10 +274,23 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         return binder
     }
 
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (addedDevices?.any {
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                } == true
+            ) {
+                AudioConfig.syncBitPerfectUsb(this@RadioService, AudioAttributes.USAGE_MEDIA)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this)
-        audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio = am
+        am.registerAudioDeviceCallback(deviceCallback, handler)
         val ch = NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW).apply {
             setShowBadge(false)
         }
@@ -692,6 +707,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         destroyed = true
         Widgets.off(this)
         PackStore.removeListener(this)
+        audio?.unregisterAudioDeviceCallback(deviceCallback)
         getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(settingsListener)
         handler.removeCallbacksAndMessages(null)
         engine?.stop()
@@ -1180,14 +1196,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
             updatePodcastSession(ms, ps)
             return
         }
-        val pos = if (itemStart > 0) (maxOf(0.0, System.currentTimeMillis() / 1000.0 - itemStart) * 1000).toLong() else 0L
-        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
-            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
-        val pb = PlaybackState.Builder().setActions(actions).setState(ps, pos, if (state == PLAYING) 1f else 0f)
-        if (stationIndex >= 0) pb.setActiveQueueItemId(stationIndex.toLong())
-        ms.setPlaybackState(pb.build())
         val md = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title.ifEmpty { stationName })
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artist.ifEmpty { stationName })
@@ -1200,7 +1208,16 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
             md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
             md.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
         }
+        // Publish MediaMetadata BEFORE PlaybackState so Bluetooth AVRCP never times out waiting for metadata sync
         ms.setMetadata(md.build())
+        val pos = if (itemStart > 0) (maxOf(0.0, System.currentTimeMillis() / 1000.0 - itemStart) * 1000).toLong() else 0L
+        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
+            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
+            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
+        val pb = PlaybackState.Builder().setActions(actions).setState(ps, pos, if (state == PLAYING) 1f else 0f)
+        if (stationIndex >= 0) pb.setActiveQueueItemId(stationIndex.toLong())
+        ms.setPlaybackState(pb.build())
     }
 
     private fun updatePodcastSession(ms: MediaSession, ps: Int) {
@@ -1208,20 +1225,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         val score = isScore()
         val music = isMusic()
         val pod = !score && !music
-        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
-            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or PlaybackState.ACTION_SEEK_TO
-        if (pod) actions = actions or PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
-        val reportedState = if (ps == PlaybackState.STATE_PLAYING && ep.isLoading()) PlaybackState.STATE_BUFFERING else ps
-        val pb = PlaybackState.Builder().setActions(actions)
-            .setState(reportedState, (ep.position() * 1000).toLong(), if (reportedState == PlaybackState.STATE_PLAYING) 1f else 0f)
-            .setActiveQueueItemId(ep.index().toLong())
-        if (pod) {
-            pb.addCustomAction(jumpAction(-BACK_SECONDS, R.string.act_rewind, R.drawable.ic_rewind))
-                .addCustomAction(jumpAction(FORWARD_SECONDS, R.string.act_forward, R.drawable.ic_forward))
-        }
-        ms.setPlaybackState(pb.build())
         val md = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, if (pod) stationName else artist)
@@ -1241,7 +1244,22 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
             md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
             md.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
         }
+        // Publish MediaMetadata BEFORE PlaybackState so Bluetooth AVRCP never times out waiting for metadata sync
         ms.setMetadata(md.build())
+        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
+            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
+            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or PlaybackState.ACTION_SEEK_TO
+        if (pod) actions = actions or PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
+        val reportedState = if (ps == PlaybackState.STATE_PLAYING && ep.isLoading()) PlaybackState.STATE_BUFFERING else ps
+        val pb = PlaybackState.Builder().setActions(actions)
+            .setState(reportedState, (ep.position() * 1000).toLong(), if (reportedState == PlaybackState.STATE_PLAYING) 1f else 0f)
+            .setActiveQueueItemId(ep.index().toLong())
+        if (pod) {
+            pb.addCustomAction(jumpAction(-BACK_SECONDS, R.string.act_rewind, R.drawable.ic_rewind))
+                .addCustomAction(jumpAction(FORWARD_SECONDS, R.string.act_forward, R.drawable.ic_forward))
+        }
+        ms.setPlaybackState(pb.build())
     }
 
     private fun jumpAction(seconds: Int, labelRes: Int, icon: Int): PlaybackState.CustomAction {

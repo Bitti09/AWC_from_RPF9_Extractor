@@ -137,6 +137,14 @@ object AudioConfig {
             it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
 
+    /** Returns the connected USB DAC when Bit-Perfect USB mode is enabled, or null. */
+    @JvmStatic
+    fun preferredUsbOutput(c: Context): AudioDeviceInfo? {
+        if (!bitPerfectUsb(c)) return null
+        val am = c.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        return findUsbOutput(am)
+    }
+
     /** Human-readable description of the highest-priority active audio output route. */
     @JvmStatic
     fun describeActiveOutput(c: Context): String {

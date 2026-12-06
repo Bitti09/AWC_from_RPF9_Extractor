@@ -106,6 +106,9 @@ internal class Pack(
     fun fd(): FileDescriptor = fd
 
     @Throws(IOException::class)
+    fun readAt(pos: Long, buf: ByteBuffer): Int = channel.read(buf, pos)
+
+    @Throws(IOException::class)
     fun read(path: String): ByteArray {
         val e = files[path]
         if (e == null || e.length > (16 shl 20)) throw IOException("missing: $path")
