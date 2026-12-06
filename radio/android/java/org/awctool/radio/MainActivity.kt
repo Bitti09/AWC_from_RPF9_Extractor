@@ -890,7 +890,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
             for (st in stations) avail = avail or st.available()
             if (avail != 0) {
                 m.add(
-                    Ui.Choice(Content.summary(this, avail), null, false) {
+                    Ui.Choice(getString(R.string.content_title), null, false, Content.detail(this, avail)) {
                         Content.sheet(this, avail)
                     }
                 )

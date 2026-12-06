@@ -277,6 +277,7 @@ internal object Ui {
         val label: CharSequence,
         val image: Bitmap?,
         val chosen: Boolean,
+        val sub: CharSequence? = null,
         val action: () -> Unit
     )
 
@@ -311,10 +312,23 @@ internal object Ui {
                 val lp = LinearLayout.LayoutParams(dp(c, 44f), dp(c, 44f)).apply { rightMargin = dp(c, 16f) }
                 row.addView(logo(c, ch.image, 10f), lp)
             }
-            row.addView(
-                oneLine(strong(c, ch.label, 16f, if (ch.chosen) SUN else TEXT)),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
+            if (ch.sub != null) {
+                val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(oneLine(strong(c, ch.label, 16f, if (ch.chosen) SUN else TEXT)))
+                col.addView(
+                    text(c, ch.sub, 13f, MUTED).apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(c, 2f), 0, 0)
+                    }
+                )
+                row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            } else {
+                row.addView(
+                    oneLine(strong(c, ch.label, 16f, if (ch.chosen) SUN else TEXT)),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+            }
             if (ch.chosen) {
                 val tick = ImageView(c).apply {
                     setImageResource(R.drawable.ic_check)

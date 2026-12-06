@@ -12,17 +12,22 @@ internal object Content {
     @JvmField val WHAT = intArrayOf(R.string.c_ads_what, R.string.c_news_what, R.string.c_dj_what, R.string.c_talk_what, R.string.c_jingles_what)
 
     @JvmStatic
-    fun summary(c: Context, available: Int, talkOnly: Boolean = false): String {
+    fun detail(c: Context, available: Int, talkOnly: Boolean = false): String {
         if (available == 0) return c.getString(R.string.content_nothing)
         val on = RadioService.content(c) and available
-        val what = when {
+        return when {
             on == 0 -> c.getString(if (talkOnly) R.string.content_shows_only else R.string.content_songs_only)
             on == available -> c.getString(R.string.content_all)
             else -> KINDS.indices
                 .filter { (on and KINDS[it]) != 0 }
                 .joinToString(", ") { c.getString(NAMES[it]) }
         }
-        return c.getString(R.string.content_row, what)
+    }
+
+    @JvmStatic
+    fun summary(c: Context, available: Int, talkOnly: Boolean = false): String {
+        if (available == 0) return c.getString(R.string.content_nothing)
+        return c.getString(R.string.content_row, detail(c, available, talkOnly))
     }
 
     @JvmStatic
