@@ -651,6 +651,5 @@ internal class ScoreMixPlayer(
         if (threadToJoin != null && Thread.currentThread() !== threadToJoin) {
             try { threadToJoin.join(250) } catch (_: InterruptedException) {}
         }
-        cacheKey?.let { MixCache.cancelPending(it) }
     }
 }
