@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
         alarms?.refresh()
     }
 
-    private val backCallback = object : OnBackPressedCallback(true) {
+    private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             when {
                 playerOpen -> openPlayer(false)
@@ -134,7 +134,16 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                     onBackPressedDispatcher.onBackPressed()
                 }
             }
+            syncBackEnabled()
         }
+    }
+
+    private fun syncBackEnabled() {
+        backCallback.isEnabled = playerOpen ||
+            (tab == TAB_PODCASTS && podcastShown != null) ||
+            (tab == TAB_SCORE && (scoreShown != null || scoreWords.isNotEmpty())) ||
+            (tab == TAB_MUSIC && (musicShown != null || musicWords.isNotEmpty())) ||
+            tab != TAB_RADIO
     }
 
     private val conn = object : ServiceConnection {
@@ -298,6 +307,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                     }
                     override fun searched(words: String) {
                         musicWords = words
+                        syncBackEnabled()
                     }
                     override fun play(queue: String, index: Int) {
                         playEpisode(queue, index)
@@ -314,7 +324,10 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                     this, scores, if (at < 0) null else scores[at], scoreSub, scoreWords,
                     object : ScoreList.Actions {
                         override fun show(group: String?, sub: String?) = showScore(group, sub)
-                        override fun searched(words: String) { scoreWords = words }
+                        override fun searched(words: String) {
+                            scoreWords = words
+                            syncBackEnabled()
+                        }
                         override fun play(group: String, piece: Int) = playEpisode(group, piece)
                     }
                 ).also { main.addView(it, fill) }
@@ -424,6 +437,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
 
         overlay = if (playerOpen) wantedPlayer() else null
         if (overlay != null) overlay!!.visibility = View.VISIBLE else playerOpen = false
+        syncBackEnabled()
         Ui.applySystemInsets(root)
         setContentView(root)
         update()
@@ -589,6 +603,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
     private fun openPlayer(open: Boolean) {
         if (open == playerOpen || (open && wantedPlayer() == null)) return
         playerOpen = open
+        syncBackEnabled()
         if (open) {
             overlay = wantedPlayer()
             val v = overlay ?: return
