@@ -403,6 +403,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                 override fun sleep() = showSleepSheet()
                 override fun shuffle() = command(RadioService.ACTION_SHUFFLE)
                 override fun repeat() = command(RadioService.ACTION_REPEAT)
+                override fun layers() = ScoreLayerActivity.open(this@MainActivity)
                 override fun episodes(podcast: String) {
                     openPlayer(false)
                     when {

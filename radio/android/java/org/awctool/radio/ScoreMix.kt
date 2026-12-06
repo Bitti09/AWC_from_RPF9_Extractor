@@ -102,6 +102,17 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         @JvmField val stemName: String = ""
     ) {
         fun endFrame(): Long = startFrame + if (loop) durFrames else min(durFrames, stemFrames.toLong())
+        fun layerKey(): String = stemName.ifEmpty { stem }
+    }
+
+    data class LayerInfo(
+        val key: String,
+        val label: String,
+        val clips: List<Clip>,
+        val firstFrame: Long,
+        val lastFrame: Long
+    ) {
+        fun isActiveAt(frame: Long): Boolean = clips.any { frame >= it.startFrame && frame < it.endFrame() }
     }
 
     @JvmField val totalFrames: Long
@@ -134,6 +145,31 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         return seen.toList()
     }
 
+    private val cachedLayers: List<LayerInfo> by lazy {
+        val grouped = LinkedHashMap<String, MutableList<Clip>>()
+        for (c in clips) {
+            grouped.getOrPut(c.layerKey()) { ArrayList() }.add(c)
+        }
+        val out = ArrayList<LayerInfo>(grouped.size)
+        var idx = 0
+        for ((key, list) in grouped) {
+            idx++
+            val label = list.firstOrNull()?.stemName?.ifEmpty { null } ?: "Layer $idx"
+            var first = Long.MAX_VALUE
+            var last = 0L
+            for (c in list) {
+                if (c.startFrame < first) first = c.startFrame
+                val end = c.endFrame()
+                if (end > last) last = end
+            }
+            out.add(LayerInfo(key, label, list, if (first == Long.MAX_VALUE) 0L else first, last))
+        }
+        out
+    }
+
+    /** Ordered list of playable layers (grouped by stemName, falling back to unique stem path). */
+    fun layers(): List<LayerInfo> = cachedLayers
+
     /**
      * Render `count` stereo frames starting at `posFrame` into `outFloat` (interleaved 32-bit float
      * stereo in [-1.0, +1.0], length >= count * 2) with stereo-linked 0.95 tanh safety limiting.
@@ -153,8 +189,9 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         val chunkEnd = posFrame + count
         for (ci in clips.indices) {
             val c = clips[ci]
-            if (soloStem != null && c.stemName.isNotEmpty() && c.stemName != soloStem) continue
-            if (mutedStems.isNotEmpty() && c.stemName.isNotEmpty() && c.stemName in mutedStems) continue
+            val lk = c.layerKey()
+            if (soloStem != null && lk != soloStem) continue
+            if (mutedStems.isNotEmpty() && lk in mutedStems) continue
 
             val clipEnd = c.endFrame()
             if (clipEnd <= posFrame || c.startFrame >= chunkEnd) continue

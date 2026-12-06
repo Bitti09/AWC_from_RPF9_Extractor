@@ -50,6 +50,19 @@
     <string name="info_close">Close</string>
     <string name="info_copy">Copy log</string>
     <string name="info_copied">Log copied</string>
+    <string name="log_clear">Clear log</string>
+    <string name="log_cleared">Log cleared</string>
+    <string name="act_back">Back</string>
+    <string name="layers_title">Layers</string>
+    <string name="layers_button">Layers (%1$d)</string>
+    <string name="layers_count">%1$d layers</string>
+    <string name="layers_full_mix">Full mix</string>
+    <string name="layers_solo_badge">Solo: %1$s</string>
+    <string name="layers_muted_count">%1$d muted</string>
+    <string name="layers_play_single">Play single layer</string>
+    <string name="layers_mute">M</string>
+    <string name="layers_muted">MUTED</string>
+    <string name="layers_empty">No layers available for this piece.</string>
     <string name="battery_failed">The battery settings could not be opened</string>
 
     <string name="auto_no_pack">Choose the folder with your station packs in the AWC Radio app on your phone first.</string>

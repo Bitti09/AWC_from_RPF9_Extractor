@@ -17,6 +17,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -583,20 +586,46 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
         if (pieces > 0) info.append('\n').append(getString(R.string.info_score, pieces))
         for (p in c.problems) info.append('\n').append(getString(R.string.info_skipped, p))
         val body = info.toString()
-        val log = AppLog.text()
-        val tv = Ui.text(this, "$body\n\n$log", 11f, Ui.TEXT).apply {
+        val tv = Ui.text(this, "$body\n\n${AppLog.text()}", 11f, Ui.TEXT).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(Ui.dp(this@SettingsActivity, 16f), Ui.dp(this@SettingsActivity, 12f), Ui.dp(this@SettingsActivity, 16f), Ui.dp(this@SettingsActivity, 12f))
         }
         val sv = ScrollView(this).apply { addView(tv) }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(
+                Ui.dp(this@SettingsActivity, 20f),
+                Ui.dp(this@SettingsActivity, 16f),
+                Ui.dp(this@SettingsActivity, 8f),
+                Ui.dp(this@SettingsActivity, 4f)
+            )
+            val titleText = Ui.strong(this@SettingsActivity, getString(R.string.info_title), 19f, Ui.TEXT)
+            addView(titleText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val clearBtn = Ui.icon(
+                this@SettingsActivity,
+                R.drawable.ic_delete,
+                getString(R.string.log_clear),
+                44,
+                Ui.MUTED
+            ).apply {
+                setOnClickListener {
+                    AppLog.clear()
+                    tv.text = "$body\n\n"
+                    Toast.makeText(this@SettingsActivity, R.string.log_cleared, Toast.LENGTH_SHORT).show()
+                }
+            }
+            addView(clearBtn, LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 44f), Ui.dp(this@SettingsActivity, 44f)))
+        }
         AlertDialog.Builder(this, R.style.AppDialog)
-            .setTitle(R.string.info_title)
+            .setCustomTitle(titleRow)
             .setView(sv)
             .setPositiveButton(R.string.info_close, null)
             .setNeutralButton(R.string.info_copy) { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("AWC-Radio(next) log", "$body\n\n$log"))
+                val current = "$body\n\n${AppLog.text()}"
+                cm.setPrimaryClip(ClipData.newPlainText("AWC-Radio(next) log", current))
                 Toast.makeText(this, R.string.info_copied, Toast.LENGTH_SHORT).show()
             }
             .show()

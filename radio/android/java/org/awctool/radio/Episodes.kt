@@ -56,7 +56,18 @@ internal class Episodes(
     fun index(): Int = index
     fun count(): Int = list.size
     fun current(): Schedule.Track? = if (index < 0) null else list[index]
+    fun currentPlayer(): Player? = player
     fun isPlaying(): Boolean = wanted
+
+    fun replacePlayer(newPlayer: Player, startPos: Double) {
+        drop()
+        target = startPos.coerceIn(0.0, duration())
+        saved = target
+        started = false
+        failed = false
+        ended = false
+        player = newPlayer
+    }
     fun isLoading(): Boolean = wanted && !started && !failed
     fun loadingDone(): Int = if (isLoading()) player?.loadingDone() ?: 0 else 0
     fun loadingTotal(): Int = if (isLoading()) player?.loadingTotal() ?: 0 else 0

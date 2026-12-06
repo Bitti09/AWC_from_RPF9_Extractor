@@ -46,6 +46,8 @@
 
         <activity android:name=".SettingsActivity" android:exported="false" />
 
+        <activity android:name=".ScoreLayerActivity" android:exported="false" />
+
         <!-- what Android's installer says about an update -->
         <receiver android:name=".InstallReceiver" android:exported="false" />
 

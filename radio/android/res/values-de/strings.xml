@@ -50,6 +50,19 @@
     <string name="info_close">Schließen</string>
     <string name="info_copy">Protokoll kopieren</string>
     <string name="info_copied">Protokoll kopiert</string>
+    <string name="log_clear">Protokoll leeren</string>
+    <string name="log_cleared">Protokoll geleert</string>
+    <string name="act_back">Zurück</string>
+    <string name="layers_title">Spuren</string>
+    <string name="layers_button">Spuren (%1$d)</string>
+    <string name="layers_count">%1$d Spuren</string>
+    <string name="layers_full_mix">Vollmix</string>
+    <string name="layers_solo_badge">Solo: %1$s</string>
+    <string name="layers_muted_count">%1$d stumm</string>
+    <string name="layers_play_single">Einzelspur abspielen</string>
+    <string name="layers_mute">M</string>
+    <string name="layers_muted">STUMM</string>
+    <string name="layers_empty">Keine Spuren für dieses Stück verfügbar.</string>
     <string name="battery_failed">Die Akku-Einstellungen konnten nicht geöffnet werden</string>
 
     <string name="auto_no_pack">Wähle zuerst in der AWC-Radio-App auf dem Handy den Ordner mit den Sender-Packs aus.</string>

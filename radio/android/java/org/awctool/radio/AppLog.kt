@@ -86,4 +86,16 @@ internal object AppLog {
         }
         return sb.toString()
     }
+
+    @JvmStatic
+    @Synchronized
+    fun clear() {
+        lines.clear()
+        val target = file ?: return
+        try {
+            if (target.exists()) FileOutputStream(target, false).close()
+            File(target.parentFile, "log.old.txt").delete()
+        } catch (_: IOException) {
+        }
+    }
 }

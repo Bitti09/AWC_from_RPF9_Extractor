@@ -213,6 +213,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private var partShown = -2
     private var lastWakeRenewMs = 0L
     private var cachedQueue: List<RadioBridgePlayer.QueueEntry> = emptyList()
+    private var pendingSoloStem: String? = null
+    private var pendingMutedStems: Set<String> = emptySet()
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PREF_CONTENT || key == PREF_FADE_ON || key == PREF_FADE_SEC) applyProgramme()
@@ -1131,6 +1133,88 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     fun mixDone(): Int = episodes?.loadingDone() ?: 0
     fun mixTotal(): Int = episodes?.loadingTotal() ?: 0
 
+    fun currentScoreMix(): ScoreMix? {
+        if (!isScore()) return null
+        val st = station ?: return null
+        val t = episodes?.current() ?: return null
+        return st.mixOf(t)
+    }
+
+    fun currentScoreCoverColor(): Int {
+        val st = station ?: return StationColor.plain().tint
+        val idx = episodeIndex()
+        return if (idx >= 0) Logos.color(st.coverOf(idx)).tint else Logos.color(st).tint
+    }
+
+    fun isLiveStemPlayer(): Boolean = episodes?.currentPlayer() is ScoreMixPlayer
+
+    fun soloStem(): String? = (episodes?.currentPlayer() as? ScoreMixPlayer)?.soloStem ?: pendingSoloStem
+
+    fun mutedStems(): Set<String> = (episodes?.currentPlayer() as? ScoreMixPlayer)?.mutedStems ?: pendingMutedStems
+
+    fun ensureLiveStemPlayer(): Boolean {
+        if (!isScore()) return false
+        val ep = episodes ?: return false
+        if (ep.currentPlayer() is ScoreMixPlayer) return true
+        val st = station ?: return false
+        val track = ep.current() ?: return false
+        val mix = st.mixOf(track) ?: return false
+        val pk = st.packOf(track) ?: return false
+        val pos = ep.position()
+        val ck = MixCache.keyFor(pk, track.key)
+        val cacheKey = if (MixCache.existing(this, ck) != null) null else ck
+        val live = ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, cacheKey, AudioConfig.floatDecode(this))
+        live.soloStem = pendingSoloStem
+        live.mutedStems = pendingMutedStems
+        ep.replacePlayer(live, pos)
+        episodeLoading = true
+        if (state == PLAYING) {
+            handler.removeCallbacks(tickRun)
+            handler.post(tickRun)
+        }
+        updateSession()
+        return true
+    }
+
+    fun setSoloStem(layerKey: String?) {
+        pendingSoloStem = layerKey
+        if (layerKey != null) ensureLiveStemPlayer()
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.soloStem = layerKey
+    }
+
+    fun toggleMuteStem(layerKey: String) {
+        ensureLiveStemPlayer()
+        val next = LinkedHashSet(mutedStems())
+        if (!next.add(layerKey)) next.remove(layerKey)
+        pendingMutedStems = next
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.mutedStems = next
+    }
+
+    fun clearStemFilters() {
+        pendingSoloStem = null
+        pendingMutedStems = emptySet()
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
+            it.soloStem = null
+            it.mutedStems = emptySet()
+        }
+    }
+
+    fun playSingleLayer(layerKey: String, firstSec: Double?, activeNow: Boolean) {
+        pendingMutedStems = emptySet()
+        pendingSoloStem = layerKey
+        ensureLiveStemPlayer()
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
+            it.mutedStems = emptySet()
+            it.soloStem = layerKey
+        }
+        if (!activeNow && firstSec != null) {
+            seek(firstSec)
+        }
+        if (state == PAUSED) {
+            resumeLive()
+        }
+    }
+
     private fun newEpisodes(p: Library.Station): Episodes {
         val memory: Episodes.Memory = if (p.score == null && !p.music) Heard(this) else FROM_THE_START
         return Episodes(
@@ -1196,6 +1280,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private fun onEpisodeChanged() {
         val ep = episodes ?: return
         val st = station ?: return
+        pendingSoloStem = null
+        pendingMutedStems = emptySet()
         val more = ep.index() + 1 < ep.count()
         when {
             isScore() -> {
@@ -1267,6 +1353,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         episodes?.release()
         episodes = null
         station = null
+        pendingSoloStem = null
+        pendingMutedStems = emptySet()
     }
 
     override fun onStationsChanged() {

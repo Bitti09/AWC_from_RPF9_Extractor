@@ -37,6 +37,7 @@ internal class EpisodeScreen(
         fun episodes(podcast: String)
         fun shuffle()
         fun repeat()
+        fun layers()
     }
 
     companion object {
@@ -61,6 +62,9 @@ internal class EpisodeScreen(
     private val shuffle: TextView
     private val repeat: TextView
     private val order: LinearLayout // shuffle and repeat: only for songs
+    private val layersBtn: ImageButton
+    private val layersPill: TextView
+    private val layersRow: LinearLayout // only for multi-layer interactive score pieces
     private var coverShown: Library.Station? = null
     private val bar: SeekBar
     private val toggle: ImageButton
@@ -89,7 +93,11 @@ internal class EpisodeScreen(
         top.addView(close, LayoutParams(dp(48f), dp(48f)))
         kind = Ui.strong(activity, activity.getString(R.string.podcast), 13f, Color.WHITE).apply { gravity = Gravity.CENTER }
         top.addView(kind, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(TextView(activity), LayoutParams(dp(48f), dp(48f)))
+        layersBtn = Ui.icon(activity, R.drawable.ic_layers, activity.getString(R.string.layers_title), 48, Color.WHITE).apply {
+            visibility = INVISIBLE
+            setOnClickListener { actions.layers() }
+        }
+        top.addView(layersBtn, LayoutParams(dp(48f), dp(48f)))
         addView(top)
 
         val body = LinearLayout(activity).apply { orientation = if (wide) HORIZONTAL else VERTICAL }
@@ -235,6 +243,17 @@ internal class EpisodeScreen(
         order.addView(shuffle, ol)
         order.addView(repeat, or)
         col.addView(order)
+
+        layersRow = LinearLayout(activity).apply {
+            setPadding(dp(6f), dp(if (wide || small) 6f else 12f), dp(6f), 0)
+            visibility = GONE
+        }
+        layersPill = extra(activity.getString(R.string.layers_title), small).apply {
+            setOnClickListener { actions.layers() }
+        }
+        layersRow.addView(layersPill, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        col.addView(layersRow)
+
         col.addView(extras)
 
         next = Ui.oneLine(Ui.text(activity, "", 13f, SOFT)).apply {
@@ -359,6 +378,27 @@ internal class EpisodeScreen(
         val place = if (score || music) "" else context.getString(R.string.episode_of, i + 1, podcast.songs.size)
         if (!score && !music) set(kind, if (named) place else context.getString(R.string.podcast))
         if (music) set(kind, Ui.nameOf(context, podcast))
+        val mix = radio.currentScoreMix()
+        val hasLayers = score && mix != null && mix.clips.isNotEmpty()
+        layersBtn.visibility = if (hasLayers) VISIBLE else INVISIBLE
+        layersRow.visibility = if (hasLayers) VISIBLE else GONE
+        if (hasLayers) {
+            val solo = radio.soloStem()
+            val mutedCount = radio.mutedStems().size
+            val filtered = solo != null || mutedCount > 0
+            val layerCount = mix!!.layers().size
+            layersBtn.setColorFilter(if (filtered) Ui.SUN else Color.WHITE)
+            layersPill.setTextColor(if (filtered) Ui.SUN else Color.WHITE)
+            val label = when {
+                solo != null -> {
+                    val nameOfSolo = mix.layers().firstOrNull { it.key == solo }?.label ?: solo
+                    context.getString(R.string.layers_solo_badge, nameOfSolo)
+                }
+                mutedCount > 0 -> context.getString(R.string.layers_muted_count, mutedCount)
+                else -> context.getString(R.string.layers_button, layerCount)
+            }
+            set(layersPill, label)
+        }
         val mixTotal = radio.mixTotal()
         val mixing = mixTotal > 0
         coverScrim.visibility = if (mixing) VISIBLE else GONE
