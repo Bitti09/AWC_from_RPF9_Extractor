@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -77,7 +78,8 @@ public class MainActivity extends Activity implements PackStore.Listener {
     private Boolean miniPlaying;
     private Heard heardCache;
     private boolean justCreated;
-    private ProgressBar miniBar;
+    private ProgressBar miniBar, miniSpinner;
+    private View miniSpinnerBg;
     private Object miniShown;
     private int scrolledTo = -1, ticks;
 
@@ -515,11 +517,25 @@ public class MainActivity extends Activity implements PackStore.Listener {
             if (p != null) showPodcast(p.name);
             else openPlayer(true);
         });
+        miniPlaying = null;
+        miniShown = null;
+        miniPodcast = false;
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         line.setPadding(dp(10), dp(9), dp(4), dp(7));
+        FrameLayout logoWrap = new FrameLayout(this);
         miniLogo = new Ui.SquareImage(this, 12);
-        line.addView(miniLogo, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        logoWrap.addView(miniLogo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        miniSpinnerBg = new View(this);
+        miniSpinnerBg.setBackground(Ui.rounded(this, 0x88000000, 12));
+        miniSpinnerBg.setVisibility(View.GONE);
+        logoWrap.addView(miniSpinnerBg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        miniSpinner = new ProgressBar(this);
+        miniSpinner.setIndeterminate(true);
+        miniSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+        miniSpinner.setVisibility(View.GONE);
+        logoWrap.addView(miniSpinner, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+        line.addView(logoWrap, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(12), 0, dp(4), 0);
@@ -907,10 +923,17 @@ public class MainActivity extends Activity implements PackStore.Listener {
                 mini.setBackground(Ui.ripple(bg, Ui.rounded(this, Color.WHITE, 20)));
             }
             String name = Ui.nameOf(this, st);
+            int mixTotal = active && s != null ? s.mixTotal() : 0;
+            boolean mixing = mixTotal > 0;
+            if (miniSpinner != null) {
+                miniSpinner.setVisibility(mixing ? View.VISIBLE : View.GONE);
+                miniSpinnerBg.setVisibility(mixing ? View.VISIBLE : View.GONE);
+            }
             set(miniTitle, !active ? name : s.title.isEmpty() ? getString(R.string.loading) : s.title);
             if (area && heardCache == null) heardCache = new Heard(this);
             int go = area ? heardCache.resumeAt(st) : -1;
-            set(miniSub, area ? (go < 0 ? getString(R.string.podcast_all_heard) : getString(R.string.podcast_continue, go + 1))
+            set(miniSub, mixing ? getString(R.string.mixing_stems, s.mixDone(), mixTotal)
+                    : area ? (go < 0 ? getString(R.string.podcast_all_heard) : getString(R.string.podcast_continue, go + 1))
                     : !active ? getString(R.string.tap_play)
                     : s.artist.isEmpty() ? name : name + " • " + s.artist);
             if (miniPlaying == null || miniPlaying != playing) {

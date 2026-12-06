@@ -1,6 +1,7 @@
 package org.awctool.radio;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Gravity;
@@ -12,6 +13,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -44,6 +46,7 @@ final class ScoreList extends LinearLayout {
         TextView title;
         ImageView mark;
         Ui.EqView eq;
+        ProgressBar spinner;
     }
 
     /** A line of what a search found: a heading, a hint, a sub group or a piece. */
@@ -65,12 +68,13 @@ final class ScoreList extends LinearLayout {
     private String words;
     private String onGroup = "", onTitle = "";          // what is on: the group, the piece, and whether it is heard
     private int onPiece = -1;
-    private boolean onPlaying, rowsUpdated;
+    private boolean onPlaying, onMixing, rowsUpdated;
     private final List<Library.Station> scores;
     private final Library.Station open;                 // the group that is shown, or null
     private final String sub;                           // the sub group that is shown, or null
     private final List<Row> rows = new ArrayList<>();
     private final List<TextView> states = new ArrayList<>();
+    private final List<View> cardSpinners = new ArrayList<>();
 
     ScoreList(Activity a, List<Library.Station> scores, Library.Station open, String sub, String words, Actions actions) {
         super(a);
@@ -193,7 +197,18 @@ final class ScoreList extends LinearLayout {
         card.setPadding(dp(10), dp(10), dp(12), dp(10));
         String name = Ui.nameOf(activity, g);
         card.setContentDescription(name);
-        card.addView(Ui.logo(activity, Logos.get(g, 256), 16), new LinearLayout.LayoutParams(dp(84), dp(84)));
+        FrameLayout logoBox = new FrameLayout(activity);
+        logoBox.addView(Ui.logo(activity, Logos.get(g, 256), 16), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout spinWrap = new FrameLayout(activity);
+        spinWrap.setBackground(Ui.rounded(activity, 0x88000000, 16));
+        ProgressBar sp = new ProgressBar(activity);
+        sp.setIndeterminate(true);
+        sp.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+        spinWrap.addView(sp, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
+        spinWrap.setVisibility(GONE);
+        logoBox.addView(spinWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        cardSpinners.add(spinWrap);
+        card.addView(logoBox, new LinearLayout.LayoutParams(dp(84), dp(84)));
         LinearLayout col = new LinearLayout(activity);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(14), 0, 0, 0);
@@ -309,8 +324,13 @@ final class ScoreList extends LinearLayout {
         r.mark.setImageResource(icon);
         r.mark.setColorFilter(Ui.TEXT);
         r.eq = new Ui.EqView(activity, Logos.color(g).light);
+        r.spinner = new ProgressBar(activity);
+        r.spinner.setIndeterminate(true);
+        r.spinner.setIndeterminateTintList(ColorStateList.valueOf(Logos.color(g).light));
+        r.spinner.setVisibility(GONE);
         mark.addView(r.mark, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         mark.addView(r.eq, new FrameLayout.LayoutParams(dp(16), dp(14), Gravity.CENTER));
+        mark.addView(r.spinner, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
         card.addView(mark, new LinearLayout.LayoutParams(dp(38), dp(38)));
         LinearLayout col = new LinearLayout(activity);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -326,12 +346,14 @@ final class ScoreList extends LinearLayout {
         return r;
     }
 
-    /** Shows whether a line holds the piece that is on, and whether that one is heard. */
-    private void mark(Row r, Library.Station g, boolean current, boolean playing) {
+    /** Shows whether a line holds the piece that is on, and whether it is mixing or heard. */
+    private void mark(Row r, Library.Station g, boolean current, boolean playing, boolean mixing) {
         r.title.setTextColor(current ? Logos.color(g).light : Ui.TEXT);
-        r.eq.setVisibility(playing ? VISIBLE : GONE);
-        r.eq.setDancing(playing);
-        r.mark.setVisibility(playing ? GONE : VISIBLE);
+        boolean spin = current && mixing;
+        r.spinner.setVisibility(spin ? VISIBLE : GONE);
+        r.eq.setVisibility(!spin && playing ? VISIBLE : GONE);
+        r.eq.setDancing(!spin && playing);
+        r.mark.setVisibility(!spin && !playing ? VISIBLE : GONE);
     }
 
     // ------------------------------------------------------------------------------------------ what a search finds
@@ -396,7 +418,7 @@ final class ScoreList extends LinearLayout {
             });
         }
         boolean current = g.name.equals(onGroup) && onPiece >= r.from && onPiece < r.to;
-        mark(r, g, current, current && onPlaying);
+        mark(r, g, current, current && onPlaying, current && onMixing);
         FrameLayout frame = new FrameLayout(activity);
         frame.setPadding(dp(14), dp(3), dp(14), dp(3));
         frame.addView(r.view);
@@ -447,13 +469,16 @@ final class ScoreList extends LinearLayout {
         boolean on = radio != null && radio.state != RadioService.STOPPED && radio.isScore();
         String group = on ? radio.stationName : "";
         int piece = on ? radio.episodeIndex() : -1;
+        boolean mixing = on && radio.mixTotal() > 0;
         boolean sounding = on && radio.state == RadioService.PLAYING;
         String title = on ? radio.title : "";
-        boolean changed = !group.equals(onGroup) || piece != onPiece || sounding != onPlaying || !title.equals(onTitle);
+        boolean changed = !group.equals(onGroup) || piece != onPiece || sounding != onPlaying
+                || mixing != onMixing || !title.equals(onTitle);
         if (changed) {
             onGroup = group;
             onPiece = piece;
             onPlaying = sounding;
+            onMixing = mixing;
             onTitle = title;
             if (!hits.isEmpty()) adapter.notifyDataSetChanged();
         } else if (rowsUpdated) {
@@ -463,9 +488,11 @@ final class ScoreList extends LinearLayout {
         if (open == null) {
             for (int i = 0; i < states.size() && i < scores.size(); i++) {
                 boolean this_ = on && radio.stationName.equals(scores.get(i).name);
-                String text = this_ ? activity.getString(R.string.score_playing, radio.title) : "";
+                String text = this_ ? (mixing ? activity.getString(R.string.mixing_stems, radio.mixDone(), radio.mixTotal())
+                        : activity.getString(R.string.score_playing, radio.title)) : "";
                 if (!text.contentEquals(states.get(i).getText())) states.get(i).setText(text);
                 states.get(i).setVisibility(this_ ? VISIBLE : GONE);
+                if (i < cardSpinners.size()) cardSpinners.get(i).setVisibility(this_ && mixing ? VISIBLE : GONE);
             }
             return;
         }
@@ -473,7 +500,7 @@ final class ScoreList extends LinearLayout {
             int at = on && radio.stationName.equals(open.name) ? radio.episodeIndex() : -1;
             boolean current = at >= r.from && at < r.to;
             boolean playing = current && radio.state == RadioService.PLAYING;
-            mark(r, open, current, playing);
+            mark(r, open, current, playing, current && mixing);
         }
     }
 }

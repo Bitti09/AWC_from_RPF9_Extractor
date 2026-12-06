@@ -931,6 +931,8 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
         } else if (episodeLoading && !episodes.isLoading()) {
             episodeLoading = false;
             updateSession();                          // the position of the media controls starts to run
+            updateNotification();
+            publishWidgets();
         }
         checkSleepTimer();
     }

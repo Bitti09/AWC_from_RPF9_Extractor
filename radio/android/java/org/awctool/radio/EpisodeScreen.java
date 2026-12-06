@@ -6,10 +6,12 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -44,6 +46,8 @@ final class EpisodeScreen extends LinearLayout {
 
     private final Activity activity;
     private final Ui.SquareImage cover;
+    private final View coverScrim;
+    private final ProgressBar coverSpinner;
     private final TextView kind, name, title, position, left, sleep, next, list, shuffle, repeat;
     private final LinearLayout order;                      // shuffle and repeat: only for songs
     private Library.Station coverShown;
@@ -85,6 +89,17 @@ final class EpisodeScreen extends LinearLayout {
         cover = new Ui.SquareImage(a, 28);
         cover.setElevation(dp(16));
         art.addView(cover, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        coverScrim = new View(a);
+        coverScrim.setBackground(Ui.circle(0x88000000));
+        coverScrim.setElevation(dp(18));
+        coverScrim.setVisibility(GONE);
+        art.addView(coverScrim, new FrameLayout.LayoutParams(dp(84), dp(84), Gravity.CENTER));
+        coverSpinner = new ProgressBar(a);
+        coverSpinner.setIndeterminate(true);
+        coverSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+        coverSpinner.setElevation(dp(20));
+        coverSpinner.setVisibility(GONE);
+        art.addView(coverSpinner, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
         body.addView(art, wide ? new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.8f)
                 : new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -315,7 +330,10 @@ final class EpisodeScreen extends LinearLayout {
         if (!score && !music) set(kind, named ? place : getContext().getString(R.string.podcast));
         if (music) set(kind, Ui.nameOf(getContext(), podcast));
         int mixTotal = radio.mixTotal();
-        String subtitle = mixTotal > 0
+        boolean mixing = mixTotal > 0;
+        coverScrim.setVisibility(mixing ? VISIBLE : GONE);
+        coverSpinner.setVisibility(mixing ? VISIBLE : GONE);
+        String subtitle = mixing
                 ? getContext().getString(R.string.mixing_stems, radio.mixDone(), mixTotal)
                 : (music ? radio.artist : score ? radio.artist + " • " + Ui.nameOf(getContext(), podcast)
                 : failed || named ? radio.title : place);
