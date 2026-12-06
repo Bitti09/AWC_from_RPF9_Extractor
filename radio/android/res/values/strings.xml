@@ -58,11 +58,20 @@
     <string name="layers_count">%1$d layers</string>
     <string name="layers_full_mix">Full mix</string>
     <string name="layers_solo_badge">Solo: %1$s</string>
+    <string name="layers_selected_count">%1$d layers selected</string>
+    <string name="layers_select">Select layer</string>
     <string name="layers_muted_count">%1$d muted</string>
     <string name="layers_play_single">Play single layer</string>
     <string name="layers_mute">M</string>
     <string name="layers_muted">MUTED</string>
     <string name="layers_empty">No layers available for this piece.</string>
+    <string name="stems_title">Stems</string>
+    <string name="stems_button">Stems (%1$d)</string>
+    <string name="stems_count">%1$d stems</string>
+    <string name="stems_loop_on">Loop: on</string>
+    <string name="stems_loop_off">Loop: off</string>
+    <string name="stems_tap_hint">Tap a stem to play</string>
+    <string name="stems_empty">No raw stems available for this piece.</string>
     <string name="battery_failed">The battery settings could not be opened</string>
 
     <string name="auto_no_pack">Choose the folder with your station packs in the AWC Radio app on your phone first.</string>

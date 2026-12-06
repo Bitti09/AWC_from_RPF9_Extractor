@@ -100,7 +100,7 @@ class ScoreLayerActivity : ComponentActivity() {
     private var positionSec by mutableDoubleStateOf(0.0)
     private var durationSec by mutableDoubleStateOf(0.0)
     private var isPlaying by mutableStateOf(false)
-    private var soloStem by mutableStateOf<String?>(null)
+    private var soloStems by mutableStateOf<Set<String>>(emptySet())
     private var mutedStems by mutableStateOf<Set<String>>(emptySet())
     private var mixDone by mutableIntStateOf(0)
     private var mixTotal by mutableIntStateOf(0)
@@ -175,7 +175,7 @@ class ScoreLayerActivity : ComponentActivity() {
         positionSec = s.position()
         durationSec = s.duration()
         isPlaying = s.state == RadioService.PLAYING
-        soloStem = s.soloStem()
+        soloStems = s.soloStems()
         mutedStems = s.mutedStems()
         mixDone = s.mixDone()
         mixTotal = s.mixTotal()
@@ -194,7 +194,7 @@ class ScoreLayerActivity : ComponentActivity() {
 
         val curFrame = (positionSec * ScoreMix.RATE).roundToLong()
         val totalFrames = currentMix?.totalFrames ?: max(1L, (durationSec * ScoreMix.RATE).roundToLong())
-        val hasFilter = soloStem != null || mutedStems.isNotEmpty()
+        val hasFilter = soloStems.isNotEmpty() || mutedStems.isNotEmpty()
         val mixing = mixTotal > 0
 
         var dragging by remember { mutableStateOf(false) }
@@ -350,12 +350,14 @@ class ScoreLayerActivity : ComponentActivity() {
                                 color = muted,
                                 fontSize = 12.sp
                             )
-                            val soloLabel = soloStem?.let { key ->
+                            val soloLabel = if (soloStems.size == 1) {
+                                val key = soloStems.first()
                                 layers.firstOrNull { it.key == key }?.label ?: key
-                            }
+                            } else null
                             Text(
                                 text = when {
                                     soloLabel != null -> getString(R.string.layers_solo_badge, soloLabel)
+                                    soloStems.size > 1 -> getString(R.string.layers_selected_count, soloStems.size)
                                     mutedStems.isNotEmpty() -> getString(R.string.layers_muted_count, mutedStems.size)
                                     else -> getString(R.string.layers_full_mix)
                                 },
@@ -402,7 +404,10 @@ class ScoreLayerActivity : ComponentActivity() {
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .clickable {
-                                        service?.toggle()
+                                        val selected = if (soloStems.isNotEmpty()) {
+                                            layers.filter { it.key in soloStems }
+                                        } else emptyList()
+                                        service?.playSelectedLayers(selected, curFrame)
                                         poll()
                                     }
                             ) {
@@ -458,16 +463,18 @@ class ScoreLayerActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(layers, key = { it.key }) { layer ->
-                        val isSolo = soloStem == layer.key
+                        val isSelected = layer.key in soloStems
+                        val isOnlySolo = isSelected && soloStems.size == 1
                         val isMuted = layer.key in mutedStems
-                        val audible = if (soloStem != null) isSolo else !isMuted
+                        val audible = if (soloStems.isNotEmpty()) isSelected else !isMuted
                         val activeNow = layer.isActiveAt(curFrame)
 
                         LayerCard(
                             layer = layer,
                             totalFrames = totalFrames,
                             curFrame = curFrame,
-                            isSolo = isSolo,
+                            isSelected = isSelected,
+                            isOnlySolo = isOnlySolo,
                             isMuted = isMuted,
                             audible = audible,
                             activeNow = activeNow,
@@ -478,8 +485,12 @@ class ScoreLayerActivity : ComponentActivity() {
                             text = text,
                             muted = muted,
                             night = night,
+                            onToggleSelect = {
+                                service?.toggleSelectLayer(layer.key)
+                                poll()
+                            },
                             onPlaySingle = {
-                                if (isSolo) {
+                                if (isOnlySolo) {
                                     service?.toggle()
                                 } else {
                                     service?.playSingleLayer(
@@ -510,7 +521,8 @@ class ScoreLayerActivity : ComponentActivity() {
         layer: ScoreMix.LayerInfo,
         totalFrames: Long,
         curFrame: Long,
-        isSolo: Boolean,
+        isSelected: Boolean,
+        isOnlySolo: Boolean,
         isMuted: Boolean,
         audible: Boolean,
         activeNow: Boolean,
@@ -521,12 +533,13 @@ class ScoreLayerActivity : ComponentActivity() {
         text: Color,
         muted: Color,
         night: Color,
+        onToggleSelect: () -> Unit,
         onPlaySingle: () -> Unit,
         onToggleMute: () -> Unit,
         onSeekTo: (Double) -> Unit
     ) {
-        val cardColor = if (isSolo) raised else surface
-        val border = if (isSolo) BorderStroke(1.5.dp, sun) else null
+        val cardColor = if (isSelected) raised else surface
+        val border = if (isSelected) BorderStroke(1.5.dp, sun) else null
 
         Surface(
             color = cardColor,
@@ -534,6 +547,8 @@ class ScoreLayerActivity : ComponentActivity() {
             border = border,
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onToggleSelect)
                 .alpha(if (audible) 1f else 0.55f)
         ) {
             Column(
@@ -547,7 +562,7 @@ class ScoreLayerActivity : ComponentActivity() {
                 ) {
                     // Single-layer Play / Pause button
                     Surface(
-                        color = if (isSolo) sun else Color.White.copy(alpha = 0.14f),
+                        color = if (isOnlySolo) sun else Color.White.copy(alpha = 0.14f),
                         shape = CircleShape,
                         modifier = Modifier
                             .size(40.dp)
@@ -555,13 +570,13 @@ class ScoreLayerActivity : ComponentActivity() {
                             .clickable(onClick = onPlaySingle)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            val showPause = isSolo && isPlaying
+                            val showPause = isOnlySolo && isPlaying
                             Icon(
                                 painter = painterResource(if (showPause) R.drawable.ic_pause else R.drawable.ic_play),
                                 contentDescription = getString(
                                     if (showPause) R.string.act_pause else R.string.layers_play_single
                                 ),
-                                tint = if (isSolo) night else Color.White,
+                                tint = if (isOnlySolo) night else Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -582,7 +597,7 @@ class ScoreLayerActivity : ComponentActivity() {
                             }
                             Text(
                                 text = layer.label,
-                                color = if (isSolo) sun else text,
+                                color = if (isSelected) sun else text,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -598,6 +613,29 @@ class ScoreLayerActivity : ComponentActivity() {
                             maxLines = 1
                         )
                     }
+
+                    // Multi-select check toggle
+                    Surface(
+                        color = if (isSelected) sun else Color.White.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onToggleSelect)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check),
+                                contentDescription = getString(R.string.layers_select),
+                                tint = if (isSelected) night else muted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     // Mute toggle chip
                     Surface(
@@ -622,7 +660,7 @@ class ScoreLayerActivity : ComponentActivity() {
                 // Interactive clip timeline strip with live playhead
                 val trackBg = Color.White.copy(alpha = 0.10f)
                 val segColor = when {
-                    isSolo -> sun
+                    isSelected -> sun
                     audible -> Color.White.copy(alpha = 0.65f)
                     else -> muted.copy(alpha = 0.35f)
                 }

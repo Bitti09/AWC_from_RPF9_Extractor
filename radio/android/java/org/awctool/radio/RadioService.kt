@@ -213,7 +213,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private var partShown = -2
     private var lastWakeRenewMs = 0L
     private var cachedQueue: List<RadioBridgePlayer.QueueEntry> = emptyList()
-    private var pendingSoloStem: String? = null
+    private var pendingSoloStems: Set<String> = emptySet()
     private var pendingMutedStems: Set<String> = emptySet()
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -1140,6 +1140,20 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         return st.mixOf(t)
     }
 
+    fun currentScorePack(): Pack? {
+        if (!isScore()) return null
+        val st = station ?: return null
+        val t = episodes?.current() ?: return null
+        return st.packOf(t)
+    }
+
+    fun pauseIfPlaying() {
+        if (state == PLAYING) {
+            pausedByFocus = false
+            pauseInternal()
+        }
+    }
+
     fun currentScoreCoverColor(): Int {
         val st = station ?: return StationColor.plain().tint
         val idx = episodeIndex()
@@ -1148,7 +1162,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
 
     fun isLiveStemPlayer(): Boolean = episodes?.currentPlayer() is ScoreMixPlayer
 
-    fun soloStem(): String? = (episodes?.currentPlayer() as? ScoreMixPlayer)?.soloStem ?: pendingSoloStem
+    fun soloStems(): Set<String> = (episodes?.currentPlayer() as? ScoreMixPlayer)?.soloStems ?: pendingSoloStems
 
     fun mutedStems(): Set<String> = (episodes?.currentPlayer() as? ScoreMixPlayer)?.mutedStems ?: pendingMutedStems
 
@@ -1164,7 +1178,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         val ck = MixCache.keyFor(pk, track.key)
         val cacheKey = if (MixCache.existing(this, ck) != null) null else ck
         val live = ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, cacheKey, AudioConfig.floatDecode(this))
-        live.soloStem = pendingSoloStem
+        live.soloStems = pendingSoloStems
         live.mutedStems = pendingMutedStems
         ep.replacePlayer(live, pos)
         episodeLoading = true
@@ -1176,10 +1190,21 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         return true
     }
 
-    fun setSoloStem(layerKey: String?) {
-        pendingSoloStem = layerKey
-        if (layerKey != null) ensureLiveStemPlayer()
-        (episodes?.currentPlayer() as? ScoreMixPlayer)?.soloStem = layerKey
+    fun toggleSelectLayer(layerKey: String) {
+        val next = LinkedHashSet(soloStems())
+        if (!next.add(layerKey)) next.remove(layerKey)
+        pendingSoloStems = next
+        if (next.isNotEmpty()) {
+            // Unmute if it was muted
+            if (layerKey in pendingMutedStems) {
+                pendingMutedStems = pendingMutedStems - layerKey
+            }
+            ensureLiveStemPlayer()
+        }
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
+            it.soloStems = pendingSoloStems
+            it.mutedStems = pendingMutedStems
+        }
     }
 
     fun toggleMuteStem(layerKey: String) {
@@ -1187,31 +1212,53 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         val next = LinkedHashSet(mutedStems())
         if (!next.add(layerKey)) next.remove(layerKey)
         pendingMutedStems = next
-        (episodes?.currentPlayer() as? ScoreMixPlayer)?.mutedStems = next
+        if (layerKey in next && layerKey in pendingSoloStems) {
+            pendingSoloStems = pendingSoloStems - layerKey
+        }
+        (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
+            it.mutedStems = pendingMutedStems
+            it.soloStems = pendingSoloStems
+        }
     }
 
     fun clearStemFilters() {
-        pendingSoloStem = null
+        pendingSoloStems = emptySet()
         pendingMutedStems = emptySet()
         (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
-            it.soloStem = null
+            it.soloStems = emptySet()
             it.mutedStems = emptySet()
         }
     }
 
     fun playSingleLayer(layerKey: String, firstSec: Double?, activeNow: Boolean) {
         pendingMutedStems = emptySet()
-        pendingSoloStem = layerKey
+        pendingSoloStems = setOf(layerKey)
         ensureLiveStemPlayer()
         (episodes?.currentPlayer() as? ScoreMixPlayer)?.let {
             it.mutedStems = emptySet()
-            it.soloStem = layerKey
+            it.soloStems = pendingSoloStems
         }
         if (!activeNow && firstSec != null) {
             seek(firstSec)
         }
         if (state == PAUSED) {
             resumeLive()
+        }
+    }
+
+    fun playSelectedLayers(selectedLayers: List<ScoreMix.LayerInfo>, curFrame: Long) {
+        if (selectedLayers.isNotEmpty()) {
+            ensureLiveStemPlayer()
+            val anyActive = selectedLayers.any { it.isActiveAt(curFrame) }
+            if (!anyActive) {
+                val earliest = selectedLayers.minOf { it.firstFrame }
+                seek(earliest / ScoreMix.RATE.toDouble())
+            }
+        }
+        if (state == PAUSED) {
+            resumeLive()
+        } else {
+            toggle()
         }
     }
 
@@ -1280,7 +1327,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private fun onEpisodeChanged() {
         val ep = episodes ?: return
         val st = station ?: return
-        pendingSoloStem = null
+        pendingSoloStems = emptySet()
         pendingMutedStems = emptySet()
         val more = ep.index() + 1 < ep.count()
         when {
@@ -1353,7 +1400,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         episodes?.release()
         episodes = null
         station = null
-        pendingSoloStem = null
+        pendingSoloStems = emptySet()
         pendingMutedStems = emptySet()
     }
 

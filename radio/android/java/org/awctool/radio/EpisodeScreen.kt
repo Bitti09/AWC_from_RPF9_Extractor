@@ -38,6 +38,7 @@ internal class EpisodeScreen(
         fun shuffle()
         fun repeat()
         fun layers()
+        fun stems()
     }
 
     companion object {
@@ -64,6 +65,7 @@ internal class EpisodeScreen(
     private val order: LinearLayout // shuffle and repeat: only for songs
     private val layersBtn: ImageButton
     private val layersPill: TextView
+    private val stemsPill: TextView
     private val layersRow: LinearLayout // only for multi-layer interactive score pieces
     private var coverShown: Library.Station? = null
     private val bar: SeekBar
@@ -251,7 +253,13 @@ internal class EpisodeScreen(
         layersPill = extra(activity.getString(R.string.layers_title), small).apply {
             setOnClickListener { actions.layers() }
         }
-        layersRow.addView(layersPill, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        stemsPill = extra(activity.getString(R.string.stems_title), small).apply {
+            setOnClickListener { actions.stems() }
+        }
+        val ll = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(6f) }
+        val lr = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = dp(6f) }
+        layersRow.addView(layersPill, ll)
+        layersRow.addView(stemsPill, lr)
         col.addView(layersRow)
 
         col.addView(extras)
@@ -383,21 +391,25 @@ internal class EpisodeScreen(
         layersBtn.visibility = if (hasLayers) VISIBLE else INVISIBLE
         layersRow.visibility = if (hasLayers) VISIBLE else GONE
         if (hasLayers) {
-            val solo = radio.soloStem()
+            val soloSet = radio.soloStems()
             val mutedCount = radio.mutedStems().size
-            val filtered = solo != null || mutedCount > 0
+            val filtered = soloSet.isNotEmpty() || mutedCount > 0
             val layerCount = mix.layers().size
+            val stemCount = mix.stemInfos().size
             layersBtn.setColorFilter(if (filtered) Ui.SUN else Color.WHITE)
             layersPill.setTextColor(if (filtered) Ui.SUN else Color.WHITE)
             val label = when {
-                solo != null -> {
-                    val nameOfSolo = mix.layers().firstOrNull { it.key == solo }?.label ?: solo
+                soloSet.size == 1 -> {
+                    val key = soloSet.first()
+                    val nameOfSolo = mix.layers().firstOrNull { it.key == key }?.label ?: key
                     context.getString(R.string.layers_solo_badge, nameOfSolo)
                 }
+                soloSet.size > 1 -> context.getString(R.string.layers_selected_count, soloSet.size)
                 mutedCount > 0 -> context.getString(R.string.layers_muted_count, mutedCount)
                 else -> context.getString(R.string.layers_button, layerCount)
             }
             set(layersPill, label)
+            set(stemsPill, context.getString(R.string.stems_button, stemCount))
         }
         val mixTotal = radio.mixTotal()
         val mixing = mixTotal > 0

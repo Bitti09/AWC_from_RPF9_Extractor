@@ -115,6 +115,15 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         fun isActiveAt(frame: Long): Boolean = clips.any { frame >= it.startFrame && frame < it.endFrame() }
     }
 
+    data class StemInfo(
+        val stemPath: String,
+        val label: String,
+        val durationSec: Double,
+        val clipCount: Int,
+        val loops: Boolean,
+        val firstSec: Double
+    )
+
     @JvmField val totalFrames: Long
 
     init {
@@ -170,6 +179,54 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
     /** Ordered list of playable layers (grouped by stemName, falling back to unique stem path). */
     fun layers(): List<LayerInfo> = cachedLayers
 
+    private val cachedStems: List<StemInfo> by lazy {
+        val grouped = LinkedHashMap<String, MutableList<Clip>>()
+        for (c in clips) {
+            grouped.getOrPut(c.stem) { ArrayList() }.add(c)
+        }
+        val nameTotals = HashMap<String, Int>()
+        for ((_, list) in grouped) {
+            val n = list.firstOrNull { it.stemName.isNotEmpty() }?.stemName ?: ""
+            if (n.isNotEmpty()) nameTotals[n] = (nameTotals[n] ?: 0) + 1
+        }
+        val nameSeen = HashMap<String, Int>()
+        val out = ArrayList<StemInfo>(grouped.size)
+        var idx = 0
+        for ((path, list) in grouped) {
+            idx++
+            val baseName = list.firstOrNull { it.stemName.isNotEmpty() }?.stemName ?: ""
+            val label = if (baseName.isNotEmpty()) {
+                val n = (nameSeen[baseName] ?: 0) + 1
+                nameSeen[baseName] = n
+                if ((nameTotals[baseName] ?: 0) > 1) "$baseName #$n" else baseName
+            } else {
+                "Stem $idx"
+            }
+            var maxFrames = 0
+            var firstFrame = Long.MAX_VALUE
+            var anyLoop = false
+            for (c in list) {
+                if (c.stemFrames > maxFrames) maxFrames = c.stemFrames
+                if (c.startFrame < firstFrame) firstFrame = c.startFrame
+                if (c.loop) anyLoop = true
+            }
+            out.add(
+                StemInfo(
+                    stemPath = path,
+                    label = label,
+                    durationSec = maxFrames / RATE.toDouble(),
+                    clipCount = list.size,
+                    loops = anyLoop,
+                    firstSec = (if (firstFrame == Long.MAX_VALUE) 0L else firstFrame) / RATE.toDouble()
+                )
+            )
+        }
+        out
+    }
+
+    /** Ordered list of unique raw audio stems used by this score mix. */
+    fun stemInfos(): List<StemInfo> = cachedStems
+
     /**
      * Render `count` stereo frames starting at `posFrame` into `outFloat` (interleaved 32-bit float
      * stereo in [-1.0, +1.0], length >= count * 2) with stereo-linked 0.95 tanh safety limiting.
@@ -181,7 +238,7 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         stems: Map<String, Stem>,
         outFloat: FloatArray,
         mutedStems: Set<String> = emptySet(),
-        soloStem: String? = null
+        soloStems: Set<String> = emptySet()
     ) {
         val samples = count * 2
         for (i in 0 until samples) outFloat[i] = 0f
@@ -190,7 +247,7 @@ class ScoreMix(durationSec: Double, val clips: List<Clip>) {
         for (ci in clips.indices) {
             val c = clips[ci]
             val lk = c.layerKey()
-            if (soloStem != null && lk != soloStem) continue
+            if (soloStems.isNotEmpty() && lk !in soloStems) continue
             if (mutedStems.isNotEmpty() && lk in mutedStems) continue
 
             val clipEnd = c.endFrame()

@@ -79,7 +79,7 @@ internal class ScoreMixPlayer(
     @Volatile private var curFrame = 0L
     @Volatile private var pendingSeek = -1L
     @Volatile var mutedStems: Set<String> = emptySet()
-    @Volatile var soloStem: String? = null
+    @Volatile var soloStems: Set<String> = emptySet()
 
     private val decodedCount = AtomicInteger(0)
     private val totalStems = mix.uniqueStems().size
@@ -513,7 +513,7 @@ internal class ScoreMixPlayer(
                 val s = stems
                 if (s == null || released || at.state != AudioTrack.STATE_INITIALIZED) break
 
-                mix.mixChunkFloat(pos, count, s, outFloat, mutedStems, soloStem)
+                mix.mixChunkFloat(pos, count, s, outFloat, mutedStems, soloStems)
                 if (released || at.state != AudioTrack.STATE_INITIALIZED) break
                 val written = at.write(outFloat, 0, count * 2, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) {
