@@ -465,7 +465,9 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
         overlay = if (playerOpen) wantedPlayer() else null
         if (overlay != null) overlay!!.visibility = View.VISIBLE else playerOpen = false
         syncBackEnabled()
-        Ui.applySystemInsets(root)
+        Ui.applySystemInsets(main)
+        player?.let { Ui.applySystemInsets(it) }
+        episodePlayer?.let { Ui.applySystemInsets(it) }
         setContentView(root)
         update()
     }

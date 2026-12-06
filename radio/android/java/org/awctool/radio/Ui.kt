@@ -78,7 +78,7 @@ internal object Ui {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             view.setPadding(pl + sys.left, pt + sys.top, pr + sys.right, pb + sys.bottom)
-            WindowInsetsCompat.CONSUMED
+            insets
         }
         ViewCompat.requestApplyInsets(v)
     }
