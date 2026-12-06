@@ -884,10 +884,20 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
 
     // ------------------------------------------------------------------------------------------ menu and dialogs
     private fun showMenu() {
-        val m = listOf(
-            Ui.Choice(getString(R.string.menu_sleep), null, false) { showSleepSheet() },
-            Ui.Choice(getString(R.string.settings), null, false) { startActivity(Intent(this, SettingsActivity::class.java)) }
-        )
+        val m = ArrayList<Ui.Choice>()
+        if (tab == TAB_RADIO && stations.isNotEmpty()) {
+            var avail = 0
+            for (st in stations) avail = avail or st.available()
+            if (avail != 0) {
+                m.add(
+                    Ui.Choice(Content.summary(this, avail), null, false) {
+                        Content.sheet(this, avail)
+                    }
+                )
+            }
+        }
+        m.add(Ui.Choice(getString(R.string.menu_sleep), null, false) { showSleepSheet() })
+        m.add(Ui.Choice(getString(R.string.settings), null, false) { startActivity(Intent(this, SettingsActivity::class.java)) })
         Ui.sheet(this, getString(R.string.app_name), m)
     }
 

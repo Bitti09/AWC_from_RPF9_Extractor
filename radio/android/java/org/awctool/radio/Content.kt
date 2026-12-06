@@ -12,12 +12,11 @@ internal object Content {
     @JvmField val WHAT = intArrayOf(R.string.c_ads_what, R.string.c_news_what, R.string.c_dj_what, R.string.c_talk_what, R.string.c_jingles_what)
 
     @JvmStatic
-    fun summary(c: Context, st: Library.Station?): String {
-        val available = st?.available() ?: 0
+    fun summary(c: Context, available: Int, talkOnly: Boolean = false): String {
         if (available == 0) return c.getString(R.string.content_nothing)
         val on = RadioService.content(c) and available
         val what = when {
-            on == 0 -> c.getString(if (st != null && st.talk) R.string.content_shows_only else R.string.content_songs_only)
+            on == 0 -> c.getString(if (talkOnly) R.string.content_shows_only else R.string.content_songs_only)
             on == available -> c.getString(R.string.content_all)
             else -> KINDS.indices
                 .filter { (on and KINDS[it]) != 0 }
@@ -27,8 +26,11 @@ internal object Content {
     }
 
     @JvmStatic
-    fun sheet(c: Context, st: Library.Station?): Dialog {
-        val available = st?.available() ?: 0
+    fun summary(c: Context, st: Library.Station?): String =
+        summary(c, st?.available() ?: 0, st?.talk == true)
+
+    @JvmStatic
+    fun sheet(c: Context, available: Int): Dialog {
         val on = RadioService.content(c)
         val rows = KINDS.indices.map { i ->
             val kind = KINDS[i]
@@ -41,5 +43,15 @@ internal object Content {
             ) { now -> RadioService.setContent(c, kind, now) }
         }
         return Ui.switchSheet(c, c.getString(R.string.content_title), rows)
+    }
+
+    @JvmStatic
+    fun sheet(c: Context, st: Library.Station?): Dialog = sheet(c, st?.available() ?: 0)
+
+    @JvmStatic
+    fun sheet(c: Context, stations: List<Library.Station>): Dialog {
+        var available = 0
+        for (st in stations) available = available or st.available()
+        return sheet(c, available)
     }
 }
