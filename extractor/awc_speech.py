@@ -64,11 +64,17 @@ class SpeechFile:
                     raise core.AwcError(tr("err_not_music"))
                 f.seek(base + chunks[FORMAT][0])
                 form = f.read(chunks[FORMAT][1])
-                samples, rate, codec = struct.unpack_from("<I", form, 0)[0], struct.unpack_from("<H", form, 8)[0], form[28]
+                samples, rate, headroom, codec = (
+                    struct.unpack_from("<I", form, 0)[0],
+                    struct.unpack_from("<H", form, 8)[0],
+                    struct.unpack_from("<h", form, 10)[0],
+                    form[28],
+                )
                 if codec != OPUS or rate < 8000:
                     raise core.AwcError(tr("err_codec", c="0x%02X" % codec))
                 s = core.AwcStream(n, entry & 0x1FFFFFFF, rate, codec)
                 s.opus_channels = 1
+                s.headroom = headroom
                 s.est_seconds = samples / float(rate)
                 self.streams.append(s)
                 self._data.append(chunks[DATA])

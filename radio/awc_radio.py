@@ -140,6 +140,19 @@ def credits_cache_path():
 def cache_dir():
     d = os.path.join(appdata(), "radio_cache")
     os.makedirs(d, exist_ok=True)
+    marker = os.path.join(d, ".audio_v2")
+    if not os.path.isfile(marker):
+        for name in os.listdir(d):
+            if name.endswith(".opus") and name.startswith(("r_", "b_", "d_")):
+                try:
+                    os.remove(os.path.join(d, name))
+                except OSError:
+                    pass
+        try:
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write("headroom\n")
+        except OSError:
+            pass
     return d
 
 

@@ -281,6 +281,15 @@ class OggOpusWriter:
 
 
 # --------------------------------------------------------------------------- AWC
+def headroom_to_opus_gain(headroom):
+    """Convert RAGE AWC signed i16 headroom (centibels) to RFC 7845 OpusHead output_gain (Q7.8 dB)."""
+    if not headroom:
+        return 0
+    if headroom >= 32768:
+        headroom -= 65536
+    return max(-32768, min(32767, int(round(-headroom / 100.0 * 256.0))))
+
+
 class AwcStream:
     def __init__(self, index, sid, sample_rate, codec):
         self.index = index
@@ -289,6 +298,7 @@ class AwcStream:
         self.codec = codec
         self.opus_channels = 2
         self.header_samples = 0     # interleaved sample count from the stream format chunk (0x48)
+        self.headroom = 0           # signed i16 centibels from 0x48 / 0x76 (gain = -headroom / 100 dB)
         self.est_seconds = 0.0
 
     @property
@@ -377,9 +387,11 @@ class AwcFile:
         self.data_off = chunks[0x55][0]
         self.data_size = min(chunks[0x55][1], self.size - self.data_off)
         for c in range(nch):
-            sid, samples, _headroom, sps, codec = struct.unpack_from("<IIhHB", fmt, 12 + 16 * c)
-            self.streams.append(AwcStream(c, sid, sps, codec))
-            self.streams[-1].header_samples = samples
+            sid, samples, headroom, sps, codec = struct.unpack_from("<IIhHB", fmt, 12 + 16 * c)
+            st = AwcStream(c, sid, sps, codec)
+            st.header_samples = samples
+            st.headroom = headroom
+            self.streams.append(st)
         self.n_blocks = (self.data_size + self.block_size - 1) // self.block_size
         self.truncated = self.data_size < chunks[0x55][1]
         self._estimate(f)
@@ -474,7 +486,7 @@ class AwcFile:
                 if progress:
                     progress((b + 1) / float(self.n_blocks))
 
-    def extract(self, jobs, progress=None, cancel=None, tags=None):
+    def extract(self, jobs, progress=None, cancel=None, tags=None, apply_headroom=True):
         """jobs: {stream_index: out_path.opus}; tags: optional {stream_index: {"TITLE": ...}} written as
         Opus comments. Returns {stream_index: seconds}."""
         tags = tags or {}
@@ -482,8 +494,13 @@ class AwcFile:
         for idx in jobs:
             if not self.streams[idx].supported:
                 raise AwcError(tr("err_codec", c=self.streams[idx].codec_name))
-        writers = {i: OggOpusWriter(p, 0x4157 + i, self.streams[i].sample_rate, tags.get(i))
-                   for i, p in jobs.items()}
+        writers = {
+            i: OggOpusWriter(
+                p, 0x4157 + i, self.streams[i].sample_rate, tags.get(i),
+                output_gain=headroom_to_opus_gain(self.streams[i].headroom) if apply_headroom else 0,
+            )
+            for i, p in jobs.items()
+        }
         ok = False
         try:
             self.feed(writers, progress, cancel)
@@ -500,13 +517,17 @@ class AwcFile:
         return {i: w.seconds for i, w in writers.items()}
 
 
-def join_streams(parts, path, cancel=None):
+def join_streams(parts, path, cancel=None, apply_headroom=True):
     """Write several streams one after the other into ONE Ogg Opus file (the parts of a talk show).
     parts: [(AwcFile, stream index)]. Returns the length in seconds."""
     for awc, idx in parts:
         if not awc.streams[idx].supported:
             raise AwcError(tr("err_codec", c=awc.streams[idx].codec_name))
-    writer = OggOpusWriter(path, 0x4157, parts[0][0].streams[parts[0][1]].sample_rate)
+    first = parts[0][0].streams[parts[0][1]]
+    writer = OggOpusWriter(
+        path, 0x4157, first.sample_rate,
+        output_gain=headroom_to_opus_gain(first.headroom) if apply_headroom else 0,
+    )
     ok = False
     try:
         for awc, idx in parts:
