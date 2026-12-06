@@ -375,20 +375,18 @@ class MusicPanel(tk.Frame):
         bg, fg, dim = radio.BG, radio.FG, radio.DIM
         df = getattr(self.app, "display_font", "Segoe UI Light")
 
-        # Station-tinted gradient header banner
+        # Station-tinted gradient header banner (native Canvas items = 100% true alpha transparency over gradient)
         self.banner = ui.GradientBanner(self, top_color="#262048", bottom_color=bg, height=136)
         self.banner.pack(fill="x")
-        self.cover = tk.Canvas(self.banner, width=104, height=104, bg="#262048", highlightthickness=0)
-        self.banner.create_window(16, 16, anchor="nw", window=self.cover)
-        self.lbl_title = tk.Label(self.banner, text=t("od_title"), bg="#262048", fg=fg,
-                                  font=(df, 22), anchor="w", wraplength=440, justify="left")
-        self.banner.create_window(136, 18, anchor="nw", window=self.lbl_title)
-        self.lbl_artist = tk.Label(self.banner, text="", bg="#262048", fg=fg,
-                                   font=("Segoe UI", 11, "bold"), anchor="w")
-        self.banner.create_window(136, 66, anchor="nw", window=self.lbl_artist)
-        self.lbl_summary = tk.Label(self.banner, text="", bg="#262048", fg=dim,
-                                    font=("Segoe UI", 9), anchor="w")
-        self.banner.create_window(136, 94, anchor="nw", window=self.lbl_summary)
+        self._cover_ref = None
+        self._cover_id = self.banner.create_image(16, 16, anchor="nw")
+        self._txt_title = self.banner.create_text(136, 18, anchor="nw", text=t("od_title"), fill=fg,
+                                                  font=(df, 22), width=460)
+        self._txt_artist = self.banner.create_text(136, 68, anchor="nw", text="", fill=ui.SUN,
+                                                   font=("Segoe UI", 11, "bold"))
+        self._txt_summary = self.banner.create_text(136, 96, anchor="nw", text="", fill=dim,
+                                                    font=("Segoe UI", 9))
+        self.banner.bind("<Configure>", lambda e: self.banner.itemconfigure(self._txt_title, width=max(180, e.width - 156)), add="+")
 
         # Playlist selector + live search bar
         filt = tk.Frame(self, bg=bg)
@@ -480,15 +478,14 @@ class MusicPanel(tk.Frame):
         tint, light = ui.station_colors(icons.icon_path(st_name) if st_name else None)
         bg = self.radio.BG
         self.banner.set_color(tint, bg)
-        mid_top = ui.blend_hex(tint, bg, 0.25)
-        mid_mid = ui.blend_hex(tint, bg, 0.52)
-        mid_bot = ui.blend_hex(tint, bg, 0.72)
-        self.cover.config(bg=mid_top)
-        self.lbl_title.config(bg=mid_top)
-        self.lbl_artist.config(bg=mid_mid, fg=light)
-        self.lbl_summary.config(bg=mid_bot)
+        self.banner.itemconfigure(self._txt_artist, fill=light)
         self.bar.set_fill_color(light)
         self.vol_bar.set_fill_color(light)
+
+    def _draw_cover(self, st_name):
+        img = self.app._logo(st_name, 104) if st_name else None
+        self._cover_ref = img
+        self.banner.itemconfigure(self._cover_id, image=img if img is not None else "")
 
     def _display_name(self, key):
         return self.radio.t("od_all") if key == ALL_KEY else key
@@ -518,7 +515,7 @@ class MusicPanel(tk.Frame):
         self.visible_items = sort_items(filtered, self.sort_by, self.sort_rev)
         self.queue.set_items(self.visible_items, keep_current=True)
         mins = int(round(sum(float(tr_.get("sec") or 0.0) for _st, tr_ in self.visible_items) / 60.0))
-        self.lbl_summary.config(text=self.radio.t("od_summary", n=len(self.visible_items), m=mins))
+        self.banner.itemconfigure(self._txt_summary, text=self.radio.t("od_summary", n=len(self.visible_items), m=mins))
         self._refresh(full=True, reset_scroll=reset_scroll)
 
     def _refresh(self, full=False, reset_scroll=False):
@@ -557,18 +554,18 @@ class MusicPanel(tk.Frame):
             if st_name != self.cover_shown:
                 self.cover_shown = st_name
                 self._apply_banner_theme(st_name)
-                self.app._draw_logo(self.cover, st_name, 104)
+                self._draw_cover(st_name)
             state = t("od_error") if self.queue.failed else t("st_loading") \
                 if self.queue.wanted and self.queue.proc is None else ""
-            self.lbl_title.config(text=tr_["title"])
+            self.banner.itemconfigure(self._txt_title, text=tr_["title"])
             sub = "%s • %s" % (tr_["artist"], st_name)
-            self.lbl_artist.config(text="%s   (%s)" % (sub, state) if state else sub)
+            self.banner.itemconfigure(self._txt_artist, text="%s   (%s)" % (sub, state) if state else sub)
             self.lbl_pos.config(text=fmt(self.queue.position()))
             self.lbl_len.config(text=fmt(self.queue.duration))
             self.bar.set(self.queue.position() / max(1.0, self.queue.duration))
         else:
-            self.lbl_title.config(text=self._display_name(self.active_key))
-            self.lbl_artist.config(text="")
+            self.banner.itemconfigure(self._txt_title, text=self._display_name(self.active_key))
+            self.banner.itemconfigure(self._txt_artist, text="")
             self.lbl_pos.config(text="0:00")
             self.lbl_len.config(text="0:00")
             self.bar.set(0.0)
@@ -576,8 +573,7 @@ class MusicPanel(tk.Frame):
             if target_art != self.cover_shown:
                 self.cover_shown = target_art
                 self._apply_banner_theme(target_art)
-                if target_art:
-                    self.app._draw_logo(self.cover, target_art, 104)
+                self._draw_cover(target_art)
 
         nxt = self.queue.next_item()
         self.lbl_next.config(

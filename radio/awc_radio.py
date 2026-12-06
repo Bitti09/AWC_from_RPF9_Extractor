@@ -1207,23 +1207,20 @@ class RadioApp(tk.Tk):
         right.pack(side="left", fill="both", expand=True)
         self.body, self.right = body, right
 
-        # Station-tinted gradient header banner (matches Android PlayerScreen)
+        # Station-tinted gradient header banner (native Canvas items = 100% true alpha transparency over gradient)
         self.banner = ui.GradientBanner(right, top_color="#262048", bottom_color=BG, height=196)
         self.banner.pack(fill="x")
-        self.big = tk.Canvas(self.banner, width=148, height=148, bg="#262048", highlightthickness=0)
-        self.banner.create_window(28, 24, anchor="nw", window=self.big)
-        self.lbl_station = tk.Label(self.banner, text=t("tune"), bg="#262048", fg=FG,
-                                    font=(self.display_font, 28), anchor="w")
-        self.banner.create_window(196, 36, anchor="nw", window=self.lbl_station)
-        self.lbl_kind = tk.Label(self.banner, text="", bg="#262048", fg=ACCENT,
-                                 font=("Segoe UI", 9, "bold"), anchor="w")
-        self.banner.create_window(196, 86, anchor="nw", window=self.lbl_kind)
-        self.lbl_title = tk.Label(self.banner, text="", bg="#262048", fg=FG,
-                                  font=("Segoe UI", 15, "bold"), anchor="w", wraplength=440, justify="left")
-        self.banner.create_window(196, 108, anchor="nw", window=self.lbl_title)
-        self.lbl_artist = tk.Label(self.banner, text="", bg="#262048", fg=DIM,
-                                   font=("Segoe UI", 11), anchor="w")
-        self.banner.create_window(196, 152, anchor="nw", window=self.lbl_artist)
+        self._big_img_ref = None
+        self._big_img_id = self.banner.create_image(28, 24, anchor="nw")
+        self._txt_station = self.banner.create_text(196, 32, anchor="nw", text=t("tune"), fill=FG,
+                                                    font=(self.display_font, 28))
+        self._txt_kind = self.banner.create_text(196, 86, anchor="nw", text="", fill=ACCENT,
+                                                 font=("Segoe UI", 9, "bold"))
+        self._txt_title = self.banner.create_text(196, 108, anchor="nw", text="", fill=FG,
+                                                  font=("Segoe UI", 15, "bold"), width=480)
+        self._txt_artist = self.banner.create_text(196, 154, anchor="nw", text="", fill=DIM,
+                                                   font=("Segoe UI", 11))
+        self.banner.bind("<Configure>", self._on_banner_resize, add="+")
 
         inner = tk.Frame(right, bg=BG)
         inner.pack(fill="both", expand=True, padx=28, pady=(10, 16))
@@ -1405,8 +1402,8 @@ class RadioApp(tk.Tk):
             self._apply_station_theme(last_st)
             self._mark_selected()
             self._see_card(last_st)
-            self._draw_logo(self.big, last_st, 148)
-            self.lbl_station.config(text=last_st)
+            self._draw_banner_logo(last_st)
+            self.banner.itemconfigure(self._txt_station, text=last_st)
             self.btn_play.config(text=t("btn_play"))
         if background_icons and pool and os.path.isfile(pool) and icons.missing_stations():
             def work():
@@ -1431,17 +1428,26 @@ class RadioApp(tk.Tk):
         except (tk.TclError, OSError):
             return None
 
+    def _on_banner_resize(self, e):
+        self.banner.itemconfigure(self._txt_title, width=max(200, e.width - 220))
+
+    def _draw_banner_logo(self, station):
+        img = self._logo(station, 148)
+        self._big_img_ref = img
+        if img is not None:
+            self.banner.itemconfigure(self._big_img_id, image=img)
+            self.banner.delete("big_fallback")
+        else:
+            self.banner.itemconfigure(self._big_img_id, image="")
+            self.banner.delete("big_fallback")
+            self.banner.create_rectangle(28, 24, 176, 172, fill=self._color(station), outline="", tags="big_fallback")
+            initials = "".join(w[0] for w in station.split()[:2]).upper()
+            self.banner.create_text(102, 98, text=initials, fill="white", font=("Segoe UI", 36, "bold"), tags="big_fallback")
+
     def _apply_station_theme(self, name):
         tint, light = ui.station_colors(icons.icon_path(name) if name else None)
         self.banner.set_color(tint, BG)
-        mid_top = ui.blend_hex(tint, BG, 0.25)
-        mid_mid = ui.blend_hex(tint, BG, 0.55)
-        mid_bot = ui.blend_hex(tint, BG, 0.78)
-        self.big.config(bg=mid_top)
-        self.lbl_station.config(bg=mid_top)
-        self.lbl_kind.config(bg=mid_mid, fg=light)
-        self.lbl_title.config(bg=mid_mid)
-        self.lbl_artist.config(bg=mid_bot)
+        self.banner.itemconfigure(self._txt_kind, fill=light)
         self.bar.set_fill_color(light)
         self.vol_bar.set_fill_color(light)
 
@@ -1610,7 +1616,7 @@ class RadioApp(tk.Tk):
             self._draw_logo(widgets[1], name, 44)
         if self.station:
             self._apply_station_theme(self.station)
-            self._draw_logo(self.big, self.station, 148)
+            self._draw_banner_logo(self.station)
 
     # -------------------------------------------------------------------------------- podcasts
     def _open_podcast(self, name):
@@ -1741,8 +1747,8 @@ class RadioApp(tk.Tk):
         self._apply_station_theme(name)
         self._mark_selected()
         self._see_card(name)
-        self._draw_logo(self.big, name, 148)
-        self.lbl_station.config(text=name)
+        self._draw_banner_logo(name)
+        self.banner.itemconfigure(self._txt_station, text=name)
         self._sync()
 
     def _fade(self):
@@ -1843,10 +1849,16 @@ class RadioApp(tk.Tk):
         self.cur_start, self.cur_end, kind, tr_, _fi, _fo = item
         self.cur = (kind, tr_)
         spoken = {"jingle": "kind_jingle", "ad": "kind_ad", "news": "kind_news", "talk": "kind_talk"}.get(kind)
-        self.lbl_kind.config(text=t(spoken or ("kind_show" if _is_show(tr_) else "kind_song")))
-        self.lbl_title.config(text=("♪ " + t("kind_jingle")) if kind == "jingle" else (tr_["title"] or t("advert")) if kind == "ad"
-                              else (tr_["title"] or t(kind)) if kind in ("news", "talk") else tr_["title"])
-        self.lbl_artist.config(text=tr_["artist"] if kind == "song" else (kind == "talk" and tr_["artist"]) or self.station or "")
+        self.banner.itemconfigure(self._txt_kind, text=t(spoken or ("kind_show" if _is_show(tr_) else "kind_song")))
+        self.banner.itemconfigure(
+            self._txt_title,
+            text=("♪ " + t("kind_jingle")) if kind == "jingle" else (tr_["title"] or t("advert")) if kind == "ad"
+            else (tr_["title"] or t(kind)) if kind in ("news", "talk") else tr_["title"],
+        )
+        self.banner.itemconfigure(
+            self._txt_artist,
+            text=tr_["artist"] if kind == "song" else (kind == "talk" and tr_["artist"]) or self.station or "",
+        )
         self.lbl_len.config(text=fmt_time(tr_["sec"]))
         self.seg_shown = None
 
@@ -1859,8 +1871,8 @@ class RadioApp(tk.Tk):
         if key == self.seg_shown:
             return
         self.seg_shown = key
-        self.lbl_title.config(text=(seg[1] if seg and seg[1] else self.cur[1]["title"]))
-        self.lbl_artist.config(text=seg[2] if seg and seg[1] else self.cur[1]["artist"])
+        self.banner.itemconfigure(self._txt_title, text=(seg[1] if seg and seg[1] else self.cur[1]["title"]))
+        self.banner.itemconfigure(self._txt_artist, text=seg[2] if seg and seg[1] else self.cur[1]["artist"])
 
     def _queue_tracks(self):
         for item in [self.cur_item] + self.upcoming:             # extract in playing order
