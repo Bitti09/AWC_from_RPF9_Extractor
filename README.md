@@ -1,8 +1,16 @@
 # AWC from RPF9 Extractor & AWC Radio
 
+> 🔀 **Fork notice:** This is a community fork of [Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor).
+> In this fork, the Android app (**`AWC-Radio(next)`**, `org.awctool.radio.next`) has been rewritten in **100% Kotlin**
+> (Jetpack Media3, Jetpack Compose Material 3, 32-bit float audio pipeline, Android 14+ Bit-Perfect USB DAC, live stem
+> mixing, live station list) and **moved to a higher Android SDK: `minSdk 29` (Android 10+), `compileSdk 37.1`, `targetSdk 37` (Android 17)**.
+> Because it uses its own application ID, it installs cleanly side-by-side with the upstream `AWC-Radio` app (Android 7+).
+> On Windows, `AWC-Radio` adds a modernized Vice City UI, Live Programme EPG, On-Demand Music, and `OpusHead` loudness normalization,
+> and `AWC-Tool` adds Mission Mixes, stem/Audacity export, and score mixing improvements.
+
 **Music from RAGE-engine `audio.rpf` archives: extract the audio, or listen to the game's radio stations – on the PC and on Android.**
 
-🇩🇪 [Deutsche Version](README.de.md) · ⬇️ [**Download (Releases)**](https://github.com/Albotterin/AWC_from_RPF9_Extractor/releases/latest) · 📱 [Android app](#-awc-radio-app-for-android) · 📊 [Radio progress](radio/docs/RADIO-PROGRESS.md)
+🇩🇪 [Deutsche Version](README.de.md) · ⬇️ [**Download (Fork Releases)**](https://github.com/Bitti09/AWC_from_RPF9_Extractor/releases/latest) · 📱 [Android app](#-awc-radio-app-for-android) · 📊 [Radio progress](radio/docs/RADIO-PROGRESS.md)
 
 | 🎛 AWC Audio Extractor | 📻 AWC Radio |
 |:---:|:---:|
@@ -11,12 +19,6 @@
 | 📱 AWC Radio on Android – stations | 📱 AWC Radio on Android – player |
 |:---:|:---:|
 | <img src="radio/docs/screenshots/09-app-radio.png" width="300" alt="stations"> | <img src="radio/docs/screenshots/10-app-player.png" width="300" alt="player"> |
-
-> 🔀 **Fork notice:** This is a fork of [Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor).
-> In this fork, the Android app (**`AWC-Radio(next)`**, `org.awctool.radio.next`) has been rewritten in **100% Kotlin**
-> (Jetpack Media3, Jetpack Compose Material 3, 32-bit float audio pipeline, Android 14+ Bit-Perfect USB DAC, live stem
-> mixing) and **moved to a higher Android SDK: `minSdk 29` (Android 10+), `compileSdk 37.1`, `targetSdk 37` (Android 17)**.
-> Because it uses its own application ID, it installs cleanly side-by-side with the upstream `AWC-Radio` app (Android 7+).
 
 > ⚠️ **Please read the [disclaimer](DISCLAIMER.md).** No game data is included: you need your own copy of the game.
 > Nothing is decrypted, no copy protection is circumvented and nothing in the game is changed.
