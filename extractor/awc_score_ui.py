@@ -133,6 +133,7 @@ class ScoreWindow(tk.Toplevel):
         ttk.Label(flt, text=tr("score_lbl_branch")).pack(side="left", padx=(12, 4))
         self.cmb_branch = ttk.Combobox(flt, textvariable=self.branch_var, state="disabled", width=26)
         self.cmb_branch.pack(side="left")
+        self.cmb_branch.bind("<<ComboboxSelected>>", self._on_branch_select)
         self.btn_play_branch = ttk.Button(flt, text=tr("score_btn_play_branch"), command=self.play_branch_mix, state="disabled")
         self.btn_play_branch.pack(side="left", padx=(6, 0))
         self.btn_branch_mix = ttk.Button(flt, text=tr("score_btn_branch_mix"), command=self.export_branch_mix, state="disabled")
@@ -363,6 +364,40 @@ class ScoreWindow(tk.Toplevel):
             self.cmb_branch.current(0)
         self._sync_branch_widgets()
 
+    def _show_branch_details(self):
+        if not self._branch_list or not self._branch_sub:
+            return
+        idx = self.cmb_branch.current()
+        if not (0 <= idx < len(self._branch_list)):
+            return
+        br = self._branch_list[idx]
+        self.stream_tree.delete(*self.stream_tree.get_children())
+        self.stream_rows.clear()
+        self.btn_play_stem.config(state="disabled")
+        self.btn_save_stem.config(state="disabled")
+        pieces_by_name = {p["name"]: p for p in self.pieces if p.get("name")}
+        total = 0.0
+        for i, item in enumerate(br["items"], 1):
+            if item == "_SILENCE_":
+                total += 2.0
+                self.stream_tree.insert("", "end", values=(i, "—", "— Pause (2.0s) —", "—", "0:02", "BPM transition"))
+            else:
+                p = pieces_by_name.get(item)
+                sec = float(p.get("sec") or 0.0) if p else 0.0
+                bpm = ("%g BPM" % p["bpm"]) if (p and p.get("bpm")) else "—"
+                parts_n = len(p.get("parts") or []) if p else 0
+                title = p.get("title", "") if p else ""
+                info = ("%s (%d parts)" % (title, parts_n)) if parts_n else title
+                total += sec
+                self.stream_tree.insert("", "end", values=(i, bpm, item, "Stereo", clock(sec), info))
+        self.lbl_det.config(
+            text="Branch: %s — %s  ·  %d chapters  ·  %s"
+                 % (self._branch_sub, br["label"], len(br["items"]), clock(total))
+        )
+
+    def _on_branch_select(self, _e=None):
+        self._show_branch_details()
+
     def play_branch_mix(self):
         if not self._branch_list or not self._branch_sub:
             return
@@ -454,7 +489,10 @@ class ScoreWindow(tk.Toplevel):
         sel = self.tree.selection()
         self._update_branches_for_selection(sel)
         if not sel or self.tree.get_children(sel[0]):
-            self.lbl_det.config(text=tr("score_det_empty"))
+            if self._branch_list:
+                self._show_branch_details()
+            else:
+                self.lbl_det.config(text=tr("score_det_empty"))
             return
         piece = self.nodes.get(sel[0], [None])[0]
         if not piece:
