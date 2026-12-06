@@ -1621,7 +1621,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         if (cover === cachedArtworkSource && cachedArtworkBitmap != null) {
             return cachedArtworkBitmap
         }
-        val raw = Logos.get(cover, 256) ?: return null
+        val raw = Logos.get(cover, 256)
         val w = 512
         val h = 256
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
