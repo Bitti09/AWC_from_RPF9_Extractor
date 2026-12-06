@@ -1,43 +1,52 @@
 package org.awctool.radio
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
-import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaDescription
-import android.media.MediaMetadata
-import android.media.browse.MediaBrowser
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.service.media.MediaBrowserService
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Foreground playback service for live UTC radio (Engine + Media3PackPlayer) and on-demand
+ * Unified Media3 MediaLibraryService for live UTC radio (Engine + Media3PackPlayer) and on-demand
  * podcasts, music queues, and interactive score pieces (Episodes + Media3PackPlayer / ScoreMixPlayer).
- * Zero deprecated APIs (minSdk 29+, targetSdk 37).
+ *
+ * Bridges both playback backends behind RadioBridgePlayer (SimpleBasePlayer) with automatic
+ * DefaultMediaNotificationProvider notifications, Android Auto browse tree, Bluetooth/Wear OS
+ * media controls, and LocalBinder for internal UI/widget bindings.
  */
-class RadioService : MediaBrowserService(), PackStore.Listener {
+@OptIn(UnstableApi::class)
+class RadioService : MediaLibraryService(), PackStore.Listener {
 
     companion object {
         const val ACTION_PLAY = "org.awctool.radio.PLAY"
@@ -103,6 +112,8 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         private const val QUEUE_BEFORE = 20
         private const val QUEUE_AFTER = 80
 
+        private const val LEGACY_BROWSER_ACTION = "android.media.browse.MediaBrowserService"
+
         private val browseWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "awc-browse") }
 
         private val FROM_THE_START = object : Episodes.Memory {
@@ -111,6 +122,13 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         }
 
         private fun norm(s: String): String = s.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+
+        private fun pngBytes(bmp: Bitmap?): ByteArray? {
+            if (bmp == null) return null
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            return out.toByteArray()
+        }
 
         @JvmStatic
         fun dj(c: Context): Boolean = c.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_DJ, false)
@@ -178,7 +196,8 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
     private var audio: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var session: MediaSession? = null
+    private var bridgePlayer: RadioBridgePlayer? = null
+    private var mediaSession: MediaLibrarySession? = null
     private var pausedByFocus = false
     private var noisyRegistered = false
     private var timeRegistered = false
@@ -192,6 +211,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
     private var queueTo = 0
     private var lastItemShown: Schedule.Item? = null
     private var partShown = -2
+    private var cachedQueue: List<RadioBridgePlayer.QueueEntry> = emptyList()
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PREF_CONTENT || key == PREF_FADE_ON || key == PREF_FADE_SEC) applyProgramme()
@@ -241,6 +261,17 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         }
     }
 
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (addedDevices?.any {
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                } == true
+            ) {
+                AudioConfig.syncBitPerfectUsb(this@RadioService, AudioAttributes.USAGE_MEDIA)
+            }
+        }
+    }
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         AppLog.d("audio focus change $change")
         when (change) {
@@ -269,21 +300,288 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         }
     }
 
+    private val playerCallbacks = object : RadioBridgePlayer.Callbacks {
+        override fun snapshot(): RadioBridgePlayer.Snapshot {
+            val ep = episodes
+            val st = station
+            val onDemand = ep != null
+            val score = isScore()
+            val music = isMusic()
+            val pod = onDemand && !score && !music
+            val posMs = if (onDemand) {
+                (ep.position() * 1000.0).toLong()
+            } else if (itemStart > 0) {
+                (maxOf(0.0, System.currentTimeMillis() / 1000.0 - itemStart) * 1000.0).toLong()
+            } else 0L
+            val durMs = if (onDemand) {
+                (ep.duration() * 1000.0).toLong()
+            } else if (itemEnd > itemStart) {
+                ((itemEnd - itemStart) * 1000.0).toLong()
+            } else 0L
+            val mediaId = if (onDemand) "$EPISODE_ID$stationName#${ep.index()}" else STATION_ID + stationName
+            val curTrack = if (onDemand) ep.current() else engine?.current()?.track
+            val stems = if (score && st != null && curTrack != null) {
+                st.mixOf(curTrack)?.uniqueStemNames().orEmpty()
+            } else emptyList()
+            val activeIdx = if (onDemand) {
+                cachedQueue.indexOfFirst { it.mediaId == mediaId }.coerceAtLeast(0)
+            } else {
+                stationIndex.coerceAtLeast(0)
+            }
+            val media3Repeat = when (repeatMode()) {
+                Episodes.REPEAT_ONE -> Player.REPEAT_MODE_ONE
+                Episodes.REPEAT_ALL -> Player.REPEAT_MODE_ALL
+                else -> Player.REPEAT_MODE_OFF
+            }
+            return RadioBridgePlayer.Snapshot(
+                state = state,
+                isLoading = onDemand && ep.isLoading(),
+                isOnDemand = onDemand,
+                isPodcast = pod,
+                isScore = score,
+                isMusic = music,
+                stationName = stationName,
+                label = label(),
+                title = title,
+                artist = artist,
+                mediaId = mediaId,
+                positionMs = posMs,
+                durationMs = durMs,
+                artwork = logo(),
+                currentIndex = activeIdx,
+                queue = cachedQueue,
+                shuffleEnabled = music && Music.isShuffled(stationName),
+                repeatMode = if (music) media3Repeat else Player.REPEAT_MODE_OFF,
+                stemNames = stems,
+                partStarts = curTrack?.partStart,
+                partTitles = curTrack?.partTitle
+            )
+        }
+
+        override fun onPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) {
+                if (state == PAUSED) resumeLive()
+                else if (state == STOPPED) play(lastStation())
+            } else {
+                pausedByFocus = false
+                pauseInternal()
+            }
+        }
+
+        override fun onStopPlayback() = stopAll()
+        override fun onSkip(delta: Int) = skip(delta)
+        override fun onJump(seconds: Int) = jump(seconds)
+        override fun onSeek(positionSec: Double) = seek(positionSec)
+
+        override fun onSelectQueueItem(index: Int) {
+            if (index !in cachedQueue.indices) return
+            playMediaId(cachedQueue[index].mediaId)
+        }
+
+        override fun onSetShuffle(enabled: Boolean) {
+            if (isMusic() && Music.isShuffled(stationName) != enabled) shuffle()
+        }
+
+        override fun onSetRepeat(repeatMode: Int) {
+            if (!isMusic()) return
+            val target = when (repeatMode) {
+                Player.REPEAT_MODE_ONE -> Episodes.REPEAT_ONE
+                Player.REPEAT_MODE_ALL -> Episodes.REPEAT_ALL
+                else -> Episodes.REPEAT_OFF
+            }
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_REPEAT, target).apply()
+            episodes?.setRepeat(target)
+            updateSession()
+        }
+    }
+
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCmds = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(SessionCommand(ACTION_JUMP, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.accept(
+                sessionCmds,
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            )
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_JUMP) {
+                jump(args.getInt(EXTRA_SECONDS, 0))
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val rootId = if (params?.isRecent == true) RECENT else ROOT
+            val rootItem = MediaItem.Builder()
+                .setMediaId(rootId)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(getString(R.string.app_name))
+                        .setIsBrowsable(true)
+                        .setIsPlayable(false)
+                        .build()
+                )
+                .build()
+            val extras = Bundle().apply {
+                putBoolean(STYLE_SUPPORTED, true)
+                putInt(STYLE_PLAYABLE, STYLE_GRID)
+                putInt(STYLE_BROWSABLE, STYLE_LIST)
+            }
+            val outParams = LibraryParams.Builder().setExtras(extras).build()
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem, outParams))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            val ctx = applicationContext
+            PackStore.refresh(ctx, null)
+            browseWorker.execute {
+                try {
+                    val all = buildChildren(parentId)
+                    val from = (page * pageSize).coerceIn(0, all.size)
+                    val to = (from + pageSize).coerceIn(from, all.size)
+                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, to)), params))
+                } catch (e: RuntimeException) {
+                    AppLog.e("browse $parentId", e)
+                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                }
+            }
+            return future
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val item = MediaItem.Builder()
+                .setMediaId(mediaId)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(mediaId)
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .build()
+                )
+                .build()
+            return Futures.immediateFuture(LibraryResult.ofItem(item, null))
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>
+        ): ListenableFuture<MutableList<MediaItem>> {
+            mediaItems.firstOrNull()?.let { item ->
+                val query = item.requestMetadata.searchQuery
+                if (!query.isNullOrBlank()) {
+                    handler.post { play(stationForQuery(query)) }
+                } else if (item.mediaId.isNotEmpty()) {
+                    handler.post { playMediaId(item.mediaId) }
+                }
+            }
+            return Futures.immediateFuture(mediaItems)
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val chosen = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
+            if (chosen != null) {
+                val query = chosen.requestMetadata.searchQuery
+                if (!query.isNullOrBlank()) {
+                    handler.post { play(stationForQuery(query)) }
+                } else if (chosen.mediaId.isNotEmpty()) {
+                    handler.post { playMediaId(chosen.mediaId) }
+                }
+            }
+            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs))
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            val matches = searchItems(query)
+            session.notifySearchResultChanged(browser, query, matches.size, params)
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val matches = searchItems(query)
+            val from = (page * pageSize).coerceIn(0, matches.size)
+            val to = (from + pageSize).coerceIn(from, matches.size)
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(matches.subList(from, to)), params))
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (isForPlayback) {
+                handler.post {
+                    if (state == PAUSED) resumeLive() else if (state == STOPPED) play(lastStation())
+                }
+            }
+            val list = PackStore.get(this@RadioService).stations
+            val idx = lastStation(list)
+            val st = list.getOrNull(idx)
+            val item = if (st != null) {
+                buildPlayableItem(STATION_ID + st.name, st.name, "", Logos.get(st, 192))
+            } else {
+                buildPlayableItem(NOPACK, getString(R.string.auto_no_pack), "", null)
+            }
+            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0L))
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? {
-        if (intent != null && SERVICE_INTERFACE == intent.action) return super.onBind(intent)
+        val action = intent?.action
+        if (action == SERVICE_INTERFACE || action == LEGACY_BROWSER_ACTION) {
+            return super.onBind(intent)
+        }
         return binder
     }
 
-    private val deviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            if (addedDevices?.any {
-                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                } == true
-            ) {
-                AudioConfig.syncBitPerfectUsb(this@RadioService, AudioAttributes.USAGE_MEDIA)
-            }
-        }
-    }
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
 
     override fun onCreate() {
         super.onCreate()
@@ -291,245 +589,231 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audio = am
         am.registerAudioDeviceCallback(deviceCallback, handler)
-        val ch = NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW).apply {
-            setShowBadge(false)
-        }
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
-        val ms = MediaSession(this, "AWCRadioNext")
-        ms.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() {
-                if (state == PAUSED) resumeLive() else if (state == STOPPED) play(lastStation())
-            }
-            override fun onPause() {
-                pausedByFocus = false
-                pauseInternal()
-            }
-            override fun onStop() = stopAll()
-            override fun onSkipToNext() = skip(+1)
-            override fun onSkipToPrevious() = skip(-1)
-            override fun onSeekTo(pos: Long) = seek(pos / 1000.0)
-            override fun onRewind() = jump(-BACK_SECONDS)
-            override fun onFastForward() = jump(FORWARD_SECONDS)
-            override fun onCustomAction(action: String, extras: Bundle?) {
-                if (action == ACTION_JUMP && extras != null) jump(extras.getInt(EXTRA_SECONDS))
-            }
-            override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
-                if (mediaId != null && mediaId.startsWith(EPISODE_ID)) {
-                    playEpisodeId(mediaId)
-                    return
-                }
-                val idx = stationOfMediaId(mediaId)
-                AppLog.d("play from media id $mediaId -> $idx")
-                if (idx >= 0) play(idx)
-                else if (mediaId == NOPACK) showError(getString(R.string.auto_no_pack))
-            }
-            override fun onSkipToQueueItem(id: Long) {
-                if (id < 0) return
-                if (episodes != null) playEpisode(stationName, id.toInt()) else play(id.toInt())
-            }
-            override fun onPlayFromSearch(query: String?, extras: Bundle?) {
-                val idx = stationForQuery(query)
-                AppLog.d("play from search '$query' -> $idx")
-                play(idx)
-            }
-        })
-        val open = Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        ms.setSessionActivity(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        session = ms
-        sessionToken = ms.sessionToken
+
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setNotificationId(NOTIF_ID)
+                .setChannelId(CHANNEL)
+                .setChannelName(R.string.notif_channel)
+                .build()
+                .apply { setSmallIcon(R.drawable.ic_notify) }
+        )
+
+        val player = RadioBridgePlayer(playerCallbacks)
+        bridgePlayer = player
+        val open = Intent(this, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val sessionActivity = PendingIntent.getActivity(
+            this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        mediaSession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+            .setId("AWCRadioNext")
+            .setSessionActivity(sessionActivity)
+            .build()
+
         PackStore.addListener(this)
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(settingsListener)
-        AppLog.d("service created")
+        AppLog.d("MediaLibraryService created")
     }
 
-    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot {
-        val extras = Bundle().apply {
-            putBoolean(STYLE_SUPPORTED, true)
-            putInt(STYLE_PLAYABLE, STYLE_GRID)
-            putInt(STYLE_BROWSABLE, STYLE_LIST)
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (state != PLAYING) {
+            stopAll()
         }
-        return if (rootHints != null && rootHints.getBoolean(BrowserRoot.EXTRA_RECENT, false)) {
-            BrowserRoot(RECENT, extras)
-        } else {
-            BrowserRoot(ROOT, extras)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun buildPlayableItem(mediaId: String, title: String, subtitle: String, art: Bitmap?): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .apply { pngBytes(art)?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
+                    .build()
+            )
+            .build()
+
+    private fun buildBrowsableItem(mediaId: String, title: String, subtitle: String, art: Bitmap?): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .apply { pngBytes(art)?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
+                    .build()
+            )
+            .build()
+
+    private fun searchItems(query: String): List<MediaItem> {
+        val out = ArrayList<MediaItem>()
+        val idx = findStation(query)
+        val list = PackStore.get(this).stations
+        if (idx >= 0 && idx < list.size) {
+            val st = list[idx]
+            out.add(
+                buildPlayableItem(
+                    STATION_ID + st.name,
+                    st.name,
+                    getString(if (st.talk) R.string.shows_count else R.string.songs_count, st.songs.size),
+                    Logos.get(st, 192)
+                )
+            )
         }
+        return out
     }
 
-    override fun onLoadChildren(parentId: String, result: Result<List<MediaBrowser.MediaItem>>) {
-        result.detach()
+    internal fun buildChildren(parentId: String): List<MediaItem> {
         val ctx = applicationContext
-        PackStore.refresh(ctx, null)
-        browseWorker.execute { result.sendResult(children(parentId)) }
-    }
-
-    internal fun children(parentId: String): List<MediaBrowser.MediaItem> {
-        val ctx = applicationContext
-        val out = ArrayList<MediaBrowser.MediaItem>()
-        try {
-            val catalog = PackStore.get(ctx)
-            val list = catalog.stations
-            when {
-                parentId == SONGS -> {
-                    for (p in catalog.music().playlists) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(PLAYLIST_ID + p.name)
-                                    .setTitle(p.name).setSubtitle(getString(R.string.songs_count, p.songs.size))
-                                    .setIconBitmap(Logos.get(p.cover, 192)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
-                            )
-                        )
-                    }
-                }
-                parentId.startsWith(PLAYLIST_ID) -> {
-                    val p = catalog.music().playlist(parentId.substring(PLAYLIST_ID.length))
-                    if (p != null) {
-                        for (i in p.songs.indices) {
-                            val t = p.songs[i].track
-                            out.add(
-                                MediaBrowser.MediaItem(
-                                    MediaDescription.Builder().setMediaId("$EPISODE_ID${Music.LIST}${p.name}#$i")
-                                        .setTitle(t.title).setSubtitle(t.artist)
-                                        .setIconBitmap(Logos.get(p.cover, 192)).build(),
-                                    MediaBrowser.MediaItem.FLAG_PLAYABLE
-                                )
-                            )
-                        }
-                    }
-                }
-                parentId == PODCASTS -> {
-                    for (p in catalog.podcasts) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(PODCAST_ID + p.name)
-                                    .setTitle(p.name).setSubtitle(getString(R.string.episodes_count, p.songs.size))
-                                    .setIconBitmap(Logos.get(p, 192)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
-                            )
-                        )
-                    }
-                }
-                parentId.startsWith(PODCAST_ID) -> {
-                    val at = Catalog.indexOf(catalog.podcasts, parentId.substring(PODCAST_ID.length))
-                    val p = if (at < 0) null else catalog.podcasts[at]
-                    if (p != null) {
-                        for (i in p.songs.indices) {
-                            val sub = if (p.songs[i].title.isEmpty()) Ui.fmt(p.songs[i].sec)
-                            else "${getString(R.string.episode_n, i + 1)} \u00b7 ${Ui.fmt(p.songs[i].sec)}"
-                            out.add(
-                                MediaBrowser.MediaItem(
-                                    MediaDescription.Builder().setMediaId("$EPISODE_ID${p.name}#$i")
-                                        .setTitle(Ui.episodeName(ctx, p, i)).setSubtitle(sub)
-                                        .setIconBitmap(Logos.get(p, 192)).build(),
-                                    MediaBrowser.MediaItem.FLAG_PLAYABLE
-                                )
-                            )
-                        }
-                    }
-                }
-                parentId == SCORE -> {
-                    for (g in catalog.scores) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(SCORE_ID + g.name)
-                                    .setTitle(Ui.nameOf(ctx, g))
-                                    .setSubtitle(resources.getQuantityString(R.plurals.pieces_count, g.songs.size, g.songs.size))
-                                    .setIconBitmap(Logos.get(g, 192)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
-                            )
-                        )
-                    }
-                }
-                parentId.startsWith(SCORE_ID) -> {
-                    val g = catalog.onDemand(parentId.substring(SCORE_ID.length))
-                    val subs = HashSet<String>()
-                    if (g != null) {
-                        for (t in g.songs) {
-                            if (subs.add(t.artist)) {
-                                out.add(
-                                    MediaBrowser.MediaItem(
-                                        MediaDescription.Builder().setMediaId("$SCORE_SUB_ID${g.name}#${t.artist}")
-                                            .setTitle(t.artist).build(),
-                                        MediaBrowser.MediaItem.FLAG_BROWSABLE
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-                parentId.startsWith(SCORE_SUB_ID) -> {
-                    val hash = parentId.indexOf('#')
-                    val g = if (hash < 0) null else catalog.onDemand(parentId.substring(SCORE_SUB_ID.length, hash))
-                    if (g != null) {
-                        val wantSub = parentId.substring(hash + 1)
-                        for (i in g.songs.indices) {
-                            val t = g.songs[i]
-                            if (t.artist != wantSub) continue
-                            out.add(
-                                MediaBrowser.MediaItem(
-                                    MediaDescription.Builder().setMediaId("$EPISODE_ID${g.name}#$i")
-                                        .setTitle(t.title).setSubtitle(Ui.fmt(t.sec))
-                                        .setIconBitmap(Logos.get(g, 192)).build(),
-                                    MediaBrowser.MediaItem.FLAG_PLAYABLE
-                                )
-                            )
-                        }
-                    }
-                }
-                list.isEmpty() && catalog.podcasts.isEmpty() && catalog.scores.isEmpty() -> {
+        val out = ArrayList<MediaItem>()
+        val catalog = PackStore.get(ctx)
+        val list = catalog.stations
+        when {
+            parentId == SONGS -> {
+                for (p in catalog.music().playlists) {
                     out.add(
-                        MediaBrowser.MediaItem(
-                            MediaDescription.Builder().setMediaId(NOPACK)
-                                .setTitle(getString(R.string.auto_no_pack)).build(),
-                            MediaBrowser.MediaItem.FLAG_PLAYABLE
+                        buildBrowsableItem(
+                            PLAYLIST_ID + p.name,
+                            p.name,
+                            getString(R.string.songs_count, p.songs.size),
+                            Logos.get(p.cover, 192)
                         )
                     )
                 }
-                else -> {
-                    val only = if (parentId == RECENT) lastStation(list) else -1
-                    for (i in list.indices) {
-                        if (parentId == RECENT && i != only) continue
-                        val st = list[i]
+            }
+            parentId.startsWith(PLAYLIST_ID) -> {
+                val p = catalog.music().playlist(parentId.substring(PLAYLIST_ID.length))
+                if (p != null) {
+                    for (i in p.songs.indices) {
+                        val t = p.songs[i].track
                         out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(STATION_ID + st.name)
-                                    .setTitle(st.name)
-                                    .setSubtitle(getString(if (st.talk) R.string.shows_count else R.string.songs_count, st.songs.size))
-                                    .setIconBitmap(Logos.get(st, 192)).build(),
-                                MediaBrowser.MediaItem.FLAG_PLAYABLE
-                            )
-                        )
-                    }
-                    if (parentId == ROOT && catalog.music().playlists.isNotEmpty()) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(SONGS).setTitle(getString(R.string.tab_music)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
-                            )
-                        )
-                    }
-                    if (parentId == ROOT && catalog.podcasts.isNotEmpty()) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(PODCASTS).setTitle(getString(R.string.tab_podcasts)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
-                            )
-                        )
-                    }
-                    if (parentId == ROOT && catalog.scores.isNotEmpty()) {
-                        out.add(
-                            MediaBrowser.MediaItem(
-                                MediaDescription.Builder().setMediaId(SCORE).setTitle(getString(R.string.tab_score)).build(),
-                                MediaBrowser.MediaItem.FLAG_BROWSABLE
+                            buildPlayableItem(
+                                "$EPISODE_ID${Music.LIST}${p.name}#$i",
+                                t.title,
+                                t.artist,
+                                Logos.get(p.cover, 192)
                             )
                         )
                     }
                 }
             }
-        } catch (e: RuntimeException) {
-            AppLog.e("browse $parentId", e)
+            parentId == PODCASTS -> {
+                for (p in catalog.podcasts) {
+                    out.add(
+                        buildBrowsableItem(
+                            PODCAST_ID + p.name,
+                            p.name,
+                            getString(R.string.episodes_count, p.songs.size),
+                            Logos.get(p, 192)
+                        )
+                    )
+                }
+            }
+            parentId.startsWith(PODCAST_ID) -> {
+                val at = Catalog.indexOf(catalog.podcasts, parentId.substring(PODCAST_ID.length))
+                val p = if (at < 0) null else catalog.podcasts[at]
+                if (p != null) {
+                    for (i in p.songs.indices) {
+                        val sub = if (p.songs[i].title.isEmpty()) Ui.fmt(p.songs[i].sec)
+                        else "${getString(R.string.episode_n, i + 1)} \u00b7 ${Ui.fmt(p.songs[i].sec)}"
+                        out.add(
+                            buildPlayableItem(
+                                "$EPISODE_ID${p.name}#$i",
+                                Ui.episodeName(ctx, p, i),
+                                sub,
+                                Logos.get(p, 192)
+                            )
+                        )
+                    }
+                }
+            }
+            parentId == SCORE -> {
+                for (g in catalog.scores) {
+                    out.add(
+                        buildBrowsableItem(
+                            SCORE_ID + g.name,
+                            Ui.nameOf(ctx, g),
+                            resources.getQuantityString(R.plurals.pieces_count, g.songs.size, g.songs.size),
+                            Logos.get(g, 192)
+                        )
+                    )
+                }
+            }
+            parentId.startsWith(SCORE_ID) -> {
+                val g = catalog.onDemand(parentId.substring(SCORE_ID.length))
+                val subs = HashSet<String>()
+                if (g != null) {
+                    for (t in g.songs) {
+                        if (subs.add(t.artist)) {
+                            out.add(buildBrowsableItem("$SCORE_SUB_ID${g.name}#${t.artist}", t.artist, "", null))
+                        }
+                    }
+                }
+            }
+            parentId.startsWith(SCORE_SUB_ID) -> {
+                val hash = parentId.indexOf('#')
+                val g = if (hash < 0) null else catalog.onDemand(parentId.substring(SCORE_SUB_ID.length, hash))
+                if (g != null) {
+                    val wantSub = parentId.substring(hash + 1)
+                    for (i in g.songs.indices) {
+                        val t = g.songs[i]
+                        if (t.artist != wantSub) continue
+                        out.add(
+                            buildPlayableItem(
+                                "$EPISODE_ID${g.name}#$i",
+                                t.title,
+                                Ui.fmt(t.sec),
+                                Logos.get(g, 192)
+                            )
+                        )
+                    }
+                }
+            }
+            list.isEmpty() && catalog.podcasts.isEmpty() && catalog.scores.isEmpty() -> {
+                out.add(buildPlayableItem(NOPACK, getString(R.string.auto_no_pack), "", null))
+            }
+            else -> {
+                val only = if (parentId == RECENT) lastStation(list) else -1
+                for (i in list.indices) {
+                    if (parentId == RECENT && i != only) continue
+                    val st = list[i]
+                    out.add(
+                        buildPlayableItem(
+                            STATION_ID + st.name,
+                            st.name,
+                            getString(if (st.talk) R.string.shows_count else R.string.songs_count, st.songs.size),
+                            Logos.get(st, 192)
+                        )
+                    )
+                }
+                if (parentId == ROOT && catalog.music().playlists.isNotEmpty()) {
+                    out.add(buildBrowsableItem(SONGS, getString(R.string.tab_music), "", null))
+                }
+                if (parentId == ROOT && catalog.podcasts.isNotEmpty()) {
+                    out.add(buildBrowsableItem(PODCASTS, getString(R.string.tab_podcasts), "", null))
+                }
+                if (parentId == ROOT && catalog.scores.isNotEmpty()) {
+                    out.add(buildBrowsableItem(SCORE, getString(R.string.tab_score), "", null))
+                }
+            }
         }
         return out
+    }
+
+    private fun playMediaId(mediaId: String) {
+        if (mediaId.startsWith(EPISODE_ID)) {
+            playEpisodeId(mediaId)
+            return
+        }
+        val idx = stationOfMediaId(mediaId)
+        AppLog.d("play from media id $mediaId -> $idx")
+        if (idx >= 0) play(idx)
     }
 
     internal fun playEpisodeId(mediaId: String) {
@@ -574,15 +858,8 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         return best
     }
 
-    private fun showError(message: String) {
-        val ms = session ?: return
-        ms.isActive = true
-        ms.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_ERROR, 0, 0f).setErrorMessage(message).build())
-    }
-
-    private fun publishQueue() {
-        val ms = session ?: return
-        val q = ArrayList<MediaSession.QueueItem>()
+    private fun rebuildQueue() {
+        val q = ArrayList<RadioBridgePlayer.QueueEntry>()
         val ep = episodes
         val st = station
         if (ep != null && st != null) {
@@ -593,51 +870,58 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
             queueTo = if (music) minOf(ep.count(), ep.index() + QUEUE_AFTER) else ep.count()
             for (i in queueFrom until queueTo) {
                 if (score && st.songs[i].artist != sub) continue
-                val d = MediaDescription.Builder()
-                    .setMediaId("$EPISODE_ID$stationName#$i")
-                    .setTitle(if (score || music) st.songs[i].title else Ui.episodeName(this, st, i))
-                if (music) d.setSubtitle(st.songs[i].artist)
-                q.add(MediaSession.QueueItem(d.build(), i.toLong()))
+                val t = st.songs[i]
+                q.add(
+                    RadioBridgePlayer.QueueEntry(
+                        mediaId = "$EPISODE_ID$stationName#$i",
+                        title = if (score || music) t.title else Ui.episodeName(this, st, i),
+                        subtitle = if (music) t.artist else "",
+                        durationMs = (t.sec * 1000.0).toLong(),
+                        isLive = false
+                    )
+                )
             }
-            ms.setQueue(q)
-            ms.setQueueTitle(if (score) sub else label())
             queueSub = sub
+            cachedQueue = q
             return
         }
-        val list = stations ?: return
+        val list = stations ?: run {
+            cachedQueue = emptyList()
+            return
+        }
         for (i in list.indices) {
             q.add(
-                MediaSession.QueueItem(
-                    MediaDescription.Builder().setMediaId(STATION_ID + list[i].name).setTitle(list[i].name).build(),
-                    i.toLong()
+                RadioBridgePlayer.QueueEntry(
+                    mediaId = STATION_ID + list[i].name,
+                    title = list[i].name,
+                    subtitle = "",
+                    durationMs = 0L,
+                    isLive = true
                 )
             )
         }
-        ms.setQueue(q)
-        ms.setQueueTitle(getString(R.string.stations))
+        cachedQueue = q
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         val action = intent?.action
         started = true
         try {
             when (action) {
                 ACTION_WIDGET -> {
-                    startForegroundNow()
                     val what = intent.getIntExtra(EXTRA_DO, WIDGET_TOGGLE)
                     val name = intent.getStringExtra(EXTRA_STATION)
                     PackStore.whenLoaded(this) { fromWidget(what, name) }
                     return START_NOT_STICKY
                 }
                 ACTION_PLAY -> {
-                    startForegroundNow()
                     play(
                         if (intent.hasExtra(EXTRA_QUERY)) stationForQuery(intent.getStringExtra(EXTRA_QUERY))
                         else Catalog.indexOf(PackStore.get(this).stations, intent.getStringExtra(EXTRA_STATION))
                     )
                 }
                 ACTION_EPISODE -> {
-                    startForegroundNow()
                     playEpisode(intent.getStringExtra(EXTRA_STATION) ?: "", intent.getIntExtra(EXTRA_EPISODE, 0))
                 }
                 ACTION_SEEK -> seek(intent.getDoubleExtra(EXTRA_SECONDS, 0.0))
@@ -653,7 +937,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         } catch (e: RuntimeException) {
             AppLog.e("command $action", e)
         }
-        if (state == STOPPED && action != ACTION_PLAY && action != ACTION_EPISODE) {
+        if (state == STOPPED && action != null && action != ACTION_PLAY && action != ACTION_EPISODE) {
             started = false
             stopSelf()
         }
@@ -681,7 +965,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         }
         if (state == STOPPED) {
             started = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
@@ -693,17 +976,12 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
             return
         }
         val ep = episodes
-        val cover = if (ep != null) st.coverOf(ep.index()) else st
-        Widgets.on(this, cover, if (ep == null) stationName else "", label(), title, artist, state == PLAYING)
-    }
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        if (state != PLAYING) stopAll()
-        super.onTaskRemoved(rootIntent)
+        val shown = if (ep != null) st.coverOf(ep.index()) else st
+        Widgets.on(this, shown, if (ep == null) stationName else "", label(), title, artist, state == PLAYING)
     }
 
     override fun onDestroy() {
-        AppLog.d("service destroyed")
+        AppLog.d("MediaLibraryService destroyed")
         destroyed = true
         Widgets.off(this)
         PackStore.removeListener(this)
@@ -715,10 +993,9 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         unregisterReceivers()
         releaseWakeLock()
         abandonFocus()
-        session?.let {
-            it.isActive = false
-            it.release()
-        }
+        mediaSession?.release()
+        mediaSession = null
+        bridgePlayer = null
         super.onDestroy()
     }
 
@@ -738,7 +1015,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         if (list.isEmpty()) {
             AppLog.d("play: no station pack (${PackStore.error})")
             stopAll()
-            showError(getString(R.string.auto_no_pack))
             return
         }
         val newList = stations !== list
@@ -760,15 +1036,13 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         itemEnd = 0.0
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LAST, stationName).apply()
         engine = newEngine(st)
-        if (newList) publishQueue()
+        if (newList || cachedQueue.isEmpty()) rebuildQueue()
         state = PLAYING
         pausedByFocus = false
         applyDuck()
-        session?.isActive = true
         requestFocus()
         acquireWakeLock()
         registerReceivers()
-        startForegroundNow()
         updateSession()
         handler.post(tickRun)
         AppLog.d("play station $index: $stationName")
@@ -811,6 +1085,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         val next = (repeatMode() + 1) % 3
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_REPEAT, next).apply()
         episodes?.setRepeat(next)
+        updateSession()
     }
 
     private fun shuffle() {
@@ -823,7 +1098,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         episodes?.reorder(q.songs, at)
         station = q
         stationName = q.name
-        publishQueue()
+        rebuildQueue()
         onEpisodeChanged()
     }
 
@@ -886,13 +1161,11 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         state = PLAYING
         pausedByFocus = false
         applyDuck()
-        session?.isActive = true
         requestFocus()
         acquireWakeLock()
         registerReceivers()
-        publishQueue()
+        rebuildQueue()
         onEpisodeChanged()
-        startForegroundNow()
         handler.post(tickRun)
         AppLog.d("podcast $name, episode ${index + 1}")
     }
@@ -907,7 +1180,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
                 title = t.title
                 artist = t.artist
                 nextText = if (!more) "" else st.songs[ep.index() + 1].title
-                if (t.artist != queueSub) publishQueue()
+                if (t.artist != queueSub) rebuildQueue()
             }
             isMusic() -> {
                 val t = st.songs[ep.index()]
@@ -915,7 +1188,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
                 artist = t.artist
                 val n = if (!more) null else st.songs[ep.index() + 1]
                 nextText = if (n == null) "" else "${n.artist} - ${n.title}"
-                if (ep.index() < queueFrom || (ep.index() >= queueTo - 5 && queueTo < ep.count())) publishQueue()
+                if (ep.index() < queueFrom || (ep.index() >= queueTo - 5 && queueTo < ep.count())) rebuildQueue()
             }
             else -> {
                 val at = ep.index()
@@ -928,7 +1201,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         episodeLoading = ep.isLoading()
         acquireWakeLock()
         updateSession()
-        updateNotification()
     }
 
     private fun tickEpisodes() {
@@ -946,14 +1218,11 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
                 pauseInternal()
                 title = getString(if (isScore() || isMusic()) R.string.piece_error else R.string.episode_error)
                 updateSession()
-                updateNotification()
                 return
             }
             episodeLoading && !ep.isLoading() -> {
                 episodeLoading = false
                 updateSession()
-                updateNotification()
-                publishWidgets()
             }
         }
         checkSleepTimer()
@@ -991,7 +1260,7 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
                 episodes!!.release()
                 station = now
                 episodes = newEpisodes(now).also { it.open(episode, state == PLAYING) }
-                publishQueue()
+                rebuildQueue()
                 onEpisodeChanged()
             }
         } else if (state != STOPPED) {
@@ -1015,18 +1284,20 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
                     }
                     stations = list
                     stationIndex = idx
-                    publishQueue()
+                    rebuildQueue()
                     updateSession()
-                    updateNotification()
                 }
             }
         } else {
             stations = null
+            cachedQueue = emptyList()
         }
-        notifyChildrenChanged(ROOT)
-        notifyChildrenChanged(PODCASTS)
-        notifyChildrenChanged(SCORE)
-        notifyChildrenChanged(SONGS)
+        mediaSession?.let { s ->
+            s.notifyChildrenChanged(ROOT, 0, null)
+            s.notifyChildrenChanged(PODCASTS, 0, null)
+            s.notifyChildrenChanged(SCORE, 0, null)
+            s.notifyChildrenChanged(SONGS, 0, null)
+        }
     }
 
     fun toggle() {
@@ -1061,8 +1332,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         releaseWakeLock()
         lastItemShown = null
         updateSession()
-        updateNotification()
-        stopForeground(STOP_FOREGROUND_DETACH)
         handler.postDelayed(pauseTimeout, PAUSE_TIMEOUT_MS)
         AppLog.d("paused")
     }
@@ -1082,7 +1351,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         requestFocus()
         acquireWakeLock()
         registerReceivers()
-        startForegroundNow()
         updateSession()
         handler.removeCallbacks(tickRun)
         handler.post(tickRun)
@@ -1105,14 +1373,10 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         title = ""
         artist = ""
         nextText = ""
-        stationName = ""
-        stations = null
-        session?.let {
-            it.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
-            it.isActive = false
-        }
-        Widgets.off(this)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        lastItemShown = null
+        partShown = -2
+        cachedQueue = emptyList()
+        updateSession()
         stopSelf()
     }
 
@@ -1153,7 +1417,6 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         title = if (named) it.track.partTitle[k] else it.track.title
         artist = if (named) it.track.partArtist!![k] else it.track.artist
         updateSession()
-        updateNotification()
     }
 
     private fun onItemChanged() {
@@ -1181,90 +1444,11 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
         )
         acquireWakeLock()
         updateSession()
-        updateNotification()
     }
 
     private fun updateSession() {
         publishWidgets()
-        val ms = session ?: return
-        val ps = when (state) {
-            PLAYING -> PlaybackState.STATE_PLAYING
-            PAUSED -> PlaybackState.STATE_PAUSED
-            else -> PlaybackState.STATE_STOPPED
-        }
-        if (episodes != null) {
-            updatePodcastSession(ms, ps)
-            return
-        }
-        val md = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title.ifEmpty { stationName })
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist.ifEmpty { stationName })
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, stationName)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title.ifEmpty { stationName })
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, if (artist.isEmpty()) stationName else "$artist • $stationName")
-            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, STATION_ID + stationName)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, if (itemEnd > itemStart) ((itemEnd - itemStart) * 1000).toLong() else -1L)
-        logo()?.let {
-            md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
-            md.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
-        }
-        // Publish MediaMetadata BEFORE PlaybackState so Bluetooth AVRCP never times out waiting for metadata sync
-        ms.setMetadata(md.build())
-        val pos = if (itemStart > 0) (maxOf(0.0, System.currentTimeMillis() / 1000.0 - itemStart) * 1000).toLong() else 0L
-        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
-            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
-        val pb = PlaybackState.Builder().setActions(actions).setState(ps, pos, if (state == PLAYING) 1f else 0f)
-        if (stationIndex >= 0) pb.setActiveQueueItemId(stationIndex.toLong())
-        ms.setPlaybackState(pb.build())
-    }
-
-    private fun updatePodcastSession(ms: MediaSession, ps: Int) {
-        val ep = episodes ?: return
-        val score = isScore()
-        val music = isMusic()
-        val pod = !score && !music
-        val md = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, if (pod) stationName else artist)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, label())
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
-            .putString(
-                MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
-                when {
-                    !pod -> "$artist • ${label()}"
-                    artist.isEmpty() -> stationName
-                    else -> "$stationName • $artist"
-                }
-            )
-            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "$EPISODE_ID$stationName#${ep.index()}")
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, (ep.duration() * 1000).toLong())
-        logo()?.let {
-            md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
-            md.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
-        }
-        // Publish MediaMetadata BEFORE PlaybackState so Bluetooth AVRCP never times out waiting for metadata sync
-        ms.setMetadata(md.build())
-        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-            PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or PlaybackState.ACTION_PLAY_FROM_SEARCH or
-            PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or PlaybackState.ACTION_SEEK_TO
-        if (pod) actions = actions or PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
-        val reportedState = if (ps == PlaybackState.STATE_PLAYING && ep.isLoading()) PlaybackState.STATE_BUFFERING else ps
-        val pb = PlaybackState.Builder().setActions(actions)
-            .setState(reportedState, (ep.position() * 1000).toLong(), if (reportedState == PlaybackState.STATE_PLAYING) 1f else 0f)
-            .setActiveQueueItemId(ep.index().toLong())
-        if (pod) {
-            pb.addCustomAction(jumpAction(-BACK_SECONDS, R.string.act_rewind, R.drawable.ic_rewind))
-                .addCustomAction(jumpAction(FORWARD_SECONDS, R.string.act_forward, R.drawable.ic_forward))
-        }
-        ms.setPlaybackState(pb.build())
-    }
-
-    private fun jumpAction(seconds: Int, labelRes: Int, icon: Int): PlaybackState.CustomAction {
-        val b = Bundle().apply { putInt(EXTRA_SECONDS, seconds) }
-        return PlaybackState.CustomAction.Builder(ACTION_JUMP, getString(labelRes), icon).setExtras(b).build()
+        bridgePlayer?.notifyStateChanged()
     }
 
     private fun logo(): Bitmap? {
@@ -1323,65 +1507,5 @@ class RadioService : MediaBrowserService(), PackStore.Listener {
 
     private fun releaseWakeLock() {
         if (wakeLock?.isHeld == true) wakeLock?.release()
-    }
-
-    private fun actionIntent(action: String, code: Int): PendingIntent = PendingIntent.getService(
-        this, code, Intent(this, RadioService::class.java).setAction(action),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-
-    private fun action(icon: Int, labelRes: Int, action: String, code: Int): Notification.Action =
-        Notification.Action.Builder(Icon.createWithResource(this, icon), getString(labelRes), actionIntent(action, code)).build()
-
-    private fun jumpButton(icon: Int, labelRes: Int, seconds: Int, code: Int): Notification.Action {
-        val i = Intent(this, RadioService::class.java).setAction(ACTION_JUMP).putExtra(EXTRA_SECONDS, seconds)
-        val p = PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Action.Builder(Icon.createWithResource(this, icon), getString(labelRes), p).build()
-    }
-
-    private fun buildNotification(): Notification {
-        val shown = label()
-        val head = title.ifEmpty { shown.ifEmpty { getString(R.string.app_name) } }
-        val text = if (state == PAUSED) getString(R.string.notif_paused, shown)
-        else shown + if (artist.isEmpty()) "" else " • $artist"
-        val open = Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val b = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(head)
-            .setContentText(text)
-            .setOngoing(state == PLAYING)
-            .setOnlyAlertOnce(true)
-            .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setColor(Ui.SUN)
-            .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .setDeleteIntent(actionIntent(ACTION_STOP, 9))
-        logo()?.let { b.setLargeIcon(it) }
-        val pod = episodes != null && !isScore() && !isMusic()
-        if (pod) b.addAction(jumpButton(R.drawable.ic_rewind, R.string.act_rewind, -BACK_SECONDS, 5))
-        else b.addAction(action(R.drawable.ic_prev, R.string.act_prev, ACTION_PREV, 1))
-        if (state == PAUSED) b.addAction(action(R.drawable.ic_play, if (pod) R.string.act_resume else R.string.act_play, ACTION_TOGGLE, 2))
-        else b.addAction(action(R.drawable.ic_pause, R.string.act_pause, ACTION_TOGGLE, 2))
-        if (pod) b.addAction(jumpButton(R.drawable.ic_forward, R.string.act_forward, FORWARD_SECONDS, 6))
-        else b.addAction(action(R.drawable.ic_next, R.string.act_next, ACTION_NEXT, 3))
-        b.addAction(action(R.drawable.ic_stop, R.string.act_stop, ACTION_STOP, 4))
-        val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
-        session?.let { style.setMediaSession(it.sessionToken) }
-        b.setStyle(style)
-        return b.build()
-    }
-
-    private fun startForegroundNow() {
-        try {
-            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } catch (e: RuntimeException) {
-            AppLog.e("startForeground", e)
-        }
-    }
-
-    private fun updateNotification() {
-        if (state == STOPPED) return
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
     }
 }

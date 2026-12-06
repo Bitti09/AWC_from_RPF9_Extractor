@@ -123,12 +123,13 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
-        <!-- exported: Android Auto, the Assistant and the system media controls connect to it as a MediaBrowserService -->
+        <!-- exported: Media3 MediaLibraryService + legacy MediaBrowserService for Android Auto, Assistant, and system media controls -->
         <service
             android:name=".RadioService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
