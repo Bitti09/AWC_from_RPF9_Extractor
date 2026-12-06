@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "org.awctool.radio.next"
-        minSdk = 24
+        minSdk = 29
         targetSdk = 37
         versionCode = 25
         versionName = "2.0"
@@ -76,6 +76,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.add("-Xlint:deprecation")
 }
 
 dependencies {

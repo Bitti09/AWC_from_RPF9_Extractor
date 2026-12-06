@@ -114,7 +114,7 @@ internal object MixCache {
         val validPrefixes = HashSet<String>()
         for (s in scores) {
             val pk = s.pack ?: continue
-            val sig = pk.sig?.takeIf { it.isNotEmpty() }?.take(8) ?: "v1"
+            val sig = pk.sig.takeIf { it.isNotEmpty() }?.take(8) ?: "v1"
             validPrefixes.add("${sig}_")
         }
         if (validPrefixes.isEmpty()) return 0
