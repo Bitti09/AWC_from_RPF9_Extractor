@@ -1208,18 +1208,18 @@ class RadioApp(tk.Tk):
         self.body, self.right = body, right
 
         # Station-tinted gradient header banner (native Canvas items = 100% true alpha transparency over gradient)
-        self.banner = ui.GradientBanner(right, top_color="#262048", bottom_color=BG, height=196)
+        self.banner = ui.GradientBanner(right, top_color="#262048", bottom_color=BG, height=248)
         self.banner.pack(fill="x")
         self._big_img_ref = None
-        self._big_img_id = self.banner.create_image(28, 24, anchor="nw")
-        self._txt_station = self.banner.create_text(196, 32, anchor="nw", text=t("tune"), fill=FG,
-                                                    font=(self.display_font, 28))
-        self._txt_kind = self.banner.create_text(196, 86, anchor="nw", text="", fill=ACCENT,
+        self._big_img_id = self.banner.create_image(32, 36, anchor="nw")
+        self._txt_station = self.banner.create_text(216, 42, anchor="nw", text=t("tune"), fill=FG,
+                                                    font=(self.display_font, 32))
+        self._txt_kind = self.banner.create_text(216, 102, anchor="nw", text="", fill=ACCENT,
                                                  font=("Segoe UI", 9, "bold"))
-        self._txt_title = self.banner.create_text(196, 108, anchor="nw", text="", fill=FG,
-                                                  font=("Segoe UI", 15, "bold"), width=480)
-        self._txt_artist = self.banner.create_text(196, 154, anchor="nw", text="", fill=DIM,
-                                                   font=("Segoe UI", 11))
+        self._txt_title = self.banner.create_text(216, 124, anchor="nw", text="", fill=FG,
+                                                  font=("Segoe UI", 17, "bold"), width=480)
+        self._txt_artist = self.banner.create_text(216, 174, anchor="nw", text="", fill=DIM,
+                                                   font=("Segoe UI", 12))
         self.banner.bind("<Configure>", self._on_banner_resize, add="+")
 
         inner = tk.Frame(right, bg=BG)
@@ -1432,7 +1432,7 @@ class RadioApp(tk.Tk):
         self.banner.itemconfigure(self._txt_title, width=max(200, e.width - 220))
 
     def _draw_banner_logo(self, station):
-        img = self._logo(station, 148)
+        img = self._logo(station, 160)
         self._big_img_ref = img
         if img is not None:
             self.banner.itemconfigure(self._big_img_id, image=img)
@@ -1440,9 +1440,9 @@ class RadioApp(tk.Tk):
         else:
             self.banner.itemconfigure(self._big_img_id, image="")
             self.banner.delete("big_fallback")
-            self.banner.create_rectangle(28, 24, 176, 172, fill=self._color(station), outline="", tags="big_fallback")
+            self.banner.create_rectangle(32, 36, 192, 196, fill=self._color(station), outline="", tags="big_fallback")
             initials = "".join(w[0] for w in station.split()[:2]).upper()
-            self.banner.create_text(102, 98, text=initials, fill="white", font=("Segoe UI", 36, "bold"), tags="big_fallback")
+            self.banner.create_text(112, 116, text=initials, fill="white", font=("Segoe UI", 36, "bold"), tags="big_fallback")
 
     def _apply_station_theme(self, name):
         tint, light = ui.station_colors(icons.icon_path(name) if name else None)
