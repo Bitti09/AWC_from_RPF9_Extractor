@@ -42,6 +42,8 @@
     <string name="act_pause">Pause</string>
     <string name="act_stop">Stopp</string>
     <string name="act_menu">Mehr</string>
+    <string name="act_view_list">Listenansicht</string>
+    <string name="act_view_grid">Kachelansicht</string>
 
     <string name="info_title">Info &amp; Protokoll</string>
     <string name="info_body">Version: %1$s\nOrdner: %2$s\nPacks: %3$d\nSender: %4$d, Songs und Sendungen: %5$d\nHandy-Zeit (UTC): %6$s</string>

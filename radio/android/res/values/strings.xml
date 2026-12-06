@@ -42,6 +42,8 @@
     <string name="act_pause">Pause</string>
     <string name="act_stop">Stop</string>
     <string name="act_menu">More</string>
+    <string name="act_view_list">List view</string>
+    <string name="act_view_grid">Grid view</string>
 
     <string name="info_title">Info &amp; log</string>
     <string name="info_body">Version: %1$s\nFolder: %2$s\nPacks: %3$d\nStations: %4$d, songs and shows: %5$d\nPhone time (UTC): %6$s</string>

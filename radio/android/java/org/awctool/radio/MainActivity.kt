@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
         private const val TAB_PODCASTS = 2
         private const val TAB_SCORE = 3
         private const val TAB_MUSIC = 4
+        private const val PREF_RADIO_LIST = "radioList"
 
         private fun set(t: TextView, s: String) {
             if (s != t.text.toString()) t.text = s
@@ -168,6 +169,16 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
     }
 
     private fun dp(v: Float): Int = Ui.dp(this, v)
+
+    private fun isRadioList(): Boolean =
+        getSharedPreferences(RadioService.PREFS, MODE_PRIVATE).getBoolean(PREF_RADIO_LIST, false)
+
+    private fun toggleRadioList() {
+        getSharedPreferences(RadioService.PREFS, MODE_PRIVATE).edit()
+            .putBoolean(PREF_RADIO_LIST, !isRadioList())
+            .apply()
+        buildScreen()
+    }
 
     // ------------------------------------------------------------------------------------------ screens
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -287,6 +298,19 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
             titles.addView(chip)
         }
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (tab == TAB_RADIO && stations.isNotEmpty()) {
+            val listMode = isRadioList()
+            val toggleView = Ui.icon(
+                this,
+                if (listMode) R.drawable.ic_grid else R.drawable.ic_list,
+                getString(if (listMode) R.string.act_view_grid else R.string.act_view_list),
+                48,
+                Ui.TEXT
+            ).apply {
+                setOnClickListener { toggleRadioList() }
+            }
+            head.addView(toggleView, LinearLayout.LayoutParams(dp(48f), dp(48f)))
+        }
         val menu = Ui.icon(this, R.drawable.ic_more, getString(R.string.act_menu), 48, Ui.TEXT).apply {
             setOnClickListener { showMenu() }
         }
@@ -347,11 +371,12 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                 main.addView(buildSetup(), fill)
             }
             else -> {
+                val listMode = isRadioList()
                 val gv = GridView(this).apply {
-                    numColumns = columns()
+                    numColumns = if (listMode) 1 else columns()
                     stretchMode = GridView.STRETCH_COLUMN_WIDTH
-                    horizontalSpacing = dp(8f)
-                    verticalSpacing = dp(10f)
+                    horizontalSpacing = if (listMode) 0 else dp(8f)
+                    verticalSpacing = dp(if (listMode) 8f else 10f)
                     setPadding(dp(12f), dp(2f), dp(12f), dp(12f))
                     clipToPadding = false
                     selector = ColorDrawable(Color.TRANSPARENT)
@@ -360,7 +385,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
                     setFadingEdgeLength(dp(18f))
                     setOnItemClickListener { _, _, pos, _ -> play(pos) }
                 }
-                val ad = StationAdapter()
+                val ad = StationAdapter(listMode)
                 gv.adapter = ad
                 grid = gv
                 adapter = ad
@@ -990,6 +1015,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
         }
         adapter?.let { ad ->
             ad.setCurrent(cur, playing)
+            ad.refreshLive()
             val gv = grid
             if (gv != null && cur >= 0 && cur != scrolledTo) {
                 if (cur < gv.firstVisiblePosition || cur > gv.lastVisiblePosition) gv.smoothScrollToPosition(cur)
@@ -999,10 +1025,19 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
     }
 
     // ------------------------------------------------------------------------------------------ station tiles
-    private inner class StationAdapter : BaseAdapter() {
+    private inner class StationAdapter(private val listMode: Boolean) : BaseAdapter() {
         private var current = -1
         private var playing = false
         private var eq: Ui.EqView? = null
+        private var lastLiveMs = 0L
+        private var lastContent = -1
+        private var lastFade = -1.0
+        private val liveNow = Array(stations.size) { "" }
+        private val liveNext = Array(stations.size) { "" }
+
+        init {
+            if (listMode) refreshLive(force = true)
+        }
 
         fun setCurrent(c: Int, isPlaying: Boolean) {
             if (c != current) {
@@ -1015,6 +1050,63 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
             }
         }
 
+        fun refreshLive(force: Boolean = false) {
+            if (!listMode || stations.isEmpty()) return
+            val nowMs = System.currentTimeMillis()
+            val content = RadioService.content(this@MainActivity)
+            val fade = RadioService.crossfade(this@MainActivity)
+            val prefsChanged = content != lastContent || fade != lastFade
+            if (!force && !prefsChanged && nowMs - lastLiveMs < 2000L) return
+            lastLiveMs = nowMs
+            lastContent = content
+            lastFade = fade
+            val now = nowMs / 1000.0
+            var changed = false
+            for (i in stations.indices) {
+                val st = stations[i]
+                val items = st.programme(content, fade).itemsFrom(now, 3)
+                val cur = items.firstOrNull { now < it.end } ?: items.firstOrNull()
+                val nx = if (cur != null) items.firstOrNull { it.start > cur.start + 1e-6 } else null
+                val nowStr = formatCurrent(cur, now)
+                val nextStr = formatNext(nx)
+                if (nowStr != liveNow[i] || nextStr != liveNext[i]) {
+                    liveNow[i] = nowStr
+                    liveNext[i] = nextStr
+                    changed = true
+                }
+            }
+            if (changed && !force) notifyDataSetChanged()
+        }
+
+        private fun formatCurrent(it: Schedule.Item?, now: Double): String {
+            if (it == null) return ""
+            var title = RadioService.itemTitle(this@MainActivity, it)
+            var artist = RadioService.itemArtist(this@MainActivity, it)
+            if (it.kind == Schedule.SONG && it.track.partStart != null) {
+                val k = it.track.partAt(now - it.start)
+                if (k >= 0 && it.track.partTitle != null && it.track.partTitle[k].isNotEmpty()) {
+                    title = it.track.partTitle[k]
+                    artist = it.track.partArtist?.getOrNull(k) ?: artist
+                }
+            }
+            return when {
+                title.isEmpty() -> artist
+                artist.isEmpty() -> title
+                else -> "$title – $artist"
+            }
+        }
+
+        private fun formatNext(nx: Schedule.Item?): String {
+            if (nx == null) return ""
+            val summary = when {
+                nx.ad -> nx.track.title.ifEmpty { getString(R.string.advert) }
+                nx.kind != Schedule.SONG -> RadioService.itemTitle(this@MainActivity, nx)
+                nx.track.artist.isEmpty() -> nx.track.title
+                else -> "${nx.track.title} – ${nx.track.artist}"
+            }
+            return if (summary.isEmpty()) "" else getString(R.string.up_next, summary)
+        }
+
         override fun getCount(): Int = stations.size
         override fun getItem(i: Int): Any = stations[i]
         override fun getItemId(i: Int): Long = i.toLong()
@@ -1022,6 +1114,71 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
         override fun getView(i: Int, convert: View?, parent: ViewGroup): View {
             val st = stations[i]
             val on = i == current
+            if (listMode) return buildListRow(i, st, on)
+            return buildGridTile(st, on)
+        }
+
+        private fun buildListRow(i: Int, st: Library.Station, on: Boolean): View {
+            val accent = Logos.color(st).light
+            val bg = Ui.rounded(this@MainActivity, if (on) Ui.RAISED else Ui.SURFACE, 16f).apply {
+                if (on) setStroke(dp(2f), accent)
+            }
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10f), dp(10f), dp(14f), dp(10f))
+                contentDescription = st.name
+                background = Ui.ripple(bg, Ui.rounded(this@MainActivity, Color.WHITE, 16f))
+                layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            val logoSize = dp(64f)
+            val box = FrameLayout(this@MainActivity)
+            box.addView(
+                Ui.logo(this@MainActivity, Logos.get(st, 192), 12f),
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
+            if (on) {
+                val badge = FrameLayout(this@MainActivity).apply {
+                    background = Ui.rounded(this@MainActivity, 0xE615122A.toInt(), 8f)
+                    setPadding(dp(5f), dp(4f), dp(5f), dp(4f))
+                }
+                val eqView = Ui.EqView(this@MainActivity, accent).apply { setDancing(playing) }
+                eq = eqView
+                badge.addView(eqView, FrameLayout.LayoutParams(dp(12f), dp(10f)))
+                val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.BOTTOM or Gravity.END
+                    setMargins(0, 0, dp(4f), dp(4f))
+                }
+                box.addView(badge, lp)
+            }
+            row.addView(box, LinearLayout.LayoutParams(logoSize, logoSize))
+
+            val col = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12f), 0, 0, 0)
+            }
+            col.addView(Ui.oneLine(Ui.strong(this@MainActivity, st.name, 15f, if (on) accent else Ui.TEXT)))
+            val nowText = liveNow[i]
+            if (nowText.isNotEmpty()) {
+                col.addView(
+                    Ui.oneLine(Ui.text(this@MainActivity, nowText, 13f, if (on) Color.WHITE else Ui.TEXT)).apply {
+                        setPadding(0, dp(2f), 0, 0)
+                    }
+                )
+            }
+            val nextText = liveNext[i]
+            if (nextText.isNotEmpty()) {
+                col.addView(
+                    Ui.oneLine(Ui.text(this@MainActivity, nextText, 12f, Ui.MUTED)).apply {
+                        setPadding(0, dp(2f), 0, 0)
+                    }
+                )
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            return row
+        }
+
+        private fun buildGridTile(st: Library.Station, on: Boolean): View {
             val tile = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, 0, 0, dp(2f))
