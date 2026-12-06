@@ -356,7 +356,10 @@ class ScoreWindow(tk.Toplevel):
             return
         if self._mission_cache is None:
             self._mission_cache = mission.load_cache(self.pieces) or {}
-        branches = mission.branches_for_subgroup(sub, sub_pieces, self._mission_cache or None)
+        if not self._mission_cache:
+            self._sync_branch_widgets()
+            return
+        branches = mission.branches_for_subgroup(sub, sub_pieces, self._mission_cache)
         if branches:
             self._branch_sub = sub
             self._branch_list = branches
@@ -667,8 +670,8 @@ class ScoreWindow(tk.Toplevel):
             total = sum(p["sec"] for p in sub_pcs)
             br_txt = ""
             scr_txt = ""
-            if len(sub_pcs) >= 2:
-                br = mission.branches_for_subgroup(sub, sub_pcs, self._mission_cache or None)
+            if self._mission_cache and len(sub_pcs) >= 2:
+                br = mission.branches_for_subgroup(sub, sub_pcs, self._mission_cache)
                 if len(br) > 1:
                     br_txt = "%d branches" % len(br)
                 elif len(br) == 1:
