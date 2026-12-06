@@ -510,6 +510,7 @@ class MusicPanel(tk.Frame):
             self._apply_filter(reset_scroll=True)
 
     def _apply_filter(self, reset_scroll=False):
+        self.tree["displaycolumns"] = ("artist", "title", "station", "sec") if self.active_key == ALL_KEY else ("artist", "title", "sec")
         raw = self.playlists.get(self.active_key, [])
         filtered = filter_items(raw, self.var_search.get())
         self.visible_items = sort_items(filtered, self.sort_by, self.sort_rev)
