@@ -67,6 +67,12 @@ STR = {
         "pod_header": "Podcasts", "pod_episode": "Episode {n}", "pod_summary": "{n} episodes · {m} min", "pod_heard": "heard",
         "pod_resume": "continue at {t}", "pod_back": "−{n} s", "pod_forward": "+{n} s", "pod_error": "cannot be played",
         "pod_count": "{n} episodes",
+        "btn_view_live": "Live list", "btn_view_compact": "Compact", "btn_ondemand": "On-Demand",
+        "btn_back_radio": "← Radio",
+        "od_title": "On-Demand Music", "od_all": "All songs", "od_search": "Search songs and artists…",
+        "od_shuffle_on": "Shuffle: on", "od_shuffle_off": "Shuffle: off",
+        "od_repeat_off": "Repeat: off", "od_repeat_all": "Repeat: all", "od_repeat_one": "Repeat: one",
+        "od_summary": "{n} songs · {m} min", "od_empty": "No matching songs.", "od_error": "cannot be played",
     },
     "de": {
         "title": "AWC Radio", "setup_title": "Spieldateien wählen",
@@ -91,6 +97,12 @@ STR = {
         "pod_header": "Podcasts", "pod_episode": "Folge {n}", "pod_summary": "{n} Folgen · {m} Min.", "pod_heard": "gehört",
         "pod_resume": "weiter bei {t}", "pod_back": "−{n} s", "pod_forward": "+{n} s", "pod_error": "lässt sich nicht abspielen",
         "pod_count": "{n} Folgen",
+        "btn_view_live": "Live-Liste", "btn_view_compact": "Kompakt", "btn_ondemand": "On-Demand",
+        "btn_back_radio": "← Radio",
+        "od_title": "On-Demand-Musik", "od_all": "Alle Songs", "od_search": "Songs und Interpreten suchen…",
+        "od_shuffle_on": "Zufall: an", "od_shuffle_off": "Zufall: aus",
+        "od_repeat_off": "Wiederholen: aus", "od_repeat_all": "Wiederholen: alle", "od_repeat_one": "Wiederholen: eins",
+        "od_summary": "{n} Songs · {m} Min.", "od_empty": "Keine passenden Songs.", "od_error": "lässt sich nicht abspielen",
     },
 }
 
@@ -219,7 +231,7 @@ def _render(ref, tr_, dst):
             cmd += ["-i", path]
         if len(parts) > 1:
             cmd += ["-filter_complex", "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled" % len(parts)]
-        r = subprocess.run(cmd + ["-c:a", "libopus", "-b:a", "510k", "-f", "ogg", dst], capture_output=True,
+        r = subprocess.run(cmd + ["-c:a", "libopus", "-b:a", "192k", "-f", "ogg", dst], capture_output=True,
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=600)
         if r.returncode != 0 or not os.path.isfile(dst):
             raise OSError("ffmpeg: " + r.stderr.decode("utf-8", "replace")[-300:])
@@ -1076,6 +1088,11 @@ class RadioApp(tk.Tk):
         self.cards = {}
         self.podcast = None             # the podcast that is shown instead of a station, or None
         self.pod_panel = None
+        self.music_open = False         # True while the On-Demand Music panel is open
+        self.music_panel = None
+        self.sched_cache = {}           # (station, tuple(content), fade) -> Schedule
+        self.live_list = bool(self.cfg.get("live_list", True))
+        self.last_live_refresh = 0.0
         self.logo_refs = []
         self.station = None
         self.sched = None
@@ -1098,6 +1115,9 @@ class RadioApp(tk.Tk):
         self._build()
         threading.Thread(target=self._prepare_loop, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<space>", self._on_space_key)
+        self.bind("<Alt-Left>", lambda _e: self._on_step_key(-1))
+        self.bind("<Alt-Right>", lambda _e: self._on_step_key(1))
         self.after(100, self._poll)
         self.after(250, self._tick)
         self.after(50, self._startup)
@@ -1166,15 +1186,21 @@ class RadioApp(tk.Tk):
         ttk.Button(top, text=t("btn_settings"), command=self._show_setup).pack(side="right", padx=8, pady=6)
         ttk.Button(top, text=t("btn_rescan"), command=lambda: self._start_clicked(force=True)).pack(side="right")
         ttk.Button(top, text=t("btn_android"), command=self._android).pack(side="right", padx=8)
+        self.btn_ondemand = ttk.Button(top, text=t("btn_ondemand"), command=self._open_music)
+        self.btn_ondemand.pack(side="right", padx=(0, 4))
+        self.btn_view = ttk.Button(top, text=t("btn_view_compact" if self.live_list else "btn_view_live"),
+                                   command=self._toggle_live_list)
+        self.btn_view.pack(side="right", padx=(0, 4))
         chosen = content_set(self.cfg.get("content", bool(self.cfg.get("ads", False))))   # (older settings: one switch)
         self.var_content = {k: tk.BooleanVar(value=k in chosen) for k in CONTENT}
-        button = ttk.Menubutton(top, text=t("btn_content"))
-        menu = tk.Menu(button, tearoff=False, bg=PANEL, fg=FG, activebackground=CARD_SEL, activeforeground=FG,
+        self.btn_content = ttk.Menubutton(top, text=t("btn_content"))
+        menu = tk.Menu(self.btn_content, tearoff=False, bg=PANEL, fg=FG, activebackground=CARD_SEL, activeforeground=FG,
                        selectcolor=FG, borderwidth=0)
         for key in CONTENT:
             menu.add_checkbutton(label=t("c_" + key), variable=self.var_content[key], command=self._content_changed)
-        button["menu"] = menu
-        button.pack(side="right", padx=8)
+        self.btn_content["menu"] = menu
+        self.btn_content.pack(side="right", padx=8)
+        self._update_content_label()
         self.var_dj = tk.BooleanVar(value=bool(self.cfg.get("dj", False)))           # the DJ's intros and outros: off too
         ttk.Checkbutton(top, text=t("chk_dj"), variable=self.var_dj, command=self._toggle_dj).pack(side="right", padx=(8, 0))
         self.box_fade = ttk.Combobox(top, state="readonly", width=5,                  # between two songs: off or 1-12 s
@@ -1222,8 +1248,10 @@ class RadioApp(tk.Tk):
         self.lbl_len.pack(side="left")
         ctl = tk.Frame(right, bg=BG)
         ctl.pack(fill="x", pady=8)
+        ttk.Button(ctl, text="⏮", width=3, command=lambda: self._step_station(-1)).pack(side="left", padx=(0, 4))
         self.btn_play = ttk.Button(ctl, text=t("btn_pause"), command=self._toggle)
         self.btn_play.pack(side="left")
+        ttk.Button(ctl, text="⏭", width=3, command=lambda: self._step_station(1)).pack(side="left", padx=(4, 0))
         ttk.Label(ctl, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(20, 6))
         self.vol = ttk.Scale(ctl, from_=0, to=100, orient="horizontal", length=140)
         self.vol.set(self.cfg.get("vol", 80))
@@ -1362,11 +1390,21 @@ class RadioApp(tk.Tk):
 
     def _open_index(self, idx, pool, background_icons=False):
         self._close_podcasts()
+        self._close_music()
+        self.sched_cache.clear()
         self.index = idx
         self.stations = idx["stations"]
         self._fill_stations()
         self._show_radio()
         self.status.config(text=self._ready_text())
+        last_st = self.cfg.get("last_station")
+        if last_st and last_st in self.stations:
+            self.station = last_st
+            self._mark_selected()
+            self._see_card(last_st)
+            self._draw_logo(self.big, last_st, 150)
+            self.lbl_station.config(text=last_st)
+            self.btn_play.config(text=t("btn_play"))
         if background_icons and pool and os.path.isfile(pool) and icons.missing_stations():
             def work():
                 self._make_icons(pool)
@@ -1414,6 +1452,76 @@ class RadioApp(tk.Tk):
             initials = "".join(w[0] for w in station.replace("-", " ").split()[:3]).upper()
             cv.create_text(size // 2, size // 2, text=initials, fill="white", font=("Segoe UI", max(9, size // 4), "bold"))
 
+    def _update_content_label(self):
+        n = sum(1 for k in CONTENT if self.var_content[k].get())
+        self.btn_content.config(text="%s (%d/%d)" % (t("btn_content"), n, len(CONTENT)))
+
+    def _toggle_live_list(self):
+        self.live_list = not self.live_list
+        self.cfg["live_list"] = self.live_list
+        save_settings(self.cfg)
+        self.btn_view.config(text=t("btn_view_compact" if self.live_list else "btn_view_live"))
+        if self.stations:
+            self._fill_stations()
+            if self.station:
+                self._see_card(self.station)
+
+    def _format_live_pair(self, name, now):
+        sched = self._programme(name)
+        items = sched.items_from(now, 3)
+        cur = next((it for it in items if now < it[1]), items[0] if items else None)
+        nxt = next((it for it in items if cur is not None and it[0] > cur[0] + 1e-6), None)
+        now_text = ""
+        if cur is not None:
+            start, _end, kind, tr_, _fi, _fo = cur
+            if kind == "jingle":
+                now_text = "♪ " + t("kind_jingle")
+            elif kind == "ad":
+                now_text = tr_["title"] or t("advert")
+            elif kind in ("news", "talk"):
+                now_text = tr_["title"] or t(kind)
+                if kind == "talk" and tr_.get("artist"):
+                    now_text = "%s – %s" % (now_text, tr_["artist"])
+            else:
+                title, artist = tr_["title"], tr_.get("artist", "")
+                if tr_.get("m"):
+                    seg = segment_at(tr_, max(0.0, now - start))
+                    if seg and seg[1]:
+                        title, artist = seg[1], seg[2]
+                now_text = "%s – %s" % (title, artist) if artist else title
+        next_text = ""
+        if nxt is not None:
+            _s, _e, nkind, ntr, _fi, _fo = nxt
+            if nkind == "ad":
+                lbl = ntr["title"] or t("advert")
+            elif nkind == "jingle":
+                lbl = t("kind_jingle")
+            elif nkind in ("news", "talk"):
+                lbl = ntr["title"] or t(nkind)
+            else:
+                lbl = "%s – %s" % (ntr["title"], ntr["artist"]) if ntr.get("artist") else ntr["title"]
+            if lbl:
+                next_text = "%s %s" % (t("lbl_next"), lbl)
+        return now_text, next_text
+
+    def _refresh_live_cards(self, force=False):
+        if not self.live_list or not self.stations:
+            return
+        now = time.time()
+        if not force and now - self.last_live_refresh < 2.0:
+            return
+        self.last_live_refresh = now
+        for name in self.stations:
+            widgets = self.cards.get(name)
+            if not widgets or len(widgets) < 6:
+                continue
+            now_text, next_text = self._format_live_pair(name, now)
+            sub, sub2 = widgets[4], widgets[5]
+            if sub.cget("text") != now_text:
+                sub.config(text=now_text)
+            if sub2.cget("text") != next_text:
+                sub2.config(text=next_text)
+
     def _fill_stations(self):
         for w in self.list_frame.winfo_children():
             w.destroy()
@@ -1427,27 +1535,45 @@ class RadioApp(tk.Tk):
             pod = name in podcasts
             card = tk.Frame(self.list_frame, bg=CARD, cursor="hand2")
             card.pack(fill="x", padx=(10, 6), pady=3)
-            cv = tk.Canvas(card, width=44, height=44, bg=CARD, highlightthickness=0)
+            accent = tk.Frame(card, bg=CARD, width=3)
+            accent.pack(side="left", fill="y")
+            cv = tk.Canvas(card, width=48 if (self.live_list and not pod) else 44,
+                           height=48 if (self.live_list and not pod) else 44, bg=CARD, highlightthickness=0)
             cv.pack(side="left", padx=8, pady=6)
-            self._draw_logo(cv, name, 44)
+            self._draw_logo(cv, name, 48 if (self.live_list and not pod) else 44)
             box = tk.Frame(card, bg=CARD)
-            box.pack(side="left", fill="x", expand=True)
-            lab = tk.Label(box, text=name, bg=CARD, fg=FG, font=("Segoe UI", 11, "bold"), anchor="w")
+            box.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            lab = tk.Label(box, text=name, bg=CARD, fg=FG, font=("Segoe UI", 10, "bold"), anchor="w")
             lab.pack(fill="x")
-            count = "pod_count" if pod else "n_segments" if st.get("rules", {}).get("talkradio") \
-                else "n_shows" if any(_is_show(s) for s in st["songs"]) else "n_songs"
-            sub = tk.Label(box, text=t(count, n=len(st["songs"])), bg=CARD, fg=DIM, anchor="w")
-            sub.pack(fill="x")
-            for w in (card, cv, box, lab, sub):
+            if self.live_list and not pod:
+                sub = tk.Label(box, text="", bg=CARD, fg=FG, font=("Segoe UI", 9), anchor="w")
+                sub.pack(fill="x")
+                sub2 = tk.Label(box, text="", bg=CARD, fg=DIM, font=("Segoe UI", 8), anchor="w")
+                sub2.pack(fill="x")
+                bound = (card, accent, cv, box, lab, sub, sub2)
+                self.cards[name] = (card, cv, box, lab, sub, sub2, accent)
+            else:
+                count = "pod_count" if pod else "n_segments" if st.get("rules", {}).get("talkradio") \
+                    else "n_shows" if any(_is_show(s) for s in st["songs"]) else "n_songs"
+                sub = tk.Label(box, text=t(count, n=len(st["songs"])), bg=CARD, fg=DIM, anchor="w")
+                sub.pack(fill="x")
+                bound = (card, accent, cv, box, lab, sub)
+                self.cards[name] = (card, cv, box, lab, sub, None, accent)
+            for w in bound:
                 w.bind("<Button-1>", lambda e, n=name, p=pod: self._open_podcast(n) if p else self._tune(n))
-            self.cards[name] = (card, cv, box, lab, sub)
+        self._refresh_live_cards(force=True)
         self._mark_selected()
 
     def _mark_selected(self):
+        active_name = None if self.music_open else (self.podcast or self.station)
         for name, widgets in self.cards.items():
-            col = CARD_SEL if name == (self.podcast or self.station) else CARD
-            for w in widgets:
-                w.config(bg=col)
+            sel = name == active_name
+            col = CARD_SEL if sel else CARD
+            for w in widgets[:6]:
+                if w is not None:
+                    w.config(bg=col)
+            if len(widgets) >= 7 and widgets[6] is not None:
+                widgets[6].config(bg=ACCENT if sel else col)
 
     def _see_card(self, name):
         """Scroll the station list so that the chosen card is visible."""
@@ -1476,6 +1602,7 @@ class RadioApp(tk.Tk):
             messagebox.showerror(t("title"), t("err_ffplay"))
             return
         import awc_radio_podcasts  # noqa: PLC0415
+        self._leave_music()
         self._stop()
         self.station = None
         self.podcast = name
@@ -1503,6 +1630,69 @@ class RadioApp(tk.Tk):
             self.pod_panel.destroy()
             self.pod_panel = None
 
+    # -------------------------------------------------------------------------------- on-demand music
+    def _open_music(self):
+        if not self.stations or not self.index:
+            return
+        if not self.ffplay:
+            messagebox.showerror(t("title"), t("err_ffplay"))
+            return
+        if self.music_open:
+            self._leave_music()
+            self._mark_selected()
+            return
+        import awc_radio_music  # noqa: PLC0415
+        self._leave_podcast()
+        self._stop()
+        self.music_open = True
+        if self.music_panel is None:
+            self.music_panel = awc_radio_music.MusicPanel(self, sys.modules[__name__], self.body)
+        self.right.pack_forget()
+        self.music_panel.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+        self.btn_ondemand.config(text=t("btn_back_radio"))
+        self._mark_selected()
+        self.music_panel.open_catalog(self.index, self.station)
+
+    def _leave_music(self):
+        if self.music_panel is not None and self.music_open:
+            self.music_panel.stop()
+            self.music_panel.pack_forget()
+            self.right.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+        self.music_open = False
+        if hasattr(self, "btn_ondemand"):
+            self.btn_ondemand.config(text=t("btn_ondemand"))
+
+    def _close_music(self):
+        self._leave_music()
+        if self.music_panel is not None:
+            self.music_panel.stop()
+            self.music_panel.destroy()
+            self.music_panel = None
+
+    def _step_station(self, delta):
+        names = list(self.stations)
+        if not names:
+            return
+        cur = names.index(self.station) if self.station in self.stations else 0
+        self._tune(names[(cur + delta) % len(names)])
+
+    def _on_space_key(self, e):
+        if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            return
+        if self.music_open and self.music_panel is not None:
+            self.music_panel.toggle()
+        elif self.podcast is not None and self.pod_panel is not None:
+            self.pod_panel._toggle()
+        else:
+            self._toggle()
+        return "break"
+
+    def _on_step_key(self, delta):
+        if self.music_open and self.music_panel is not None:
+            self.music_panel.step(delta)
+        elif self.podcast is None and self.stations:
+            self._step_station(delta)
+
     # -------------------------------------------------------------------------------- playback
     def _save_prefs(self):
         self.cfg["vol"] = int(self.vol.get())
@@ -1513,8 +1703,11 @@ class RadioApp(tk.Tk):
             messagebox.showerror(t("title"), t("err_ffplay"))
             return
         self._leave_podcast()
+        self._leave_music()
         self._stop()
         self.station = name
+        self.cfg["last_station"] = name
+        save_settings(self.cfg)
         with self.want.mutex:               # drop work for the previous station
             self.want.queue.clear()
         self.upcoming = []
@@ -1541,13 +1734,21 @@ class RadioApp(tk.Tk):
         return t("st_fade_note") if self._fade() != int(FADE) and not ruled else t("st_ready", n=len(self.stations))
 
     def _programme(self, name):
-        content = [k for k in CONTENT if self.var_content[k].get()]
-        return Schedule(name, self.stations[name], content, self._fade(), self.index.get("news", []))
+        content = tuple(k for k in CONTENT if self.var_content[k].get())
+        fade = self._fade()
+        key = (name, content, fade)
+        sched = self.sched_cache.get(key)
+        if sched is None:
+            sched = Schedule(name, self.stations[name], list(content), fade, self.index.get("news", []))
+            self.sched_cache[key] = sched
+        return sched
 
     def _content_changed(self):
         """The other programme of the station: something between the songs was switched on or off."""
         self.cfg["content"] = [k for k in CONTENT if self.var_content[k].get()]
         save_settings(self.cfg)
+        self._update_content_label()
+        self._refresh_live_cards(force=True)
         self._retune()
 
     def _toggle_dj(self):
@@ -1589,6 +1790,7 @@ class RadioApp(tk.Tk):
         self.cfg["crossfade"] = self.box_fade.current()
         save_settings(self.cfg)
         self.box_fade.selection_clear()
+        self._refresh_live_cards(force=True)
         self._retune()
         self.status.config(text=self._ready_text())
 
@@ -1804,6 +2006,7 @@ class RadioApp(tk.Tk):
     def _tick(self):
         try:
             now = time.time()
+            self._refresh_live_cards()
             if self.state == "loading" and self.cur:
                 key = self._key(self.cur_item)
                 if self._over(now, 0.0):          # extraction took so long that the item is over: catch up
@@ -1895,6 +2098,8 @@ class RadioApp(tk.Tk):
         self._kill()
         if self.pod_panel is not None:
             self.pod_panel.stop()
+        if self.music_panel is not None:
+            self.music_panel.stop()
         self._save_prefs()
         self.destroy()
 
