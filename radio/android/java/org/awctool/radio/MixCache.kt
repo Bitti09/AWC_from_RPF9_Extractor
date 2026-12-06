@@ -338,15 +338,13 @@ internal object MixCache {
 
         val codec = MediaCodec.createEncoderByType(mime)
         if (opus) {
-            try {
-                val caps = codec.codecInfo.getCapabilitiesForType(mime)
-                val range = caps?.encoderCapabilities?.complexityRange
-                if (range != null) {
-                    val cplx = OPUS_COMPLEXITY.coerceIn(range.lower, range.upper)
-                    fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx)
-                }
+            val cplx = try {
+                val range = codec.codecInfo.getCapabilitiesForType(mime)?.encoderCapabilities?.complexityRange
+                if (range != null) OPUS_COMPLEXITY.coerceIn(range.lower, range.upper) else OPUS_COMPLEXITY
             } catch (_: RuntimeException) {
+                OPUS_COMPLEXITY
             }
+            fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx)
         }
 
         var muxer: MediaMuxer? = null

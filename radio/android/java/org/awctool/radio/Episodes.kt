@@ -72,6 +72,7 @@ internal class Episodes(
     }
 
     fun open(i: Int, play: Boolean) {
+        android.util.Log.d("AWCRadio", "Episodes.open($i, play=$play) count=${list.size}")
         save()
         load(i.coerceIn(0, list.size - 1), play)
     }

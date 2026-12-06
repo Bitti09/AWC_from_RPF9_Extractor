@@ -606,10 +606,14 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         val sessionActivity = PendingIntent.getActivity(
             this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        mediaSession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+        val ms = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setId("AWCRadioNext")
             .setSessionActivity(sessionActivity)
             .build()
+        mediaSession = ms
+        // Register session immediately with MediaSessionService so DefaultMediaNotificationProvider
+        // and foreground promotion work even when MainActivity binds via LocalBinder (not MediaController).
+        addSession(ms)
 
         PackStore.addListener(this)
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(settingsListener)
@@ -906,10 +910,12 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val action = intent?.action
+        android.util.Log.d("AWCRadio", "RadioService.onStartCommand action=$action state=$state")
         started = true
         try {
             when (action) {
                 ACTION_WIDGET -> {
+                    mediaSession?.let { onUpdateNotification(it, /* startInForegroundRequired = */ true) }
                     val what = intent.getIntExtra(EXTRA_DO, WIDGET_TOGGLE)
                     val name = intent.getStringExtra(EXTRA_STATION)
                     PackStore.whenLoaded(this) { fromWidget(what, name) }
@@ -920,9 +926,15 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
                         if (intent.hasExtra(EXTRA_QUERY)) stationForQuery(intent.getStringExtra(EXTRA_QUERY))
                         else Catalog.indexOf(PackStore.get(this).stations, intent.getStringExtra(EXTRA_STATION))
                     )
+                    if (state == PLAYING) {
+                        mediaSession?.let { onUpdateNotification(it, /* startInForegroundRequired = */ true) }
+                    }
                 }
                 ACTION_EPISODE -> {
                     playEpisode(intent.getStringExtra(EXTRA_STATION) ?: "", intent.getIntExtra(EXTRA_EPISODE, 0))
+                    if (state == PLAYING) {
+                        mediaSession?.let { onUpdateNotification(it, /* startInForegroundRequired = */ true) }
+                    }
                 }
                 ACTION_SEEK -> seek(intent.getDoubleExtra(EXTRA_SECONDS, 0.0))
                 ACTION_JUMP -> jump(intent.getIntExtra(EXTRA_SECONDS, 0))

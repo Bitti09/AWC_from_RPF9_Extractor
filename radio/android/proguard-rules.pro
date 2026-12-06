@@ -4,4 +4,9 @@
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.appwidget.AppWidgetProvider
 -keep public class * extends android.app.Application
+-keep class org.awctool.radio.RadioService { *; }
+-keep class org.awctool.radio.RadioBridgePlayer { *; }
+-keep class org.awctool.radio.AlarmService { *; }
+-keep class org.awctool.radio.Media3PackPlayer { *; }
+-keep class org.awctool.radio.ScoreMixPlayer { *; }
 -dontwarn org.jspecify.annotations.**

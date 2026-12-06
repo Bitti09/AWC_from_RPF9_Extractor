@@ -266,6 +266,7 @@ internal class RadioBridgePlayer(
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        android.util.Log.d("AWCRadio", "RadioBridgePlayer.handleSetPlayWhenReady($playWhenReady)")
         callbacks.onPlayWhenReady(playWhenReady)
         return Futures.immediateVoidFuture()
     }

@@ -757,6 +757,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
 
     // ------------------------------------------------------------------------------------------ commands
     private fun playEpisode(podcast: String, episode: Int) {
+        android.util.Log.d("AWCRadio", "MainActivity.playEpisode($podcast, $episode) bound=$bound service=${service != null}")
         startForegroundService(
             Intent(this, RadioService::class.java)
                 .setAction(RadioService.ACTION_EPISODE)
@@ -776,6 +777,7 @@ class MainActivity : ComponentActivity(), PackStore.Listener {
 
     private fun play(index: Int) {
         if (index !in stations.indices) return
+        android.util.Log.d("AWCRadio", "MainActivity.play($index: ${stations[index].name}) bound=$bound service=${service != null}")
         startForegroundService(
             Intent(this, RadioService::class.java)
                 .setAction(RadioService.ACTION_PLAY)
