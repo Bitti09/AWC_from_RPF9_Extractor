@@ -1312,7 +1312,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         station = p
         stationName = p.name
         if (p.music) {
-            val stName = Music.listOf(p.name)
+            val stName = p.coverOf(index).name
             if (Catalog.indexOf(PackStore.get(this).stations, stName) >= 0) {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LAST, stName).apply()
             }
