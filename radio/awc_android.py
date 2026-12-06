@@ -73,7 +73,7 @@ NEWS_NAME = "News"
 SCORE_NAMES = {"openworld": "Open World", "mission": "Missions", "compound": "Compounds", "activity": "Activities",
                "places": "Places", "menu": "Menu and Loading Screens"}
 SCORE_MIN = 0.0                             # include all score pieces regardless of length
-SCORE_MIX = 5                               # raise when awc_score.render() sounds different: the packs are made anew
+SCORE_MIX = 6                               # raise when awc_score.render() sounds different: the packs are made anew
 BYTES_PER_SEC = 16200                       # the game's Opus streams are about 129 kbit/s
 SCORE_BYTES_PER_SEC = 24500                 # mixed score pieces are encoded at 192 kbit/s
 
