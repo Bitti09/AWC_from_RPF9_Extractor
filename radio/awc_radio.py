@@ -30,6 +30,7 @@ import awc_config as gamecfg  # noqa: E402
 import awc_core as core  # noqa: E402
 import awc_credits as credits  # noqa: E402
 import awc_dj  # noqa: E402
+import awc_radio_ui as ui  # noqa: E402
 import awc_gamedata as gamedata  # noqa: E402
 import awc_i18n  # noqa: E402
 import awc_icons as icons  # noqa: E402
@@ -41,7 +42,7 @@ JINGLE_MIN, JINGLE_MAX = 2.0, 25.0         # unnamed short streams of a station 
 MIN_SONGS = 5                              # a station needs at least this many songs to be listed
 INDEX_VERSION = 16
 
-BG, PANEL, CARD, CARD_SEL, FG, DIM, ACCENT = "#14161c", "#1c1f27", "#232733", "#2f3550", "#eceef4", "#8b91a3", "#ff5a36"
+BG, PANEL, CARD, CARD_SEL, FG, DIM, ACCENT = ui.NIGHT, ui.SURFACE, ui.SURFACE, ui.RAISED, ui.TEXT, ui.MUTED, ui.SUN
 
 STR = {
     "en": {
@@ -1111,8 +1112,10 @@ class RadioApp(tk.Tk):
         self.ready = {}                 # key -> path
         self.baked = set()                 # ... of them those that carry the DJ and the music's shape
         self.pending_html = None
+        self.display_font = ui.load_display_font()
         self._style()
         self._build()
+        self.after(10, lambda: ui.apply_dwm_dark_titlebar(self, BG))
         threading.Thread(target=self._prepare_loop, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<space>", self._on_space_key)
@@ -1124,33 +1127,7 @@ class RadioApp(tk.Tk):
 
     # -------------------------------------------------------------------------------- ui
     def _style(self):
-        s = ttk.Style(self)
-        try:
-            s.theme_use("clam")
-        except tk.TclError:
-            pass
-        s.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, borderwidth=0)
-        s.configure("TLabel", background=BG, foreground=FG)
-        s.configure("Dim.TLabel", foreground=DIM)
-        s.configure("TCheckbutton", background=BG, foreground=FG)
-        s.map("TCheckbutton", background=[("active", BG)])
-        s.configure("TButton", background=CARD, foreground=FG, padding=(12, 6), borderwidth=0)
-        s.map("TButton", background=[("active", CARD_SEL), ("disabled", PANEL)])
-        s.configure("TMenubutton", background=CARD, foreground=FG, arrowcolor=FG, padding=(12, 6), borderwidth=0)
-        s.map("TMenubutton", background=[("active", CARD_SEL)])
-        s.configure("Accent.TButton", background=ACCENT, foreground="white", padding=(18, 8), font=("Segoe UI", 11, "bold"))
-        s.map("Accent.TButton", background=[("active", "#ff7a58")])
-        s.configure("TEntry", fieldbackground=PANEL, foreground=FG, insertcolor=FG)
-        s.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=FG, arrowcolor=FG, bordercolor=CARD,
-                    lightcolor=CARD, darkcolor=CARD, padding=(6, 2))
-        s.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", FG)],
-              selectbackground=[("readonly", CARD)], selectforeground=[("readonly", FG)], background=[("active", CARD_SEL)])
-        for option, colour in (("background", PANEL), ("foreground", FG), ("selectBackground", CARD_SEL), ("selectForeground", FG)):
-            self.option_add("*TCombobox*Listbox.%s" % option, colour)          # the list that drops down
-        s.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=PANEL)
-        s.configure("Horizontal.TScale", background=BG, troughcolor=PANEL)
-        s.configure("Vertical.TScrollbar", background=CARD, troughcolor=BG, arrowcolor=DIM, bordercolor=BG, lightcolor=CARD, darkcolor=CARD)
-        s.map("Vertical.TScrollbar", background=[("active", CARD_SEL)])
+        ui.configure_style(self)
 
     def _build(self):
         self.setup = tk.Frame(self, bg=BG)
@@ -1182,7 +1159,7 @@ class RadioApp(tk.Tk):
     def _build_radio(self):
         top = tk.Frame(self.radio, bg=PANEL)
         top.pack(fill="x")
-        tk.Label(top, text=t("title"), bg=PANEL, fg=ACCENT, font=("Segoe UI", 15, "bold")).pack(side="left", padx=14, pady=8)
+        tk.Label(top, text=t("title"), bg=PANEL, fg=FG, font=(self.display_font, 18), pady=6).pack(side="left", padx=(16, 10), pady=4)
         ttk.Button(top, text=t("btn_settings"), command=self._show_setup).pack(side="right", padx=8, pady=6)
         ttk.Button(top, text=t("btn_rescan"), command=lambda: self._start_clicked(force=True)).pack(side="right")
         ttk.Button(top, text=t("btn_android"), command=self._android).pack(side="right", padx=8)
@@ -1227,41 +1204,65 @@ class RadioApp(tk.Tk):
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
         right = tk.Frame(body, bg=BG)
-        right.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+        right.pack(side="left", fill="both", expand=True)
         self.body, self.right = body, right
-        self.big = tk.Canvas(right, width=150, height=150, bg=BG, highlightthickness=0)
-        self.big.pack(anchor="w")
-        self.lbl_station = tk.Label(right, text=t("tune"), bg=BG, fg=FG, font=("Segoe UI", 22, "bold"), anchor="w")
-        self.lbl_station.pack(fill="x", pady=(10, 0))
-        self.lbl_kind = tk.Label(right, text="", bg=BG, fg=ACCENT, font=("Segoe UI", 9, "bold"), anchor="w")
-        self.lbl_kind.pack(fill="x", pady=(14, 0))
-        self.lbl_title = tk.Label(right, text="", bg=BG, fg=FG, font=("Segoe UI", 17), anchor="w", wraplength=520, justify="left")
-        self.lbl_title.pack(fill="x")
-        self.lbl_artist = tk.Label(right, text="", bg=BG, fg=DIM, font=("Segoe UI", 12), anchor="w")
-        self.lbl_artist.pack(fill="x")
-        bar = tk.Frame(right, bg=BG)
-        bar.pack(fill="x", pady=(16, 4))
-        self.lbl_pos = tk.Label(bar, text="0:00", bg=BG, fg=DIM, width=5)
+
+        # Station-tinted gradient header banner (matches Android PlayerScreen)
+        self.banner = ui.GradientBanner(right, top_color="#262048", bottom_color=BG, height=196)
+        self.banner.pack(fill="x")
+        self.big = tk.Canvas(self.banner, width=148, height=148, bg="#262048", highlightthickness=0)
+        self.banner.create_window(28, 24, anchor="nw", window=self.big)
+        self.lbl_station = tk.Label(self.banner, text=t("tune"), bg="#262048", fg=FG,
+                                    font=(self.display_font, 28), anchor="w")
+        self.banner.create_window(196, 36, anchor="nw", window=self.lbl_station)
+        self.lbl_kind = tk.Label(self.banner, text="", bg="#262048", fg=ACCENT,
+                                 font=("Segoe UI", 9, "bold"), anchor="w")
+        self.banner.create_window(196, 86, anchor="nw", window=self.lbl_kind)
+        self.lbl_title = tk.Label(self.banner, text="", bg="#262048", fg=FG,
+                                  font=("Segoe UI", 15, "bold"), anchor="w", wraplength=440, justify="left")
+        self.banner.create_window(196, 108, anchor="nw", window=self.lbl_title)
+        self.lbl_artist = tk.Label(self.banner, text="", bg="#262048", fg=DIM,
+                                   font=("Segoe UI", 11), anchor="w")
+        self.banner.create_window(196, 152, anchor="nw", window=self.lbl_artist)
+
+        inner = tk.Frame(right, bg=BG)
+        inner.pack(fill="both", expand=True, padx=28, pady=(10, 16))
+        bar = tk.Frame(inner, bg=BG)
+        bar.pack(fill="x", pady=(6, 8))
+        self.lbl_pos = tk.Label(bar, text="0:00", bg=BG, fg=DIM, width=5, font=("Segoe UI", 9))
         self.lbl_pos.pack(side="left")
-        self.bar = ttk.Progressbar(bar, maximum=1.0)
-        self.bar.pack(side="left", fill="x", expand=True, padx=6)
-        self.lbl_len = tk.Label(bar, text="0:00", bg=BG, fg=DIM, width=5)
+        self.bar = ui.SeekBar(bar, bg=BG, track=ui.RAISED, fill=ACCENT, interactive=False, height=18)
+        self.bar.pack(side="left", fill="x", expand=True, padx=8)
+        self.lbl_len = tk.Label(bar, text="0:00", bg=BG, fg=DIM, width=5, font=("Segoe UI", 9))
         self.lbl_len.pack(side="left")
-        ctl = tk.Frame(right, bg=BG)
-        ctl.pack(fill="x", pady=8)
-        ttk.Button(ctl, text="⏮", width=3, command=lambda: self._step_station(-1)).pack(side="left", padx=(0, 4))
-        self.btn_play = ttk.Button(ctl, text=t("btn_pause"), command=self._toggle)
+        ctl = tk.Frame(inner, bg=BG)
+        ctl.pack(fill="x", pady=10)
+        ttk.Button(ctl, text="⏮", width=3, command=lambda: self._step_station(-1)).pack(side="left", padx=(0, 6))
+        self.btn_play = ttk.Button(ctl, text=t("btn_pause"), style="Accent.TButton", command=self._toggle)
         self.btn_play.pack(side="left")
-        ttk.Button(ctl, text="⏭", width=3, command=lambda: self._step_station(1)).pack(side="left", padx=(4, 0))
-        ttk.Label(ctl, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(20, 6))
-        self.vol = ttk.Scale(ctl, from_=0, to=100, orient="horizontal", length=140)
-        self.vol.set(self.cfg.get("vol", 80))
-        self.vol.pack(side="left")
-        self.vol.bind("<ButtonRelease-1>", self._vol_changed)
-        tk.Label(right, text=t("sync_hint"), bg=BG, fg=DIM, anchor="w", wraplength=520, justify="left").pack(fill="x", pady=(4, 0))
-        self.lbl_next = tk.Label(right, text="", bg=BG, fg=DIM, anchor="w")
-        self.lbl_next.pack(fill="x", pady=(18, 0))
-        self.status = tk.Label(self.radio, text="", bg=PANEL, fg=DIM, anchor="w")
+        ttk.Button(ctl, text="⏭", width=3, command=lambda: self._step_station(1)).pack(side="left", padx=(6, 0))
+        ttk.Label(ctl, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(24, 8))
+        self._vol_val = float(self.cfg.get("vol", 80))
+        self.vol_bar = ui.SeekBar(ctl, bg=BG, track=ui.RAISED, fill=ACCENT, interactive=True,
+                                  on_change=self._vol_slider_changed, width=140, height=20)
+        self.vol_bar.set(self._vol_val / 100.0)
+        self.vol_bar.pack(side="left")
+
+        class _VolProxy:
+            def __init__(self_p, app):
+                self_p._app = app
+            def get(self_p):
+                return self_p._app._vol_val
+            def set(self_p, v):
+                self_p._app._vol_val = max(0.0, min(100.0, float(v)))
+                self_p._app.vol_bar.set(self_p._app._vol_val / 100.0)
+
+        self.vol = _VolProxy(self)
+        self.lbl_next = tk.Label(inner, text="", bg=BG, fg=FG, font=("Segoe UI", 10), anchor="w")
+        self.lbl_next.pack(fill="x", pady=(14, 0))
+        tk.Label(inner, text=t("sync_hint"), bg=BG, fg=DIM, font=("Segoe UI", 9), anchor="w",
+                 wraplength=520, justify="left").pack(fill="x", pady=(10, 0))
+        self.status = tk.Label(self.radio, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="w", padx=12, pady=4)
         self.status.pack(fill="x", side="bottom")
 
     def _android(self):
@@ -1401,9 +1402,10 @@ class RadioApp(tk.Tk):
         last_st = self.cfg.get("last_station")
         if last_st and last_st in self.stations:
             self.station = last_st
+            self._apply_station_theme(last_st)
             self._mark_selected()
             self._see_card(last_st)
-            self._draw_logo(self.big, last_st, 150)
+            self._draw_logo(self.big, last_st, 148)
             self.lbl_station.config(text=last_st)
             self.btn_play.config(text=t("btn_play"))
         if background_icons and pool and os.path.isfile(pool) and icons.missing_stations():
@@ -1414,29 +1416,38 @@ class RadioApp(tk.Tk):
 
     # -------------------------------------------------------------------------------- station list
     def _logo(self, station, size):
-        """The logo scaled (smoothly, Pillow) to size x size pixels; the file itself is 256 x 256."""
+        """The logo scaled (smoothly, Pillow) with rounded corners."""
         p = icons.icon_path(station)
         if not p:
             return None
         try:
-            try:
-                import base64  # noqa: PLC0415
-                import io  # noqa: PLC0415
-                from PIL import Image  # noqa: PLC0415
-                im = Image.open(p).convert("RGBA")
-                if im.size != (size, size):
-                    im = im.resize((size, size), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, "PNG")
-                img = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
-            except ImportError:
+            img = ui.rounded_logo_photo(p, size)
+            if img is None:
                 img = tk.PhotoImage(file=p)
-                w = max(1, img.width() // size)                   # without Pillow: crude whole-number shrink
+                w = max(1, img.width() // size)
                 img = img.subsample(w, w) if w > 1 else img
             self.logo_refs.append(img)
             return img
         except (tk.TclError, OSError):
             return None
+
+    def _apply_station_theme(self, name):
+        tint, light = ui.station_colors(icons.icon_path(name) if name else None)
+        self.banner.set_color(tint, BG)
+        mid_top = ui.blend_hex(tint, BG, 0.25)
+        mid_mid = ui.blend_hex(tint, BG, 0.55)
+        mid_bot = ui.blend_hex(tint, BG, 0.78)
+        self.big.config(bg=mid_top)
+        self.lbl_station.config(bg=mid_top)
+        self.lbl_kind.config(bg=mid_mid, fg=light)
+        self.lbl_title.config(bg=mid_mid)
+        self.lbl_artist.config(bg=mid_bot)
+        self.bar.set_fill_color(light)
+        self.vol_bar.set_fill_color(light)
+
+    def _vol_slider_changed(self, frac):
+        self._vol_val = frac * 100.0
+        self._vol_changed()
 
     @staticmethod
     def _color(name):
@@ -1574,7 +1585,11 @@ class RadioApp(tk.Tk):
                 if w is not None:
                     w.config(bg=col)
             if len(widgets) >= 7 and widgets[6] is not None:
-                widgets[6].config(bg=ACCENT if sel else col)
+                if sel:
+                    _tint, light = ui.station_colors(icons.icon_path(name))
+                    widgets[6].config(bg=light)
+                else:
+                    widgets[6].config(bg=col)
 
     def _see_card(self, name):
         """Scroll the station list so that the chosen card is visible."""
@@ -1594,7 +1609,8 @@ class RadioApp(tk.Tk):
         for name, widgets in self.cards.items():
             self._draw_logo(widgets[1], name, 44)
         if self.station:
-            self._draw_logo(self.big, self.station, 150)
+            self._apply_station_theme(self.station)
+            self._draw_logo(self.big, self.station, 148)
 
     # -------------------------------------------------------------------------------- podcasts
     def _open_podcast(self, name):
@@ -1620,7 +1636,7 @@ class RadioApp(tk.Tk):
         if self.pod_panel is not None and self.podcast is not None:
             self.pod_panel.stop()
             self.pod_panel.pack_forget()
-            self.right.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+            self.right.pack(side="left", fill="both", expand=True)
         self.podcast = None
 
     def _close_podcasts(self):
@@ -1649,7 +1665,7 @@ class RadioApp(tk.Tk):
         if self.music_panel is None:
             self.music_panel = awc_radio_music.MusicPanel(self, sys.modules[__name__], self.body)
         self.right.pack_forget()
-        self.music_panel.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+        self.music_panel.pack(side="left", fill="both", expand=True)
         self.btn_ondemand.config(text=t("btn_back_radio"))
         self._mark_selected()
         self.music_panel.open_catalog(self.index, self.station)
@@ -1658,7 +1674,7 @@ class RadioApp(tk.Tk):
         if self.music_panel is not None and self.music_open:
             self.music_panel.stop()
             self.music_panel.pack_forget()
-            self.right.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
+            self.right.pack(side="left", fill="both", expand=True)
         self.music_open = False
         if hasattr(self, "btn_ondemand"):
             self.btn_ondemand.config(text=t("btn_ondemand"))
@@ -1722,9 +1738,10 @@ class RadioApp(tk.Tk):
         self.sched = self._programme(name)
         self.box_fade.config(state="disabled" if self.sched.mix is not None else "readonly")      # mixed as in the game
         self.cur = None
+        self._apply_station_theme(name)
         self._mark_selected()
         self._see_card(name)
-        self._draw_logo(self.big, name, 150)
+        self._draw_logo(self.big, name, 148)
         self.lbl_station.config(text=name)
         self._sync()
 
@@ -1951,7 +1968,7 @@ class RadioApp(tk.Tk):
         self.cur = None
         self.sched = None
         self.upcoming = []
-        self.bar["value"] = 0
+        self.bar.set(0.0)
 
     def _toggle(self):
         if self.state in ("playing", "loading"):
@@ -2026,7 +2043,7 @@ class RadioApp(tk.Tk):
             elif self.state == "playing" and self.cur:
                 pos = max(0.0, now - self.cur_start)
                 sec = max(1.0, self.cur_end - self.cur_start)
-                self.bar["value"] = min(1.0, pos / sec)
+                self.bar.set(min(1.0, pos / sec))
                 self.lbl_pos.config(text=fmt_time(pos))
                 self._show_segment(pos)
                 self._reap(now)

@@ -11,12 +11,29 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+import awc_icons as icons
+import awc_radio_ui as ui
+
 LONGEST_SONG = 1200.0
 REPEAT_OFF = "off"
 REPEAT_ALL = "all"
 REPEAT_ONE = "one"
 REPEAT_ORDER = (REPEAT_OFF, REPEAT_ALL, REPEAT_ONE)
 ALL_KEY = "__all__"
+SORT_KEYS = ("artist", "title", "station", "sec")
+
+
+def sort_items(items, sort_by="artist", reverse=False):
+    """Sort [(station_name, track_dict)] by artist (default), title, station, or duration."""
+    if sort_by == "title":
+        key = lambda pair: ((pair[1].get("title") or "").lower(), (pair[1].get("artist") or "").lower())
+    elif sort_by == "station":
+        key = lambda pair: (pair[0].lower(), (pair[1].get("artist") or "").lower(), (pair[1].get("title") or "").lower())
+    elif sort_by == "sec":
+        key = lambda pair: (float(pair[1].get("sec") or 0.0), (pair[1].get("title") or "").lower())
+    else:
+        key = lambda pair: ((pair[1].get("artist") or "").lower(), (pair[1].get("title") or "").lower())
+    return sorted(items, key=key, reverse=reverse)
 
 
 def is_song(tr_):
@@ -330,7 +347,7 @@ class MusicQueue:
 
 
 class MusicPanel(tk.Frame):
-    """Right-hand On-Demand Music panel inside RadioApp."""
+    """Right-hand On-Demand Music panel inside RadioApp (Vice City modern styling + sortable Artist/Title table)."""
 
     def __init__(self, app, radio, master):
         super().__init__(master, bg=radio.BG)
@@ -339,6 +356,10 @@ class MusicPanel(tk.Frame):
         self.playlists = {}
         self.active_key = ALL_KEY
         self.visible_items = []
+        self.sort_by = app.cfg.get("od_sort", "artist")
+        if self.sort_by not in SORT_KEYS:
+            self.sort_by = "artist"
+        self.sort_rev = bool(app.cfg.get("od_sort_rev", False))
         self.ready = {}
         self.loading = set()
         self.cover_shown = None
@@ -352,78 +373,122 @@ class MusicPanel(tk.Frame):
     def _build(self):
         radio, t = self.radio, self.radio.t
         bg, fg, dim = radio.BG, radio.FG, radio.DIM
+        df = getattr(self.app, "display_font", "Segoe UI Light")
 
-        head = tk.Frame(self, bg=bg)
-        head.pack(fill="x")
-        self.cover = tk.Canvas(head, width=110, height=110, bg=bg, highlightthickness=0)
-        self.cover.pack(side="left")
-        box = tk.Frame(head, bg=bg)
-        box.pack(side="left", fill="x", expand=True, padx=(14, 0))
-        self.lbl_title = tk.Label(box, text=t("od_title"), bg=bg, fg=fg, font=("Segoe UI", 17, "bold"),
-                                  anchor="w", wraplength=420, justify="left")
-        self.lbl_title.pack(fill="x")
-        self.lbl_artist = tk.Label(box, text="", bg=bg, fg=dim, font=("Segoe UI", 11), anchor="w")
-        self.lbl_artist.pack(fill="x", pady=(2, 0))
-        self.lbl_summary = tk.Label(box, text="", bg=bg, fg=dim, font=("Segoe UI", 9), anchor="w")
-        self.lbl_summary.pack(fill="x", pady=(4, 0))
+        # Station-tinted gradient header banner
+        self.banner = ui.GradientBanner(self, top_color="#262048", bottom_color=bg, height=136)
+        self.banner.pack(fill="x")
+        self.cover = tk.Canvas(self.banner, width=104, height=104, bg="#262048", highlightthickness=0)
+        self.banner.create_window(16, 16, anchor="nw", window=self.cover)
+        self.lbl_title = tk.Label(self.banner, text=t("od_title"), bg="#262048", fg=fg,
+                                  font=(df, 22), anchor="w", wraplength=440, justify="left")
+        self.banner.create_window(136, 18, anchor="nw", window=self.lbl_title)
+        self.lbl_artist = tk.Label(self.banner, text="", bg="#262048", fg=fg,
+                                   font=("Segoe UI", 11, "bold"), anchor="w")
+        self.banner.create_window(136, 66, anchor="nw", window=self.lbl_artist)
+        self.lbl_summary = tk.Label(self.banner, text="", bg="#262048", fg=dim,
+                                    font=("Segoe UI", 9), anchor="w")
+        self.banner.create_window(136, 94, anchor="nw", window=self.lbl_summary)
 
-        # Playlist selector + search bar
+        # Playlist selector + live search bar
         filt = tk.Frame(self, bg=bg)
-        filt.pack(fill="x", pady=(10, 6))
-        self.box_list = ttk.Combobox(filt, state="readonly", width=26)
+        filt.pack(fill="x", padx=12, pady=(8, 8))
+        self.box_list = ttk.Combobox(filt, state="readonly", width=24)
         self.box_list.pack(side="left", padx=(0, 8))
         self.box_list.bind("<<ComboboxSelected>>", self._playlist_chosen)
         self.var_search = tk.StringVar()
         self.var_search.trace_add("write", lambda *_: self._apply_filter())
         self.ent_search = ttk.Entry(filt, textvariable=self.var_search)
         self.ent_search.pack(side="left", fill="x", expand=True)
-        ttk.Button(filt, text="✕", width=3, command=lambda: self.var_search.set("")).pack(side="left", padx=(4, 0))
+        ttk.Button(filt, text="✕", width=3, command=lambda: self.var_search.set("")).pack(side="left", padx=(6, 0))
 
-        # Bottom controls (packed before list so they stay visible in small windows)
+        # Bottom controls (packed before table so they stay visible in small windows)
         bottom = tk.Frame(self, bg=bg)
-        bottom.pack(side="bottom", fill="x")
-        self.lbl_next = tk.Label(bottom, text="", bg=bg, fg=dim, anchor="w")
-        self.lbl_next.pack(fill="x", pady=(6, 0))
+        bottom.pack(side="bottom", fill="x", padx=12, pady=(4, 4))
+        self.lbl_next = tk.Label(bottom, text="", bg=bg, fg=dim, font=("Segoe UI", 9), anchor="w")
+        self.lbl_next.pack(fill="x", pady=(4, 0))
         bar = tk.Frame(bottom, bg=bg)
         bar.pack(fill="x", pady=(4, 4))
-        self.lbl_pos = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6)
+        self.lbl_pos = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6, font=("Segoe UI", 9))
         self.lbl_pos.pack(side="left")
-        self.bar = ttk.Progressbar(bar, maximum=1.0, cursor="hand2")
+        self.bar = ui.SeekBar(bar, bg=bg, track=ui.RAISED, fill=ui.SUN, interactive=True,
+                              on_change=self._seek_frac, height=20)
         self.bar.pack(side="left", fill="x", expand=True, padx=6)
-        self.bar.bind("<Button-1>", self._bar_clicked)
-        self.lbl_len = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6)
+        self.lbl_len = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6, font=("Segoe UI", 9))
         self.lbl_len.pack(side="left")
 
         ctl = tk.Frame(bottom, bg=bg)
-        ctl.pack(fill="x", pady=(2, 4))
+        ctl.pack(fill="x", pady=(2, 6))
         ttk.Button(ctl, text="⏮", width=3, command=lambda: self.step(-1)).pack(side="left")
-        self.btn_play = ttk.Button(ctl, text=t("btn_play"), command=self.toggle)
-        self.btn_play.pack(side="left", padx=4)
+        self.btn_play = ttk.Button(ctl, text=t("btn_play"), style="Accent.TButton", command=self.toggle)
+        self.btn_play.pack(side="left", padx=6)
         ttk.Button(ctl, text="⏭", width=3, command=lambda: self.step(1)).pack(side="left")
         self.btn_shuffle = ttk.Button(ctl, text="", command=self._toggle_shuffle)
         self.btn_shuffle.pack(side="left", padx=(14, 4))
         self.btn_repeat = ttk.Button(ctl, text="", command=self._cycle_repeat)
         self.btn_repeat.pack(side="left")
+        ttk.Label(ctl, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(18, 6))
+        self.vol_bar = ui.SeekBar(ctl, bg=bg, track=ui.RAISED, fill=ui.SUN, interactive=True,
+                                  on_change=self._vol_frac, width=110, height=20)
+        self.vol_bar.set(self.app.vol.get() / 100.0)
+        self.vol_bar.pack(side="left")
 
-        vol = tk.Frame(bottom, bg=bg)
-        vol.pack(fill="x")
-        ttk.Label(vol, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(0, 6))
-        self.vol = ttk.Scale(vol, from_=0, to=100, orient="horizontal", length=140)
-        self.vol.pack(side="left")
-        self.vol.bind("<ButtonRelease-1>", self._volume)
-
-        # Song list
+        # Sortable multi-column dark Treeview (default sorted by Artist)
         mid = tk.Frame(self, bg=bg)
-        mid.pack(fill="both", expand=True)
-        self.list = tk.Listbox(mid, bg=radio.PANEL, fg=fg, selectbackground=radio.CARD_SEL, selectforeground=fg,
-                               borderwidth=0, highlightthickness=0, activestyle="none", font=("Segoe UI", 10),
-                               exportselection=False)
-        sb = ttk.Scrollbar(mid, orient="vertical", command=self.list.yview)
-        self.list.configure(yscrollcommand=sb.set)
+        mid.pack(fill="both", expand=True, padx=12)
+        cols = ("artist", "title", "station", "sec")
+        self.tree = ttk.Treeview(mid, columns=cols, show="headings", style="Modern.Treeview", selectmode="browse")
+        self.tree.column("artist", width=190, anchor="w", stretch=True)
+        self.tree.column("title", width=230, anchor="w", stretch=True)
+        self.tree.column("station", width=130, anchor="w", stretch=False)
+        self.tree.column("sec", width=56, anchor="e", stretch=False)
+        self._update_headings()
+        sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
-        self.list.pack(side="left", fill="both", expand=True)
-        self.list.bind("<Double-Button-1>", self._chosen)
-        self.list.bind("<Return>", self._chosen)
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-Button-1>", self._chosen)
+        self.tree.bind("<Return>", self._chosen)
+        self.tree.tag_configure("playing", foreground=ui.SUN)
+
+    def _update_headings(self):
+        arrow = " ▼" if self.sort_rev else " ▲"
+        labels = {
+            "artist": "Artist",
+            "title": "Title",
+            "station": "Station",
+            "sec": "Time",
+        }
+        for col, base in labels.items():
+            txt = base + (arrow if self.sort_by == col else "")
+            self.tree.heading(col, text=txt, anchor="e" if col == "sec" else "w",
+                              command=lambda c=col: self._sort_clicked(c))
+
+    def _sort_clicked(self, col):
+        if self.sort_by == col:
+            self.sort_rev = not self.sort_rev
+        else:
+            self.sort_by = col
+            self.sort_rev = False
+        self.app.cfg["od_sort"] = self.sort_by
+        self.app.cfg["od_sort_rev"] = self.sort_rev
+        self.radio.save_settings(self.app.cfg)
+        self._update_headings()
+        self._apply_filter(reset_scroll=True)
+
+    def _apply_banner_theme(self, st_name):
+        tint, light = ui.station_colors(icons.icon_path(st_name) if st_name else None)
+        bg = self.radio.BG
+        self.banner.set_color(tint, bg)
+        mid_top = ui.blend_hex(tint, bg, 0.25)
+        mid_mid = ui.blend_hex(tint, bg, 0.52)
+        mid_bot = ui.blend_hex(tint, bg, 0.72)
+        self.cover.config(bg=mid_top)
+        self.lbl_title.config(bg=mid_top)
+        self.lbl_artist.config(bg=mid_mid, fg=light)
+        self.lbl_summary.config(bg=mid_bot)
+        self.bar.set_fill_color(light)
+        self.vol_bar.set_fill_color(light)
 
     def _display_name(self, key):
         return self.radio.t("od_all") if key == ALL_KEY else key
@@ -437,7 +502,7 @@ class MusicPanel(tk.Frame):
         )
         self.active_key = target
         self.box_list.current(self.ordered_keys.index(target))
-        self.vol.set(self.app.vol.get())
+        self.vol_bar.set(self.app.vol.get() / 100.0)
         self._apply_filter(reset_scroll=True)
         self._refresh(full=True)
 
@@ -449,38 +514,50 @@ class MusicPanel(tk.Frame):
 
     def _apply_filter(self, reset_scroll=False):
         raw = self.playlists.get(self.active_key, [])
-        self.visible_items = filter_items(raw, self.var_search.get())
+        filtered = filter_items(raw, self.var_search.get())
+        self.visible_items = sort_items(filtered, self.sort_by, self.sort_rev)
         self.queue.set_items(self.visible_items, keep_current=True)
         mins = int(round(sum(float(tr_.get("sec") or 0.0) for _st, tr_ in self.visible_items) / 60.0))
         self.lbl_summary.config(text=self.radio.t("od_summary", n=len(self.visible_items), m=mins))
         self._refresh(full=True, reset_scroll=reset_scroll)
 
-    def _line(self, i, st_name, tr_):
-        cur = self.queue.current_base_index == i
-        mark = "▶ " if cur and self.queue.wanted else "   "
-        st_suffix = ("  [%s]" % st_name) if self.active_key == ALL_KEY else ""
-        return "%s%s – %s%s   (%s)" % (mark, tr_["title"], tr_["artist"], st_suffix, self.radio.fmt_time(tr_["sec"]))
-
     def _refresh(self, full=False, reset_scroll=False):
         t, fmt = self.radio.t, self.radio.fmt_time
-        lines = [self._line(i, st, tr_) for i, (st, tr_) in enumerate(self.visible_items)]
-        if not lines:
-            lines = [t("od_empty")]
-        if full or list(self.list.get(0, "end")) != lines:
-            top = self.list.yview()[0]
-            self.list.delete(0, "end")
-            for line in lines:
-                self.list.insert("end", line)
-            self.list.yview_moveto(0.0 if reset_scroll else top)
-            if self.visible_items and 0 <= self.queue.current_base_index < len(self.visible_items):
-                self.list.selection_set(self.queue.current_base_index)
+        cur_idx = self.queue.current_base_index
+        if full:
+            top = self.tree.yview()[0]
+            self.tree.delete(*self.tree.get_children())
+            for i, (st, tr_) in enumerate(self.visible_items):
+                mark = "▶ " if i == cur_idx and self.queue.wanted else ""
+                tags = ("playing",) if i == cur_idx else ()
+                self.tree.insert("", "end", iid=str(i),
+                                 values=(mark + tr_["artist"], tr_["title"], st, fmt(tr_["sec"])),
+                                 tags=tags)
+            if not self.visible_items:
+                self.tree.insert("", "end", iid="empty", values=(t("od_empty"), "", "", ""))
+            self.tree.yview_moveto(0.0 if reset_scroll else top)
+            if self.visible_items and 0 <= cur_idx < len(self.visible_items):
+                self.tree.selection_set(str(cur_idx))
+        else:
+            for iid in self.tree.get_children():
+                if iid == "empty":
+                    continue
+                i = int(iid)
+                if 0 <= i < len(self.visible_items):
+                    st, tr_ = self.visible_items[i]
+                    mark = "▶ " if i == cur_idx and self.queue.wanted else ""
+                    want_artist = mark + tr_["artist"]
+                    if self.tree.set(iid, "artist") != want_artist:
+                        self.tree.set(iid, "artist", want_artist)
+                    self.tree.item(iid, tags=("playing",) if i == cur_idx else ())
 
         cur = self.queue.current
         if cur is not None:
             st_name, tr_ = cur
             if st_name != self.cover_shown:
                 self.cover_shown = st_name
-                self.app._draw_logo(self.cover, st_name, 110)
+                self._apply_banner_theme(st_name)
+                self.app._draw_logo(self.cover, st_name, 104)
             state = t("od_error") if self.queue.failed else t("st_loading") \
                 if self.queue.wanted and self.queue.proc is None else ""
             self.lbl_title.config(text=tr_["title"])
@@ -488,20 +565,23 @@ class MusicPanel(tk.Frame):
             self.lbl_artist.config(text="%s   (%s)" % (sub, state) if state else sub)
             self.lbl_pos.config(text=fmt(self.queue.position()))
             self.lbl_len.config(text=fmt(self.queue.duration))
-            self.bar["value"] = self.queue.position() / max(1.0, self.queue.duration)
+            self.bar.set(self.queue.position() / max(1.0, self.queue.duration))
         else:
             self.lbl_title.config(text=self._display_name(self.active_key))
             self.lbl_artist.config(text="")
             self.lbl_pos.config(text="0:00")
             self.lbl_len.config(text="0:00")
-            self.bar["value"] = 0.0
-            if self.active_key != ALL_KEY and self.active_key != self.cover_shown:
-                self.cover_shown = self.active_key
-                self.app._draw_logo(self.cover, self.active_key, 110)
+            self.bar.set(0.0)
+            target_art = self.active_key if self.active_key != ALL_KEY else None
+            if target_art != self.cover_shown:
+                self.cover_shown = target_art
+                self._apply_banner_theme(target_art)
+                if target_art:
+                    self.app._draw_logo(self.cover, target_art, 104)
 
         nxt = self.queue.next_item()
         self.lbl_next.config(
-            text=("%s %s – %s" % (t("lbl_next"), nxt[1]["title"], nxt[1]["artist"])) if nxt else ""
+            text=("%s %s – %s" % (t("lbl_next"), nxt[1]["artist"], nxt[1]["title"])) if nxt else ""
         )
         self.btn_play.config(text=t("btn_pause" if self.queue.wanted else "btn_play"))
         self.btn_shuffle.config(text=t("od_shuffle_on" if self.queue.shuffle else "od_shuffle_off"))
@@ -515,10 +595,10 @@ class MusicPanel(tk.Frame):
                 self.radio.save_settings(self.app.cfg)
 
     def _chosen(self, _e=None):
-        sel = self.list.curselection()
-        if not sel or not self.visible_items:
+        sel = self.tree.selection()
+        if not sel or sel[0] == "empty" or not self.visible_items:
             return
-        idx = sel[0]
+        idx = int(sel[0])
         if not 0 <= idx < len(self.visible_items):
             return
         self.queue.open_base_index(idx, play=True)
@@ -541,10 +621,10 @@ class MusicPanel(tk.Frame):
             self._sync_last_station()
         self._refresh()
 
-    def _bar_clicked(self, e):
+    def _seek_frac(self, frac):
         if self.queue.current is None:
             return
-        self.queue.seek(self.queue.duration * e.x / max(1, self.bar.winfo_width()))
+        self.queue.seek(self.queue.duration * frac)
         self.queue.tick()
         self._refresh()
 
@@ -560,8 +640,8 @@ class MusicPanel(tk.Frame):
         self.radio.save_settings(self.app.cfg)
         self._refresh()
 
-    def _volume(self, _e=None):
-        self.app.vol.set(self.vol.get())
+    def _vol_frac(self, frac):
+        self.app.vol.set(frac * 100.0)
         self.app._save_prefs()
         self.queue.restart()
 

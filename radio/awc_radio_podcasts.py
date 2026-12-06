@@ -11,6 +11,8 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+import awc_radio_ui as ui
+
 END_ZONE = 15.0                      # an episode left this close to its end counts as heard
 SAVE_EVERY = 5.0
 BACK, FORWARD = 15, 30
@@ -198,25 +200,25 @@ class PodcastPanel(tk.Frame):
         bar.pack(fill="x", pady=(6, 4))
         self.lbl_pos = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6)
         self.lbl_pos.pack(side="left")
-        self.bar = ttk.Progressbar(bar, maximum=1.0, cursor="hand2")
+        self.bar = ui.SeekBar(bar, bg=bg, track=ui.RAISED, fill=ui.SUN, interactive=True,
+                              on_change=lambda f: self._do(self.listener.seek, self.listener.duration * f), height=20)
         self.bar.pack(side="left", fill="x", expand=True, padx=6)
-        self.bar.bind("<Button-1>", self._bar_clicked)
         self.lbl_len = tk.Label(bar, text="0:00", bg=bg, fg=dim, width=6)
         self.lbl_len.pack(side="left")
         ctl = tk.Frame(bottom, bg=bg)
         ctl.pack(fill="x", pady=(2, 4))
         ttk.Button(ctl, text="⏮", width=3, command=lambda: self._do(self.listener.step, -1)).pack(side="left")
         ttk.Button(ctl, text=t("pod_back", n=BACK), command=lambda: self._do(self.listener.jump, -BACK)).pack(side="left", padx=4)
-        self.btn_play = ttk.Button(ctl, text=t("btn_play"), command=self._toggle)
+        self.btn_play = ttk.Button(ctl, text=t("btn_play"), style="Accent.TButton", command=self._toggle)
         self.btn_play.pack(side="left")
         ttk.Button(ctl, text=t("pod_forward", n=FORWARD), command=lambda: self._do(self.listener.jump, FORWARD)).pack(side="left", padx=4)
         ttk.Button(ctl, text="⏭", width=3, command=lambda: self._do(self.listener.step, 1)).pack(side="left")
         vol = tk.Frame(bottom, bg=bg)
         vol.pack(fill="x")
         ttk.Label(vol, text=t("lbl_volume"), style="Dim.TLabel").pack(side="left", padx=(0, 6))
-        self.vol = ttk.Scale(vol, from_=0, to=100, orient="horizontal", length=140)
+        self.vol = ui.SeekBar(vol, bg=bg, track=ui.RAISED, fill=ui.SUN, interactive=True,
+                              on_change=self._volume_frac, width=140, height=20)
         self.vol.pack(side="left")
-        self.vol.bind("<ButtonRelease-1>", self._volume)
         mid = tk.Frame(self, bg=bg)
         mid.pack(fill="both", expand=True, pady=(12, 0))
         self.list = tk.Listbox(mid, bg=radio.PANEL, fg=fg, selectbackground=radio.CARD_SEL, selectforeground=fg, borderwidth=0,
@@ -240,7 +242,7 @@ class PodcastPanel(tk.Frame):
         self.app._draw_logo(self.cover, name, 110)
         self.lbl_name.config(text=name)
         self.lbl_summary.config(text=self.radio.t("pod_summary", n=len(episodes), m=int(round(sum(e["sec"] for e in episodes) / 60))))
-        self.vol.set(self.app.vol.get())
+        self.vol.set(self.app.vol.get() / 100.0)
         if not self.listener.wanted and (self.listener.show != name or self.listener.index < 0):
             go = self.listener.resume_at(name, keys)
             self.listener.open(name, episodes, keys, max(0, go), play=False)
@@ -280,7 +282,7 @@ class PodcastPanel(tk.Frame):
             self.lbl_now.config(text="%s   %s" % (now, state) if state else now)
             self.lbl_pos.config(text=self.radio.fmt_time(listener.position()))
             self.lbl_len.config(text=self.radio.fmt_time(listener.duration))
-            self.bar["value"] = listener.position() / max(1.0, listener.duration)
+            self.bar.set(listener.position() / max(1.0, listener.duration))
         self.btn_play.config(text=self.radio.t("btn_pause" if listener.wanted else "btn_play"))
 
     # ---------------------------------------------------------------- controls
@@ -307,8 +309,8 @@ class PodcastPanel(tk.Frame):
     def _bar_clicked(self, e):
         self._do(self.listener.seek, self.listener.duration * e.x / max(1, self.bar.winfo_width()))
 
-    def _volume(self, _e=None):
-        self.app.vol.set(self.vol.get())
+    def _volume_frac(self, frac):
+        self.app.vol.set(frac * 100.0)
         self.app._save_prefs()
         self.listener.restart()                           # ffplay cannot change its volume from outside
 
