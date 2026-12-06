@@ -151,6 +151,8 @@
     <string name="crossfade_length">Dauer</string>
     <string name="seconds_short">%1$d s</string>
     <string name="crossfade_sync">Bei Clubs und Mixen spielen Handy und PC nur mit derselben Überblendung zur selben Zeit dasselbe (Standard: %1$d s).</string>
+    <string name="float_decode">32-Bit-Float Score-Dekodierung</string>
+    <string name="float_decode_what">Interaktive Score-Spuren in 32-Bit-Float dekodieren (doppelter Speicherbedarf; nutzt 16-Bit als Rückfall).</string>
     <string name="news">Nachrichten</string>
     <string name="talk">Talk</string>
     <string name="score_places">Musik an Orten</string>

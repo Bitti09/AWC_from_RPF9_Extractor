@@ -148,6 +148,8 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
         sync.setPadding(dp(18), 0, dp(18), dp(10));
         sync.setLineSpacing(0, 1.12f);
         play.addView(sync);
+        toggleRow(play, R.string.float_decode, R.string.float_decode_what, RadioService.floatDecode(this),
+                on -> prefs.edit().putBoolean(RadioService.PREF_FLOAT_DECODE, on).apply());
 
         // ---- what comes between the songs
         LinearLayout between = section(box, R.string.content_title);

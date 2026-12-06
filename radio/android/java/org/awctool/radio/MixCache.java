@@ -5,6 +5,8 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
+import android.os.Build;
+import android.util.Range;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -21,12 +23,16 @@ import java.util.concurrent.Executors;
 /**
  * On-device disk cache for live-mixed interactive score pieces.
  * After ScoreMixPlayer decodes a piece's stems on first play, MixCache encodes the
- * finished mix in the background to 192 kbps AAC (.m4a) inside getCacheDir()/score_mixes/.
- * Subsequent plays open the cached .m4a directly via CachedMixPlayer with zero mixing wait.
+ * finished mix in the background inside getCacheDir()/score_mixes/:
+ * - Android 10+ (API 29+): 192 kbps Opus (complexity 10) in Ogg (.ogg), matching Windows awc_score.py
+ * - Android 7-9 (API 24-28) or fallback: 256 kbps AAC-LC (.m4a)
+ * Subsequent plays open the cached file directly via CachedMixPlayer with zero mixing wait.
  */
 final class MixCache {
     private static final String DIR_NAME = "score_mixes";
-    private static final int BITRATE = 192_000;
+    private static final int OPUS_BITRATE = 192_000;
+    private static final int OPUS_COMPLEXITY = 10;
+    private static final int AAC_BITRATE = 256_000;
     private static final int CHUNK_FRAMES = 2048;
 
     private static final Set<String> inFlight = ConcurrentHashMap.newKeySet();
@@ -59,13 +65,20 @@ final class MixCache {
         return sb.toString();
     }
 
-    static File fileFor(Context c, String key) {
-        return new File(dir(c), key + ".m4a");
+    private static boolean isCacheFile(String name) {
+        return name.endsWith(".ogg") || name.endsWith(".m4a");
+    }
+
+    static File fileFor(Context c, String key, String ext) {
+        return new File(dir(c), key + ext);
     }
 
     static File existing(Context c, String key) {
-        File f = fileFor(c, key);
-        return f.isFile() && f.length() > 2048 ? f : null;
+        File ogg = fileFor(c, key, ".ogg");
+        if (ogg.isFile() && ogg.length() > 2048) return ogg;
+        File m4a = fileFor(c, key, ".m4a");
+        if (m4a.isFile() && m4a.length() > 2048) return m4a;
+        return null;
     }
 
     /** Returns [count, totalBytes] of cached mixes. */
@@ -76,7 +89,7 @@ final class MixCache {
         if (files == null) return new long[]{0, 0};
         long count = 0, bytes = 0;
         for (File f : files) {
-            if (f.isFile() && f.getName().endsWith(".m4a")) {
+            if (f.isFile() && isCacheFile(f.getName())) {
                 count++;
                 bytes += f.length();
             }
@@ -116,7 +129,7 @@ final class MixCache {
         for (File f : files) {
             if (!f.isFile()) continue;
             String name = f.getName();
-            if (!name.endsWith(".m4a")) continue;
+            if (!isCacheFile(name)) continue;
             boolean keep = false;
             for (String pfx : validPrefixes) {
                 if (name.startsWith(pfx)) {
@@ -137,8 +150,8 @@ final class MixCache {
         return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
-    /** Queue a background AAC encode of `mix` using already-decoded `stems`. Safe to call repeatedly. */
-    static void encodeAsync(Context c, String key, ScoreMix mix, Map<String, short[]> stems) {
+    /** Queue a background encode of `mix` using already-decoded `stems`. Safe to call repeatedly. */
+    static void encodeAsync(Context c, String key, ScoreMix mix, Map<String, ScoreMix.Stem> stems) {
         if (c == null || key == null || mix == null || stems == null || stems.isEmpty()) return;
         if (existing(c, key) != null) return;
         if (!inFlight.add(key)) return;
@@ -146,46 +159,87 @@ final class MixCache {
         encoder.execute(() -> {
             File outDir = dir(app);
             outDir.mkdirs();
-            File dst = fileFor(app, key);
-            File tmp = new File(outDir, key + ".m4a.part");
+            File tmp = null;
             try {
-                if (dst.isFile() && dst.length() > 2048) return;
-                AppLog.d("MixCache: encoding " + key + " (" + (mix.totalFrames / ScoreMix.RATE) + "s)");
-                encodeToM4a(mix, stems, tmp);
-                if (tmp.isFile() && tmp.length() > 2048) {
+                if (existing(app, key) != null) return;
+                boolean encoded = false;
+                String ext = ".m4a";
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ext = ".ogg";
+                    tmp = new File(outDir, key + ".ogg.part");
+                    try {
+                        AppLog.d("MixCache: encoding Opus " + key + " (" + (mix.totalFrames / ScoreMix.RATE) + "s)");
+                        encodeToFile(mix, stems, tmp, true);
+                        encoded = tmp.isFile() && tmp.length() > 2048;
+                    } catch (Exception e) {
+                        AppLog.d("MixCache Opus encode failed, falling back to AAC (" + key + "): " + e);
+                        tmp.delete();
+                        encoded = false;
+                    }
+                }
+                if (!encoded) {
+                    ext = ".m4a";
+                    tmp = new File(outDir, key + ".m4a.part");
+                    AppLog.d("MixCache: encoding AAC " + key + " (" + (mix.totalFrames / ScoreMix.RATE) + "s)");
+                    encodeToFile(mix, stems, tmp, false);
+                    encoded = tmp.isFile() && tmp.length() > 2048;
+                }
+                if (encoded) {
+                    File dst = fileFor(app, key, ext);
                     if (dst.exists()) dst.delete();
                     if (!tmp.renameTo(dst)) {
                         AppLog.d("MixCache: rename failed for " + key);
                         tmp.delete();
                     } else {
-                        AppLog.d("MixCache: cached " + key + " (" + formatBytes(dst.length()) + ")");
+                        AppLog.d("MixCache: cached " + dst.getName() + " (" + formatBytes(dst.length()) + ")");
                     }
                 } else {
-                    AppLog.d("MixCache: output too small for " + key + " (" + tmp.length() + " B)");
-                    tmp.delete();
+                    AppLog.d("MixCache: output too small for " + key + " (" + (tmp != null ? tmp.length() : 0) + " B)");
+                    if (tmp != null) tmp.delete();
                 }
             } catch (Exception e) {
                 AppLog.d("MixCache encode failed (" + key + "): " + e);
-                tmp.delete();
+                if (tmp != null) tmp.delete();
             } finally {
                 inFlight.remove(key);
             }
         });
     }
 
-    private static void encodeToM4a(ScoreMix mix, Map<String, short[]> stems, File outFile) throws Exception {
-        MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, ScoreMix.RATE, 2);
-        fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+    private static void encodeToFile(ScoreMix mix, Map<String, ScoreMix.Stem> stems, File outFile, boolean opus) throws Exception {
+        String mime = opus ? MediaFormat.MIMETYPE_AUDIO_OPUS : MediaFormat.MIMETYPE_AUDIO_AAC;
+        MediaFormat fmt = MediaFormat.createAudioFormat(mime, ScoreMix.RATE, 2);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, opus ? OPUS_BITRATE : AAC_BITRATE);
+        if (!opus) {
+            fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        }
 
-        MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        MediaCodec codec = MediaCodec.createEncoderByType(mime);
+        if (opus) {
+            try {
+                MediaCodecInfo.CodecCapabilities caps = codec.getCodecInfo().getCapabilitiesForType(mime);
+                MediaCodecInfo.EncoderCapabilities ec = caps != null ? caps.getEncoderCapabilities() : null;
+                if (ec != null) {
+                    Range<Integer> range = ec.getComplexityRange();
+                    if (range != null) {
+                        int cplx = Math.max(range.getLower(), Math.min(OPUS_COMPLEXITY, range.getUpper()));
+                        fmt.setInteger(MediaFormat.KEY_COMPLEXITY, cplx);
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+
         MediaMuxer muxer = null;
         boolean muxerStarted = false;
         int trackIdx = -1;
         try {
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
-            muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int muxFmt = (opus && Build.VERSION.SDK_INT >= 29)
+                    ? MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+                    : MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4;
+            muxer = new MediaMuxer(outFile.getAbsolutePath(), muxFmt);
 
             float[] mixBuf = new float[CHUNK_FRAMES * 2];
             short[] outPcm = new short[CHUNK_FRAMES * 2];
@@ -210,7 +264,7 @@ final class MixCache {
                         } else {
                             int maxFrames = Math.min(CHUNK_FRAMES, inBuf.capacity() / 4);
                             int count = (int) Math.min(maxFrames, mix.totalFrames - posFrame);
-                            mix.mixChunk(posFrame, count, stems, mixBuf, outPcm, 1.0f);
+                            mix.mixChunkPcm16(posFrame, count, stems, mixBuf, outPcm);
                             int nBytes = count * 4;
                             inBuf.clear();
                             ByteBuffer.wrap(pcmBytes, 0, nBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -223,7 +277,7 @@ final class MixCache {
                     }
                 }
 
-                // Drain all available encoded AAC packets on each pass
+                // Drain all available encoded packets on each pass
                 while (!outputDone) {
                     int outIdx = codec.dequeueOutputBuffer(info, inputDone ? 10000 : 0);
                     if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {

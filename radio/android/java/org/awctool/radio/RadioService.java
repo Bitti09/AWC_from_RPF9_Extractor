@@ -71,7 +71,7 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
     private static final long PAUSE_TIMEOUT_MS = 30L * 60 * 1000;     // a pause that is forgotten ends the service
     private static final long SLEEP_FADE_MS = 8000;
     static final String PREFS = "radio", PREF_LAST = "lastName", PREF_ADS = "ads", PREF_DJ = "dj", PREF_CONTENT = "content";
-    static final String PREF_FADE_ON = "xfade", PREF_FADE_SEC = "xfadeSec";      // crossfade between two songs
+    static final String PREF_FADE_ON = "xfade", PREF_FADE_SEC = "xfadeSec", PREF_FLOAT_DECODE = "floatDecode";      // crossfade & score float decode
     static final int FADE_MAX = Schedule.FADE_MAX;
     private static final long WAKE_LOCK_MS = 30L * 60 * 1000;
 
@@ -830,6 +830,10 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
     private String queueSub = "";
     private int queueFrom, queueTo;
 
+    static boolean floatDecode(Context c) {
+        return c.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_FLOAT_DECODE, false);
+    }
+
     private Episodes newEpisodes(Library.Station p) {
         Episodes.Memory memory = p.score == null && !p.music ? new Heard(this) : FROM_THE_START;
         Episodes e = new Episodes(p.songs, track -> {
@@ -839,7 +843,7 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
                 String ck = MixCache.keyFor(pk, track.key);
                 java.io.File cached = MixCache.existing(this, ck);
                 if (cached != null) return new CachedMixPlayer(cached, AudioAttributes.USAGE_MEDIA);
-                return new ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck);
+                return new ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck, floatDecode(this));
             }
             return new PackPlayer(p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA);
         }, memory);

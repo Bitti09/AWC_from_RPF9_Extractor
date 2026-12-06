@@ -8,6 +8,7 @@ import android.media.MediaCodec;
 import android.media.MediaDataSource;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.os.Process;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -24,8 +25,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Real-time on-device stem mixer for interactive score pieces (implements Episodes.Player).
  * Reads each unique raw Ogg Opus stem via positional Pack.read(), decodes in parallel via
- * Android MediaExtractor + MediaCodec into 48 kHz stereo PCM, and streams live-mixed chunks
- * to an AudioTrack with exact looping, fades, signed headroom gain, and 0.95 safety limiting.
+ * Android MediaExtractor + MediaCodec (16-bit PCM or optional 32-bit float PCM), and streams
+ * 32-bit float live-mixed chunks to an AudioTrack with exact looping, fades, signed headroom
+ * gain, stereo-linked 0.95 safety limiting, hardware-ramped volume, and THREAD_PRIORITY_AUDIO.
  */
 final class ScoreMixPlayer implements Episodes.Player {
     private static final int CHUNK_FRAMES = 2048;
@@ -35,6 +37,7 @@ final class ScoreMixPlayer implements Episodes.Player {
     private final int usage;
     private final Context cacheCtx;
     private final String cacheKey;
+    private final boolean floatDecode;
 
     private volatile boolean prepared, failed, finished, released, playing;
     private volatile float volume = 1f;
@@ -44,17 +47,18 @@ final class ScoreMixPlayer implements Episodes.Player {
     private final int totalStems;
 
     private final Object stateLock = new Object();
-    private Map<String, short[]> stems;
+    private Map<String, ScoreMix.Stem> stems;
     private AudioTrack track;
     private Thread prepThread;
     private Thread renderThread;
 
-    ScoreMixPlayer(Pack pack, ScoreMix mix, int usage, Context cacheCtx, String cacheKey) {
+    ScoreMixPlayer(Pack pack, ScoreMix mix, int usage, Context cacheCtx, String cacheKey, boolean floatDecode) {
         this.pack = pack;
         this.mix = mix;
         this.usage = usage;
         this.cacheCtx = cacheCtx != null ? cacheCtx.getApplicationContext() : null;
         this.cacheKey = cacheKey;
+        this.floatDecode = floatDecode;
         this.totalStems = mix.uniqueStems().size();
         prepThread = new Thread(this::prepareStems, "ScoreMixPrep");
         prepThread.setDaemon(true);
@@ -75,7 +79,7 @@ final class ScoreMixPlayer implements Episodes.Player {
         ExecutorService pool = null;
         try {
             Map<String, Integer> wanted = mix.uniqueStems();
-            ConcurrentHashMap<String, short[]> decoded = new ConcurrentHashMap<>(wanted.size() * 2);
+            ConcurrentHashMap<String, ScoreMix.Stem> decoded = new ConcurrentHashMap<>(wanted.size() * 2);
             int workers = Math.max(1, Math.min(4, Math.min(wanted.size(), Runtime.getRuntime().availableProcessors())));
             if (workers == 1) {
                 for (Map.Entry<String, Integer> e : wanted.entrySet()) {
@@ -106,8 +110,8 @@ final class ScoreMixPlayer implements Episodes.Player {
             int minBuf = AudioTrack.getMinBufferSize(
                     ScoreMix.RATE,
                     AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT);
-            int bufBytes = Math.max(minBuf * 2, CHUNK_FRAMES * 4 * 4);
+                    AudioFormat.ENCODING_PCM_FLOAT);
+            int bufBytes = Math.max(minBuf * 2, CHUNK_FRAMES * 8 * 4);
             AudioTrack at = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(usage)
@@ -116,11 +120,12 @@ final class ScoreMixPlayer implements Episodes.Player {
                     .setAudioFormat(new AudioFormat.Builder()
                             .setSampleRate(ScoreMix.RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                             .build())
                     .setBufferSizeInBytes(bufBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build();
+            at.setVolume(volume);
             synchronized (stateLock) {
                 if (released) {
                     at.release();
@@ -142,13 +147,13 @@ final class ScoreMixPlayer implements Episodes.Player {
         }
     }
 
-    private void decodeOne(String stemKey, int expectedFrames, Map<String, short[]> decoded) {
+    private void decodeOne(String stemKey, int expectedFrames, Map<String, ScoreMix.Stem> decoded) {
         try {
             byte[] opus = pack.read(stemKey);
             if (released) return;
-            short[] pcm = decodeOpusBytes(opus, expectedFrames);
-            if (!released && pcm != null) {
-                decoded.put(stemKey, pcm);
+            ScoreMix.Stem stem = decodeOpusBytes(opus, expectedFrames);
+            if (!released && stem != null && stem.frames > 0) {
+                decoded.put(stemKey, stem);
             }
         } catch (Exception e) {
             AppLog.d("ScoreMixPlayer stem decode failed (" + stemKey + "): " + e);
@@ -182,23 +187,46 @@ final class ScoreMixPlayer implements Episodes.Player {
         }
     }
 
-    private short[] decodeOpusBytes(byte[] opusBytes, int expectedFrames) throws Exception {
+    private ScoreMix.Stem decodeOpusBytes(byte[] opusBytes, int expectedFrames) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec codec = null;
         try {
             ex.setDataSource(new ByteArraySource(opusBytes));
-            if (ex.getTrackCount() <= 0) return new short[0];
+            if (ex.getTrackCount() <= 0) return new ScoreMix.Stem(new short[0]);
             ex.selectTrack(0);
             MediaFormat fmt = ex.getTrackFormat(0);
             String mime = fmt.getString(MediaFormat.KEY_MIME);
             int channels = fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
                     ? fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 2;
             codec = MediaCodec.createDecoderByType(mime);
-            codec.configure(fmt, null, null, 0);
+            if (floatDecode) {
+                fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT);
+                try {
+                    codec.configure(fmt, null, null, 0);
+                } catch (RuntimeException e) {
+                    // Fallback if device decoder rejects KEY_PCM_ENCODING
+                    codec.release();
+                    codec = MediaCodec.createDecoderByType(mime);
+                    fmt = ex.getTrackFormat(0);
+                    codec.configure(fmt, null, null, 0);
+                }
+            } else {
+                codec.configure(fmt, null, null, 0);
+            }
             codec.start();
 
+            int pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            try {
+                MediaFormat initialOut = codec.getOutputFormat();
+                if (initialOut != null && initialOut.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    pcmEncoding = initialOut.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                }
+            } catch (RuntimeException ignored) {
+            }
+
             int initCap = Math.max(expectedFrames > 0 ? expectedFrames * 2 : 96000, 16384);
-            short[] out = new short[initCap];
+            short[] out16 = (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) ? null : new short[initCap];
+            float[] out32 = (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) ? new float[initCap] : null;
             int outLen = 0;
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -235,21 +263,42 @@ final class ScoreMixPlayer implements Episodes.Player {
                             ob.position(info.offset);
                             ob.limit(info.offset + info.size);
                             ob.order(ByteOrder.LITTLE_ENDIAN);
-                            int rawSamples = info.size / 2;
-                            int stereoSamples = (channels == 1) ? rawSamples * 2 : rawSamples;
-                            if (outLen + stereoSamples > out.length) {
-                                int newCap = Math.max(out.length * 2, outLen + stereoSamples);
-                                out = Arrays.copyOf(out, newCap);
-                            }
-                            if (channels == 1) {
-                                for (int i = 0; i < rawSamples; i++) {
-                                    short s = ob.getShort();
-                                    out[outLen++] = s;
-                                    out[outLen++] = s;
+                            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                if (out32 == null) out32 = new float[initCap];
+                                int rawSamples = info.size / 4;
+                                int stereoSamples = (channels == 1) ? rawSamples * 2 : rawSamples;
+                                if (outLen + stereoSamples > out32.length) {
+                                    int newCap = Math.max(out32.length * 2, outLen + stereoSamples);
+                                    out32 = Arrays.copyOf(out32, newCap);
+                                }
+                                if (channels == 1) {
+                                    for (int i = 0; i < rawSamples; i++) {
+                                        float s = ob.getFloat();
+                                        out32[outLen++] = s;
+                                        out32[outLen++] = s;
+                                    }
+                                } else {
+                                    ob.asFloatBuffer().get(out32, outLen, rawSamples);
+                                    outLen += rawSamples;
                                 }
                             } else {
-                                ob.asShortBuffer().get(out, outLen, rawSamples);
-                                outLen += rawSamples;
+                                if (out16 == null) out16 = new short[initCap];
+                                int rawSamples = info.size / 2;
+                                int stereoSamples = (channels == 1) ? rawSamples * 2 : rawSamples;
+                                if (outLen + stereoSamples > out16.length) {
+                                    int newCap = Math.max(out16.length * 2, outLen + stereoSamples);
+                                    out16 = Arrays.copyOf(out16, newCap);
+                                }
+                                if (channels == 1) {
+                                    for (int i = 0; i < rawSamples; i++) {
+                                        short s = ob.getShort();
+                                        out16[outLen++] = s;
+                                        out16[outLen++] = s;
+                                    }
+                                } else {
+                                    ob.asShortBuffer().get(out16, outLen, rawSamples);
+                                    outLen += rawSamples;
+                                }
                             }
                         }
                     }
@@ -263,6 +312,9 @@ final class ScoreMixPlayer implements Episodes.Player {
                     if (ofmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                     }
+                    if (ofmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        pcmEncoding = ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                    }
                 } else if (inputDone) {
                     // Guard against decoders that omit EOS flag after flushing last Opus frame
                     if (++staleAfterEos > 40) break;
@@ -272,10 +324,13 @@ final class ScoreMixPlayer implements Episodes.Player {
             }
 
             int wantSamples = expectedFrames > 0 ? expectedFrames * 2 : outLen;
-            if (outLen != wantSamples) {
-                return Arrays.copyOf(out, wantSamples);
+            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT && out32 != null) {
+                if (outLen != wantSamples) out32 = Arrays.copyOf(out32, wantSamples);
+                return new ScoreMix.Stem(out32);
             }
-            return out;
+            if (out16 == null) return new ScoreMix.Stem(new short[0]);
+            if (outLen != wantSamples) out16 = Arrays.copyOf(out16, wantSamples);
+            return new ScoreMix.Stem(out16);
         } finally {
             if (codec != null) {
                 try {
@@ -295,8 +350,11 @@ final class ScoreMixPlayer implements Episodes.Player {
     }
 
     private void renderLoop() {
-        float[] mixBuf = new float[CHUNK_FRAMES * 2];
-        short[] outPcm = new short[CHUNK_FRAMES * 2];
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+        } catch (RuntimeException ignored) {
+        }
+        float[] outFloat = new float[CHUNK_FRAMES * 2];
         try {
             while (!released) {
                 long sk = pendingSeek;
@@ -331,12 +389,12 @@ final class ScoreMixPlayer implements Episodes.Player {
                 }
 
                 int count = (int) Math.min(CHUNK_FRAMES, mix.totalFrames - pos);
-                Map<String, short[]> s = stems;
+                Map<String, ScoreMix.Stem> s = stems;
                 AudioTrack at = track;
                 if (s == null || at == null || released) break;
 
-                mix.mixChunk(pos, count, s, mixBuf, outPcm, volume);
-                int written = at.write(outPcm, 0, count * 2);
+                mix.mixChunkFloat(pos, count, s, outFloat);
+                int written = at.write(outFloat, 0, count * 2, AudioTrack.WRITE_BLOCKING);
                 if (written < 0) {
                     AppLog.d("ScoreMixPlayer AudioTrack.write error " + written);
                     failed = true;
@@ -379,6 +437,7 @@ final class ScoreMixPlayer implements Episodes.Player {
             this.finished = false;
             this.playing = true;
             try {
+                track.setVolume(volume);
                 track.play();
             } catch (RuntimeException e) {
                 failed = true;
@@ -419,6 +478,7 @@ final class ScoreMixPlayer implements Episodes.Player {
             if (released || track == null) return;
             playing = true;
             try {
+                track.setVolume(volume);
                 track.play();
             } catch (RuntimeException e) {
                 failed = true;
@@ -439,6 +499,14 @@ final class ScoreMixPlayer implements Episodes.Player {
     @Override
     public void setVolume(float volume) {
         this.volume = volume;
+        synchronized (stateLock) {
+            if (track != null && !released) {
+                try {
+                    track.setVolume(volume);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     @Override

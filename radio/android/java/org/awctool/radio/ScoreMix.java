@@ -15,7 +15,28 @@ final class ScoreMix {
     static final int RATE = 48000;
     private static final int DECLICK_FRAMES = 240;         // 5 ms de-click fade-out when cut mid-waveform
     private static final int CUT_TOLERANCE = 480;          // 10 ms tolerance matching awc_score._clip_pcm
-    private static final float LIMIT = 0.95f * 32767.0f;   // -0.45 dBFS safety limiter ceiling
+    private static final float LIMIT = 0.95f;              // -0.45 dBFS stereo-linked safety limiter ceiling
+    private static final float HEADROOM = 1.0f - LIMIT;
+    private static final float INV_32768 = 1.0f / 32768.0f;
+
+    /** Decoded stereo stem PCM: either 16-bit signed (default, half RAM) or 32-bit float (optional full-float path). */
+    static final class Stem {
+        final short[] pcm16;
+        final float[] pcm32;
+        final int frames;
+
+        Stem(short[] pcm16) {
+            this.pcm16 = pcm16;
+            this.pcm32 = null;
+            this.frames = pcm16 != null ? pcm16.length / 2 : 0;
+        }
+
+        Stem(float[] pcm32) {
+            this.pcm16 = null;
+            this.pcm32 = pcm32;
+            this.frames = pcm32 != null ? pcm32.length / 2 : 0;
+        }
+    }
 
     static final class Clip {
         final String stem;
@@ -82,12 +103,12 @@ final class ScoreMix {
     }
 
     /**
-     * Render `count` stereo frames starting at `posFrame` into `outPcm` (interleaved 16-bit stereo, length >= count * 2),
-     * using `mixBuf` (float[count * 2] scratch buffer) and decoded stereo stems in `stems`.
+     * Render `count` stereo frames starting at `posFrame` into `outFloat` (interleaved 32-bit float stereo
+     * in [-1.0, +1.0], length >= count * 2) with stereo-linked 0.95 tanh safety limiting.
      */
-    void mixChunk(long posFrame, int count, Map<String, short[]> stems, float[] mixBuf, short[] outPcm, float volume) {
+    void mixChunkFloat(long posFrame, int count, Map<String, Stem> stems, float[] outFloat) {
         int samples = count * 2;
-        for (int i = 0; i < samples; i++) mixBuf[i] = 0f;
+        for (int i = 0; i < samples; i++) outFloat[i] = 0f;
 
         long chunkEnd = posFrame + count;
         for (int ci = 0; ci < clips.size(); ci++) {
@@ -95,9 +116,11 @@ final class ScoreMix {
             long clipEnd = c.endFrame();
             if (clipEnd <= posFrame || c.startFrame >= chunkEnd) continue;
 
-            short[] pcm = stems.get(c.stem);
-            if (pcm == null || pcm.length < 2) continue;
-            int pcmFrames = pcm.length / 2;
+            Stem stem = stems.get(c.stem);
+            if (stem == null || stem.frames < 1) continue;
+            int pcmFrames = stem.frames;
+            short[] p16 = stem.pcm16;
+            float[] p32 = stem.pcm32;
 
             long f0 = Math.max(posFrame, c.startFrame);
             long f1 = Math.min(chunkEnd, clipEnd);
@@ -113,7 +136,7 @@ final class ScoreMix {
             }
             int fadeOut = cut ? Math.min(DECLICK_FRAMES, (int) clipLen) : 0;
 
-            float baseGain = c.gain;
+            float baseGain = (p32 != null) ? c.gain : (c.gain * INV_32768);
             for (long f = f0; f < f1; f++) {
                 long rel = f - c.startFrame;
                 int srcFrame;
@@ -135,21 +158,39 @@ final class ScoreMix {
 
                 int outIdx = (int) (f - posFrame) * 2;
                 int srcIdx = srcFrame * 2;
-                mixBuf[outIdx] += pcm[srcIdx] * g;
-                mixBuf[outIdx + 1] += pcm[srcIdx + 1] * g;
+                if (p32 != null) {
+                    outFloat[outIdx] += p32[srcIdx] * g;
+                    outFloat[outIdx + 1] += p32[srcIdx + 1] * g;
+                } else {
+                    outFloat[outIdx] += p16[srcIdx] * g;
+                    outFloat[outIdx + 1] += p16[srcIdx + 1] * g;
+                }
             }
         }
 
-        // Apply master volume + smooth 0.95 safety limiter (never hard-clips)
-        for (int i = 0; i < samples; i++) {
-            float v = mixBuf[i];
-            float av = Math.abs(v);
-            if (av > LIMIT) {
-                float excess = (av - LIMIT) / (32767.0f - LIMIT);
-                float limited = LIMIT + (32767.0f - LIMIT) * (float) Math.tanh(excess);
-                v = v < 0 ? -limited : limited;
+        // Stereo-linked smooth 0.95 safety limiter (preserves L/R imaging, never hard-clips)
+        for (int i = 0; i < samples; i += 2) {
+            float l = outFloat[i];
+            float r = outFloat[i + 1];
+            float peak = Math.max(Math.abs(l), Math.abs(r));
+            if (peak > LIMIT) {
+                float excess = (peak - LIMIT) / HEADROOM;
+                float limited = LIMIT + HEADROOM * (float) Math.tanh(excess);
+                float scale = limited / peak;
+                outFloat[i] = l * scale;
+                outFloat[i + 1] = r * scale;
             }
-            v *= volume;
+        }
+    }
+
+    /**
+     * Render `count` stereo frames into 16-bit interleaved PCM `outPcm` (used by MixCache MediaCodec input).
+     */
+    void mixChunkPcm16(long posFrame, int count, Map<String, Stem> stems, float[] mixBuf, short[] outPcm) {
+        mixChunkFloat(posFrame, count, stems, mixBuf);
+        int samples = count * 2;
+        for (int i = 0; i < samples; i++) {
+            float v = mixBuf[i] * 32767.0f;
             if (v > 32767f) v = 32767f;
             else if (v < -32768f) v = -32768f;
             outPcm[i] = (short) Math.round(v);
