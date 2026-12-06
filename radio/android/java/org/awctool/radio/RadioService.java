@@ -834,7 +834,13 @@ public class RadioService extends MediaBrowserService implements PackStore.Liste
         Episodes.Memory memory = p.score == null && !p.music ? new Heard(this) : FROM_THE_START;
         Episodes e = new Episodes(p.songs, track -> {
             ScoreMix mix = p.mixOf(track);
-            if (mix != null) return new ScoreMixPlayer(p.packOf(track), mix, AudioAttributes.USAGE_MEDIA);
+            if (mix != null) {
+                Pack pk = p.packOf(track);
+                String ck = MixCache.keyFor(pk, track.key);
+                java.io.File cached = MixCache.existing(this, ck);
+                if (cached != null) return new CachedMixPlayer(cached, AudioAttributes.USAGE_MEDIA);
+                return new ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck);
+            }
             return new PackPlayer(p.packOf(track), "t/" + track.key, AudioAttributes.USAGE_MEDIA);
         }, memory);
         if (p.music) e.setRepeat(repeatMode());

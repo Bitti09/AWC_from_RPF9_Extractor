@@ -1,5 +1,6 @@
 package org.awctool.radio;
 
+import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -32,6 +33,8 @@ final class ScoreMixPlayer implements Episodes.Player {
     private final Pack pack;
     private final ScoreMix mix;
     private final int usage;
+    private final Context cacheCtx;
+    private final String cacheKey;
 
     private volatile boolean prepared, failed, finished, released, playing;
     private volatile float volume = 1f;
@@ -46,10 +49,12 @@ final class ScoreMixPlayer implements Episodes.Player {
     private Thread prepThread;
     private Thread renderThread;
 
-    ScoreMixPlayer(Pack pack, ScoreMix mix, int usage) {
+    ScoreMixPlayer(Pack pack, ScoreMix mix, int usage, Context cacheCtx, String cacheKey) {
         this.pack = pack;
         this.mix = mix;
         this.usage = usage;
+        this.cacheCtx = cacheCtx != null ? cacheCtx.getApplicationContext() : null;
+        this.cacheKey = cacheKey;
         this.totalStems = mix.uniqueStems().size();
         prepThread = new Thread(this::prepareStems, "ScoreMixPrep");
         prepThread.setDaemon(true);
@@ -124,6 +129,9 @@ final class ScoreMixPlayer implements Episodes.Player {
                 this.stems = decoded;
                 this.track = at;
                 this.prepared = true;
+            }
+            if (cacheCtx != null && cacheKey != null) {
+                MixCache.encodeAsync(cacheCtx, cacheKey, mix, decoded);
             }
         } catch (Exception e) {
             AppLog.d("ScoreMixPlayer prepare failed: " + e);

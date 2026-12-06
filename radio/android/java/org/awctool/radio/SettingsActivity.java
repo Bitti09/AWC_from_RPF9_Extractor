@@ -38,7 +38,7 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
     private static final int REQ_PICK = 43;
 
     private SharedPreferences prefs;
-    private TextView fadeValue, folderValue;
+    private TextView fadeValue, folderValue, cacheValue;
     private LinearLayout fadeRow;
     private SeekBar fadeBar;
 
@@ -166,6 +166,11 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
         folderValue.setGravity(Gravity.END);
         folder.addView(folderValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row(packs, R.string.menu_reload, v -> reload());
+        row(packs, R.string.rescan_scores, v -> rescanScores());
+        LinearLayout cacheRow = row(packs, R.string.mix_cache_clear, v -> clearMixCache());
+        cacheValue = Ui.oneLine(Ui.strong(this, "", 14, Ui.SUN));
+        cacheValue.setGravity(Gravity.END);
+        cacheRow.addView(cacheValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         // ---- newer versions of the app
         LinearLayout updates = section(box, R.string.settings_updates);
@@ -254,6 +259,10 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
         fadeBar.setEnabled(fade);
         fadeValue.setText(getString(R.string.seconds_short, fadeBar.getProgress() + 1));
         folderValue.setText(PackStore.folder(this) == null ? getString(R.string.settings_no_folder) : PackStore.folderName(this));
+        if (cacheValue != null) {
+            long[] st = MixCache.stats(this);
+            cacheValue.setText(getString(R.string.mix_cache_info, st[0], MixCache.formatBytes(st[1])));
+        }
     }
 
     // ------------------------------------------------------------------------------------------ packs
@@ -298,6 +307,22 @@ public class SettingsActivity extends Activity implements PackStore.Listener {
             Toast.makeText(this, getString(R.string.reloaded, c.stations.size(), c.podcasts.size(), c.problems.size()), Toast.LENGTH_SHORT).show();
             update();
         });
+    }
+
+    private void rescanScores() {
+        PackStore.refresh(this, () -> {
+            Catalog c = PackStore.get(this);
+            int pieces = 0;
+            for (Library.Station s : c.scores) pieces += s.songs.size();
+            Toast.makeText(this, getString(R.string.scores_rescanned, c.scores.size(), pieces), Toast.LENGTH_SHORT).show();
+            update();
+        });
+    }
+
+    private void clearMixCache() {
+        int removed = MixCache.clear(this);
+        Toast.makeText(this, getString(R.string.mix_cache_cleared, removed), Toast.LENGTH_SHORT).show();
+        update();
     }
 
     // ------------------------------------------------------------------------------------------ phone and app

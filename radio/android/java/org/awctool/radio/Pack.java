@@ -61,6 +61,7 @@ final class Pack {
     private final List<Schedule.Track> news = new ArrayList<>();
     private final List<Library.Station> playlists = new ArrayList<>();
     final String created;
+    final String sig;
 
     /** @param owner closed together with the pack (the ParcelFileDescriptor on Android), may be null */
     Pack(FileChannel channel, FileDescriptor fd, Closeable owner) throws IOException {
@@ -85,6 +86,7 @@ final class Pack {
             readFully(idx, idxOff);
             JSONObject root = new JSONObject(new String(idx.array(), StandardCharsets.UTF_8));
             created = root.optString("created", "");
+            sig = root.optString("sig", "");
             JSONObject f = root.getJSONObject("files");
             java.util.Iterator<String> it = f.keys();
             while (it.hasNext()) {

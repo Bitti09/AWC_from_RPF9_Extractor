@@ -10,6 +10,11 @@
     <string name="folder_empty">Im Ordner „%1$s“ liegt kein lesbares Pack (.radiopak, .newspak, .podpak, .scorepak). Packs hineinkopieren und neu laden, oder einen anderen Ordner wählen.</string>
     <string name="loading">Lade …</string>
     <string name="mixing_stems">Erstelle Mix … (%1$d/%2$d)</string>
+    <string name="mix_cache_clear">Score-Mix-Cache leeren</string>
+    <string name="mix_cache_info">%1$d Mixes · %2$s</string>
+    <string name="mix_cache_cleared">%1$d zwischengespeicherte Mix(es) gelöscht</string>
+    <string name="rescan_scores">Scores neu scannen</string>
+    <string name="scores_rescanned">Scores neu gescannt: %1$d Gruppen, %2$d Stücke</string>
     <string name="up_next">Als Nächstes: %1$s</string>
     <string name="jingle">Jingle</string>
     <string name="live">LIVE</string>
