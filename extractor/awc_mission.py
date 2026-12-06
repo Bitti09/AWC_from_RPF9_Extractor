@@ -680,13 +680,15 @@ def render_mix(
     album: str = "",
     ffmpeg: str | None = None,
     bitrate: str = "192k",
+    fmt: str = "opus",
     on_progress=None,
     cancel=None,
 ) -> dict:
-    """Render each piece in sequence via awc_score, stitch cleanly, and embed Opus chapters."""
+    """Render each piece in sequence via awc_score, stitch cleanly, and embed chapters."""
     ff = ffmpeg or shutil.which("ffmpeg")
     if not ff:
         raise RuntimeError("ffmpeg not found on PATH.")
+    ext, codec_args, container = score._fmt_spec(fmt, bitrate)
 
     items = [s for s in sequence if s == "_SILENCE_" or s in pieces_by_name]
     if not items:
@@ -730,7 +732,7 @@ def render_mix(
             raise InterruptedError("Cancelled")
 
         if on_progress:
-            on_progress(len(unique_pieces) / total_steps, "Stitching mix & encoding Opus…")
+            on_progress(len(unique_pieces) / total_steps, f"Stitching mix & encoding {ext.upper()}…")
 
         # Build FFMETADATA1 chapter file using exact piece durations
         meta_path = os.path.join(tmp_dir, "chapters.ffmeta")
@@ -774,10 +776,10 @@ def render_mix(
             "-filter_complex", fc,
             "-map", "[out]",
             "-map_metadata", str(meta_idx),
-            "-map_chapters", str(meta_idx),
-            "-c:a", "libopus", "-b:a", bitrate, "-compression_level", "10",
-            out_path,
         ]
+        if ext != "wav":
+            cmd += ["-map_chapters", str(meta_idx)]
+        cmd += [*codec_args, "-f", container, out_path]
         subprocess.run(cmd, check=True, creationflags=NO_WINDOW)
 
         if on_progress:

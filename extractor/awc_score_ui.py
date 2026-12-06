@@ -460,13 +460,23 @@ class ScoreWindow(tk.Toplevel):
         if not self.app.ffmpeg:
             messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
             return
+        fmt = self._selected_fmt()
+        if fmt == "audacity":
+            fmt = "wav"
+        fmt_labels = {
+            "opus": ("Ogg Opus", "*.opus"),
+            "flac": ("FLAC", "*.flac"),
+            "wav": ("WAV", "*.wav"),
+            "mp3": ("MP3", "*.mp3"),
+        }
+        ft_label, ft_glob = fmt_labels.get(fmt, ("Ogg Opus", "*.opus"))
         base_name = safe("%s_%s" % (self._branch_sub, br["label"]))
         out_path = filedialog.asksaveasfilename(
             parent=self,
             title=tr("score_btn_branch_mix"),
-            defaultextension=".opus",
-            initialfile=base_name + ".opus",
-            filetypes=[("Ogg Opus", "*.opus"), (tr("ft_all"), "*.*")],
+            defaultextension="." + fmt,
+            initialfile=base_name + "." + fmt,
+            filetypes=[(ft_label, ft_glob), (tr("ft_all"), "*.*")],
         )
         if not out_path:
             return
@@ -486,6 +496,7 @@ class ScoreWindow(tk.Toplevel):
                 title=title,
                 album=album,
                 ffmpeg=ffmpeg,
+                fmt=fmt,
                 on_progress=lambda frac, msg: self.q.put(("packs", frac, msg)),
                 cancel=self.cancel,
             )
