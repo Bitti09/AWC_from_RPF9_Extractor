@@ -133,8 +133,10 @@ class ScoreWindow(tk.Toplevel):
         ttk.Label(flt, text=tr("score_lbl_branch")).pack(side="left", padx=(12, 4))
         self.cmb_branch = ttk.Combobox(flt, textvariable=self.branch_var, state="disabled", width=26)
         self.cmb_branch.pack(side="left")
+        self.btn_play_branch = ttk.Button(flt, text=tr("score_btn_play_branch"), command=self.play_branch_mix, state="disabled")
+        self.btn_play_branch.pack(side="left", padx=(6, 0))
         self.btn_branch_mix = ttk.Button(flt, text=tr("score_btn_branch_mix"), command=self.export_branch_mix, state="disabled")
-        self.btn_branch_mix.pack(side="left", padx=(6, 0))
+        self.btn_branch_mix.pack(side="left", padx=(4, 0))
         self.lbl_count = ttk.Label(flt, text="")
         self.lbl_count.pack(side="right")
         for var in (self.search, self.minsec):
@@ -326,6 +328,7 @@ class ScoreWindow(tk.Toplevel):
     def _sync_branch_widgets(self):
         ok = (not self.busy) and bool(self._branch_list)
         self.cmb_branch.config(state="readonly" if ok else "disabled")
+        self.btn_play_branch.config(state="normal" if ok else "disabled")
         self.btn_branch_mix.config(state="normal" if ok else "disabled")
 
     def _update_branches_for_selection(self, sel):
@@ -359,6 +362,46 @@ class ScoreWindow(tk.Toplevel):
             self.cmb_branch["values"] = [b["label"] for b in branches]
             self.cmb_branch.current(0)
         self._sync_branch_widgets()
+
+    def play_branch_mix(self):
+        if not self._branch_list or not self._branch_sub:
+            return
+        idx = self.cmb_branch.current()
+        if not (0 <= idx < len(self._branch_list)):
+            return
+        if not self.app.ffplay or not self.app.ffmpeg:
+            messagebox.showerror(tr("dlg_ffmpeg_title"), tr("dlg_ffmpeg_body"), parent=self)
+            return
+        br = self._branch_list[idx]
+        self.app.stop()
+        self.stop()
+        key = "branch_%s_%d" % (safe(self._branch_sub), idx)
+        dst = os.path.join(self.preview, key + ".opus")
+        label = "%s  —  %s" % (self._branch_sub, br["label"])
+        if os.path.isfile(dst) and key in self.preview_dur:
+            dur = self.preview_dur[key]
+            self._start({"id": key, "sec": dur}, dst, start=0.0, label=label)
+            return
+        path = self.archive.get().strip()
+        pieces_by_name = {p["name"]: p for p in self.pieces if p.get("name")}
+        seq = list(br["items"])
+        ffmpeg = self.app.ffmpeg
+
+        def job():
+            res = mission.render_mix(
+                path,
+                pieces_by_name,
+                seq,
+                dst,
+                title=label,
+                album=self._branch_sub,
+                ffmpeg=ffmpeg,
+                on_progress=lambda frac, msg: self.q.put(("packs", frac, msg)),
+                cancel=self.cancel,
+            )
+            self.q.put(("branch_ready", key, dst, res["duration_sec"], label))
+
+        self._work(job)
 
     def export_branch_mix(self):
         if not self._branch_list or not self._branch_sub:
@@ -964,6 +1007,12 @@ class ScoreWindow(tk.Toplevel):
                     self.preview_dur[m[1]["id"]] = m[3]
                     if self.wanted == m[1]["id"]:
                         self._start(m[1], m[2], start=0.0)
+                elif m[0] == "branch_ready":
+                    self.bar["value"] = 0
+                    self._set_busy(False)
+                    key, dst, dur, label = m[1], m[2], m[3], m[4]
+                    self.preview_dur[key] = dur
+                    self._start({"id": key, "sec": dur}, dst, start=0.0, label=label)
                 elif m[0] in ("done", "error"):
                     self.bar["value"] = 0
                     self._set_busy(False)
