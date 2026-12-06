@@ -1223,7 +1223,8 @@ class RadioApp(tk.Tk):
         self.canvas.create_window((0, 0), window=self.list_frame, anchor="nw", tags="lf")
         self.list_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure("lf", width=e.width))
-        self.canvas.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-e.delta / 120) * 2, "units"))
+        self.left = left
+        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
         right = tk.Frame(body, bg=BG)
         right.pack(side="left", fill="both", expand=True, padx=(10, 20), pady=16)
@@ -1675,6 +1676,12 @@ class RadioApp(tk.Tk):
             return
         cur = names.index(self.station) if self.station in self.stations else 0
         self._tune(names[(cur + delta) % len(names)])
+
+    def _on_mousewheel(self, e):
+        """Scroll the left station list only when the pointer is over it (not over dropdowns or song lists)."""
+        w = e.widget
+        if w is not None and str(w).startswith(str(self.left)):
+            self.canvas.yview_scroll(int(-e.delta / 120) * 2, "units")
 
     def _on_space_key(self, e):
         if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text)):
