@@ -504,8 +504,22 @@ def suggest_branches(sub_pieces: list, matched_events: list | None = None) -> li
                 caught_seq.extend(c_items)
         if main_seq and main_seq != full_seq:
             branches.insert(0, {"label": "Branch 1 — Main / Stealth Path", "items": main_seq})
-        if caught_seq and caught_seq != main_seq and caught_seq != full_seq:
+        # Only use a standalone Caught-only path when it forms a real multi-piece arc (>= 4 real pieces);
+        # otherwise include main + caught cues together so Branch 2 isn't a tiny 1-2 piece stub.
+        caught_real = [x for x in caught_seq if x != "_SILENCE_"]
+        if len(caught_real) >= 4 and caught_seq != main_seq and caught_seq != full_seq:
             branches.append({"label": "Branch 2 — Caught / Alert Path", "items": caught_seq})
+        else:
+            merged_caught = []
+            for bpm in bpm_groups:
+                grp = _sort_grp(bpm_map[bpm])
+                mc_items = [p["name"] for p in grp if _role(p["name"]) != "alt"]
+                if mc_items:
+                    if merged_caught:
+                        merged_caught.append("_SILENCE_")
+                    merged_caught.extend(mc_items)
+            if merged_caught and merged_caught != main_seq and merged_caught != full_seq:
+                branches.append({"label": "Branch 2 — Main + Caught / Alert Cues", "items": merged_caught})
 
     if has_alt and len(branches) >= 1:
         alt_seq = []
