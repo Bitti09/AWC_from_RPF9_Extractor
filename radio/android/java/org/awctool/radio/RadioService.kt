@@ -1626,13 +1626,27 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         val h = 256
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(out)
-        canvas.drawColor(Logos.color(cover).tint)
-        val pad = 20
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val pad = 16
         val box = h - pad * 2
         val left = (w - box) / 2
-        val dst = android.graphics.Rect(left, pad, left + box, pad + box)
-        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(raw, null, dst, paint)
+        val right = left + box
+        val rw = raw.width
+        val rh = raw.height
+        val strip = maxOf(1, rw / 64)
+
+        // Draw crisp centered logo, then seamlessly extend its edge strips to fill 2:1 (no seams, no ghosting)
+        canvas.drawBitmap(raw, null, android.graphics.Rect(left, pad, right, pad + box), paint)
+        canvas.drawBitmap(raw, android.graphics.Rect(0, 0, strip, rh), android.graphics.Rect(0, pad, left, pad + box), paint)
+        canvas.drawBitmap(raw, android.graphics.Rect(rw - strip, 0, rw, rh), android.graphics.Rect(right, pad, w, pad + box), paint)
+        // Extend top & bottom edge rows across full width
+        val topRow = Bitmap.createBitmap(out, 0, pad, w, 2)
+        canvas.drawBitmap(topRow, null, android.graphics.Rect(0, 0, w, pad), paint)
+        topRow.recycle()
+        val botRow = Bitmap.createBitmap(out, 0, pad + box - 2, w, 2)
+        canvas.drawBitmap(botRow, null, android.graphics.Rect(0, pad + box, w, h), paint)
+        botRow.recycle()
+
         cachedArtworkSource = cover
         cachedArtworkBitmap = out
         return out
