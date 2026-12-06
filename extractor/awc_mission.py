@@ -26,7 +26,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SIXNG_TRIGGER_MUSIC_NATIVE = "4bfa2b0"
 C_TRIGGER_PATTERNS = (
     re.compile(
-        r"\b(?:_0x4B2BD70BFA29E6A0|TRIGGER_MUSIC_EVENT|PREPARE_MUSIC_EVENT|native_(?:0x)?4bfa2b0)\s*\(([^)]*)\)",
+        r"\b(?:_0x4B2BD70BFA29E6A0|_?TRIGGER_MUSIC_EVENT|_?PREPARE_MUSIC_EVENT|native_(?:0x)?4bfa2b0)\s*\(([^)]*)\)",
         re.IGNORECASE,
     ),
 )
@@ -269,11 +269,11 @@ def build_event_dict(pieces: list, extra_names: dict | None = None) -> tuple[dic
 
 
 def detect_format(text: str, suffix: str = "") -> str:
-    """Detect whether a script text dump is from SixNG, SparkIV, or OpenRAGE (.c)."""
+    """Detect whether a script text dump is from SixNG, SparkIV, or OpenRAGE (.c / .cs)."""
     head = text[:8192]
     if RE_SIXNG_FUNC.search(head) or "native 0x" in head or "enter.w args=" in head or "enter args=" in head:
         return "sixng"
-    if suffix.lower() == ".c" or ("goto L_" in head and "func_" in head):
+    if suffix.lower() in (".c", ".cs") or ("goto L_" in head and "func_" in head):
         return "openrage"
     if "_0x4B2BD70BFA29E6A0" in text or "TRIGGER_MUSIC_EVENT" in text or "func_" in head:
         return "spark"
@@ -563,11 +563,11 @@ def scan_script_folder(
                 except ValueError:
                     pass
 
-    # Collect candidate script files (.txt, .zscript, .c)
+    # Collect candidate script files (.txt, .zscript, .c, .cs)
     candidates = sorted(
         p for p in root.iterdir()
         if p.is_file()
-        and p.suffix.lower() in (".txt", ".zscript", ".c")
+        and p.suffix.lower() in (".txt", ".zscript", ".c", ".cs")
         and p.name.lower() != "_summary.txt"
     )
 
