@@ -1,0 +1,36 @@
+# Credits & Acknowledgments
+
+**AWC-Tool & AWC-Radio (.NET Cross-Platform Desktop Suite — v1.0.0)**
+
+This project is a cross-platform C# / .NET 11 + Avalonia UI + SoundFlow desktop suite built as a fork and continuation of the upstream Python project.
+
+---
+
+## Upstream Project
+
+- **[Albotterin/AWC_from_RPF9_Extractor](https://github.com/Albotterin/AWC_from_RPF9_Extractor)**
+  Original AWC-Tool and AWC-Radio implementation, RPF9/AWC binary container analysis, Ogg Opus remuxing, game audio config & score parsing, deterministic UTC radio programme engine, and `AWCPACK1` pack format.
+
+## Format & Research Acknowledgments
+
+- **Leonida Project (ItsNotRexed)** — Audio config layout notes and `ttdb_ui.ttpf` UI texture pool documentation.
+- **SixFM (jaylikesbunda)** — Inspiration and insight into the game's radio programme and transition rule tables.
+
+## Open-Source Libraries & Technologies (.NET Cross-Platform Suite)
+
+| Component | License | Role |
+| :--- | :--- | :--- |
+| **[.NET 11](https://dotnet.microsoft.com/)** | MIT | Cross-platform runtime (Windows, macOS, Linux) |
+| **[Avalonia UI](https://avaloniaui.net/)** (`12.2.1`) | MIT | Cross-platform desktop UI framework, Fluent Theme, Inter Font, DataGrid |
+| **[SoundFlow](https://github.com/LSXPrime/SoundFlow)** (`1.4.2`) & **miniaudio** | MIT | Native in-process audio engine (WASAPI, CoreAudio, PipeWire/PulseAudio/ALSA) |
+| **[Concentus](https://github.com/lostromb/concentus)** (`2.2.3`) | BSD-3 | Pure managed in-process Opus decoder |
+| **[BCnEncoder.Net](https://github.com/Nominom/BCnEncoder.NET)** (`2.3.0`) | MIT | BC1/BC7 station logo texture decoding |
+| **[CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet)** (`8.4.2`) | MIT | MVVM source generators |
+| **[xUnit.net](https://xunit.net/)** (`2.9.3`) | Apache-2.0 | Unit testing framework |
+| **[FFmpeg](https://ffmpeg.org/)** *(optional external)* | LGPL / GPL | Optional FLAC/MP3 conversion & cover-art muxing |
+
+## License & Legal Notice
+
+- The source code in this repository is licensed under the **MIT License** (see [LICENSE](LICENSE)).
+- This repository contains **only source code and documentation** — no game files, archives, logos, or audio are included or distributed.
+- Not affiliated with, endorsed by, or connected to Rockstar Games, Take-Two Interactive, or any other publisher.

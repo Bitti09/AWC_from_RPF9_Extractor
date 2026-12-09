@@ -1,0 +1,499 @@
+using System.Text;
+using System.Text.Json;
+using Awc.Core.Metadata;
+using Awc.Core.Storage;
+
+namespace Awc.Core.Score;
+
+/// <summary>
+/// One placed clip entry inside a <see cref="ScorePart"/> (exact 1:1 port of <c>score.json</c> <c>parts[].clips[]</c>).
+/// </summary>
+public sealed class ScoreClip
+{
+    public long Pos { get; set; }
+    public long Size { get; set; }
+    public long Frames { get; set; }
+    public int Channels { get; set; } = 2;
+    public bool IsLoop { get; set; }
+    public string StemName { get; set; } = string.Empty;
+    public double FromSeconds { get; set; }
+    public double UntilSeconds { get; set; }
+    public int FadeInMs { get; set; }
+    public int FadeOutMs { get; set; }
+    public uint StreamId { get; set; }
+    public int? StreamNumber { get; set; }
+    public long? BankAt { get; set; }
+    public uint? BankHash { get; set; }
+    public short Headroom { get; set; }
+}
+
+public sealed class ScorePart
+{
+    public double DurationSeconds { get; set; }
+    public List<ScoreClip> Clips { get; set; } = [];
+}
+
+public sealed record PlacedScoreClip(double BeginSeconds, double LengthSeconds, ScoreClip Clip);
+
+/// <summary>
+/// A single audio stem/layer belonging to an interactive Score piece.
+/// </summary>
+public sealed class ScoreStemInfo
+{
+    public int? Number { get; set; }
+    public string StreamIdHex { get; set; } = string.Empty;
+    public string StemName { get; set; } = string.Empty;
+    public int Channels { get; set; } = 2;
+    public string ChannelsLabel => Channels == 1 ? "Mono" : "Stereo";
+    public double DurationSeconds { get; set; }
+    public string DurationText
+    {
+        get
+        {
+            int s = Math.Max(0, (int)Math.Round(DurationSeconds));
+            return $"{s / 60}:{s % 60:D2}";
+        }
+    }
+    public string BankName { get; set; } = string.Empty;
+    public string BankHash { get; set; } = string.Empty;
+    public long BaseOffset { get; set; }
+    public long Length { get; set; }
+    public int StreamIndex { get; set; }
+    public bool IsRawBankStream { get; set; }
+    public short Headroom { get; set; }
+}
+
+/// <summary>
+/// An interactive Score piece (Open world, Missions, Compounds, Activities, Music in places, or Menu &amp; loading screens).
+/// </summary>
+public sealed class ScorePiece
+{
+    public string Id { get; set; } = string.Empty;
+    public string Group { get; set; } = "open_world";
+    public string Subgroup { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public double DurationSeconds { get; set; }
+    public string DurationText
+    {
+        get
+        {
+            int s = Math.Max(0, (int)Math.Round(DurationSeconds));
+            return $"{s / 60}:{s % 60:D2}";
+        }
+    }
+    public double Bpm { get; set; }
+    public int PartCount { get; set; }
+    public bool IsDirectCopy { get; set; }
+    public List<ScorePart> Parts { get; set; } = [];
+    public List<ScoreStemInfo> Stems { get; set; } = [];
+}
+
+public sealed class ScoreCacheDocument
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public string ArchivePath { get; set; } = string.Empty;
+    public List<ScorePiece> Pieces { get; set; } = [];
+}
+
+/// <summary>
+/// Port of <c>extractor/awc_score.py</c>: Score piece cache loading (both new .NET schema and legacy Python <c>score.json</c>),
+/// CSV name export, and Audacity label/project helpers.
+/// </summary>
+public static class ScoreEngine
+{
+    public static readonly string[] Groups = ["open_world", "missions", "compounds", "activities", "places", "menu"];
+
+    public static ScoreCacheDocument LoadCache(AppPaths? paths = null)
+    {
+        paths ??= AppPaths.Default;
+        if (!File.Exists(paths.ScoreCacheFile))
+        {
+            return new ScoreCacheDocument();
+        }
+
+        try
+        {
+            string json = File.ReadAllText(paths.ScoreCacheFile);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            // If it already has schemaVersion, deserialize directly
+            if (root.TryGetProperty("schemaVersion", out _))
+            {
+                return JsonSerializer.Deserialize<ScoreCacheDocument>(json, NextJson.Options) ?? new ScoreCacheDocument();
+            }
+
+            // Otherwise parse legacy Python score.json schema seamlessly
+            var result = new ScoreCacheDocument
+            {
+                ArchivePath = root.TryGetProperty("path", out var p) ? (p.GetString() ?? string.Empty) : string.Empty,
+            };
+
+            if (root.TryGetProperty("pieces", out var piecesEl) && piecesEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in piecesEl.EnumerateArray())
+                {
+                    var piece = new ScorePiece
+                    {
+                        Id = GetStr(el, "id"),
+                        Group = GetStr(el, "group", "open_world"),
+                        Subgroup = GetStr(el, "sub"),
+                        Title = GetStr(el, "title"),
+                        Name = GetStr(el, "name"),
+                        DurationSeconds = GetDouble(el, "sec"),
+                        Bpm = GetDouble(el, "bpm"),
+                        IsDirectCopy = el.TryGetProperty("copy", out var cp) && cp.ValueKind == JsonValueKind.Array && cp.GetArrayLength() > 0,
+                    };
+
+                    if (el.TryGetProperty("parts", out var partsEl) && partsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        piece.PartCount = partsEl.GetArrayLength();
+                        var seenPos = new HashSet<long>();
+                        foreach (var partEl in partsEl.EnumerateArray())
+                        {
+                            var part = new ScorePart
+                            {
+                                DurationSeconds = GetDouble(partEl, "sec"),
+                            };
+                            if (partEl.TryGetProperty("clips", out var clipsEl) && clipsEl.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var clipEl in clipsEl.EnumerateArray())
+                                {
+                                    if (clipEl.ValueKind != JsonValueKind.Array || clipEl.GetArrayLength() < 6) continue;
+                                    long pos = GetArrInt64(clipEl, 0);
+                                    long size = GetArrInt64(clipEl, 1);
+                                    long frames = GetArrInt64(clipEl, 2);
+                                    int ch = Math.Max(1, (int)GetArrInt64(clipEl, 3, 2));
+                                    bool isLoop = GetArrBool(clipEl, 4);
+                                    string stemName = GetArrStr(clipEl, 5, "STEM");
+                                    double fromSec = GetArrDouble(clipEl, 6);
+                                    double untilSec = GetArrDouble(clipEl, 7);
+                                    int fadeInMs = (int)GetArrInt64(clipEl, 8);
+                                    int fadeOutMs = (int)GetArrInt64(clipEl, 9);
+                                    uint? sid = clipEl.GetArrayLength() > 10 && clipEl[10].ValueKind == JsonValueKind.Number ? (uint)clipEl[10].GetInt64() : null;
+                                    int? snum = clipEl.GetArrayLength() > 11 && clipEl[11].ValueKind == JsonValueKind.Number ? clipEl[11].GetInt32() : null;
+                                    long? bankAt = clipEl.GetArrayLength() > 12 && clipEl[12].ValueKind == JsonValueKind.Number ? clipEl[12].GetInt64() : null;
+                                    uint? bankHash = clipEl.GetArrayLength() > 13 && clipEl[13].ValueKind == JsonValueKind.Number ? (uint)clipEl[13].GetInt64() : null;
+                                    int hrRaw = clipEl.GetArrayLength() > 14 && clipEl[14].ValueKind == JsonValueKind.Number ? clipEl[14].GetInt32() : 0;
+                                    if (hrRaw >= 32768) hrRaw -= 65536;
+                                    short hr = (short)Math.Clamp(hrRaw, short.MinValue, short.MaxValue);
+
+                                    var sc = new ScoreClip
+                                    {
+                                        Pos = pos,
+                                        Size = size,
+                                        Frames = frames,
+                                        Channels = ch,
+                                        IsLoop = isLoop,
+                                        StemName = string.IsNullOrWhiteSpace(stemName) ? "STEM" : stemName,
+                                        FromSeconds = fromSec,
+                                        UntilSeconds = untilSec,
+                                        FadeInMs = fadeInMs,
+                                        FadeOutMs = fadeOutMs,
+                                        StreamId = sid ?? 0,
+                                        StreamNumber = snum,
+                                        BankAt = bankAt,
+                                        BankHash = bankHash,
+                                        Headroom = hr,
+                                    };
+                                    part.Clips.Add(sc);
+
+                                    // Exact 1:1 match of awc_score.py::piece_streams()
+                                    if (seenPos.Add(pos))
+                                    {
+                                        piece.Stems.Add(new ScoreStemInfo
+                                        {
+                                            Number = snum,
+                                            StreamIdHex = sid.HasValue ? $"{sid.Value:X8}" : string.Empty,
+                                            StemName = sc.StemName,
+                                            Channels = ch,
+                                            DurationSeconds = frames > 0 ? frames / 48000.0 : part.DurationSeconds,
+                                            BankName = bankAt.HasValue ? $"0x{bankAt.Value:X}" : $"0x{pos:X}",
+                                            BankHash = bankHash.HasValue ? $"{bankHash.Value:X8}" : string.Empty,
+                                            BaseOffset = pos,
+                                            Length = size,
+                                            StreamIndex = 0,
+                                            IsRawBankStream = true,
+                                            Headroom = hr,
+                                        });
+                                    }
+                                }
+                            }
+                            piece.Parts.Add(part);
+                        }
+                    }
+
+                    if (el.TryGetProperty("copy", out var copyEl) && copyEl.ValueKind == JsonValueKind.Array && copyEl.GetArrayLength() > 0)
+                    {
+                        ParseCopyField(copyEl, piece);
+                    }
+
+                    result.Pieces.Add(piece);
+                }
+            }
+
+            return result;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[ScoreEngine.LoadCache] Failed to parse '{paths.ScoreCacheFile}': {ex}");
+            return new ScoreCacheDocument();
+        }
+    }
+
+    private static void ParseCopyField(JsonElement copyEl, ScorePiece piece)
+    {
+        // Legacy Python score.json stores "copy" as a 2-tuple: [awc_item_dict, stream_index_or_int_list]
+        // where awc_item_dict has { "name", "base", "length", "streams": [{ "i", "id", "ch", "sec" }, ...] }.
+        var first = copyEl[0];
+        if (first.ValueKind == JsonValueKind.Object && first.TryGetProperty("streams", out var streamsEl) && streamsEl.ValueKind == JsonValueKind.Array)
+        {
+            string bankName = GetStr(first, "name");
+            long baseOffset = (long)GetDouble(first, "base");
+            long length = (long)GetDouble(first, "length");
+
+            var wantedIndices = new HashSet<int>();
+            if (copyEl.GetArrayLength() >= 2)
+            {
+                var idxEl = copyEl[1];
+                if (idxEl.ValueKind == JsonValueKind.Number && idxEl.TryGetInt32(out int singleIdx))
+                {
+                    wantedIndices.Add(singleIdx);
+                }
+                else if (idxEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var n in idxEl.EnumerateArray())
+                    {
+                        if (n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out int i))
+                        {
+                            wantedIndices.Add(i);
+                        }
+                    }
+                }
+            }
+
+            int stemNum = 0;
+            foreach (var st in streamsEl.EnumerateArray())
+            {
+                if (st.ValueKind != JsonValueKind.Object) continue;
+                int sIdx = (int)GetDouble(st, "i", stemNum);
+                if (wantedIndices.Count > 0 && !wantedIndices.Contains(sIdx)) continue;
+
+                uint sid = (uint)(long)GetDouble(st, "id");
+                stemNum++;
+                piece.Stems.Add(new ScoreStemInfo
+                {
+                    Number = stemNum,
+                    StreamIdHex = sid > 0 ? $"{sid:X8}" : string.Empty,
+                    StemName = wantedIndices.Count > 1 ? $"Layer {stemNum}" : (string.IsNullOrEmpty(piece.Title) ? $"Stream {sIdx}" : piece.Title),
+                    Channels = Math.Max(1, (int)GetDouble(st, "ch", 2)),
+                    DurationSeconds = GetDouble(st, "sec", piece.DurationSeconds),
+                    BankName = bankName,
+                    BaseOffset = baseOffset,
+                    Length = length,
+                    StreamIndex = sIdx,
+                });
+            }
+            if (piece.PartCount == 0 && piece.Stems.Count > 0)
+            {
+                piece.PartCount = 1;
+            }
+            return;
+        }
+
+        // Fallback: array of stem objects
+        int idx = 0;
+        foreach (var c in copyEl.EnumerateArray())
+        {
+            if (c.ValueKind != JsonValueKind.Object) continue;
+            piece.Stems.Add(new ScoreStemInfo
+            {
+                Number = idx + 1,
+                StreamIdHex = GetStr(c, "sid"),
+                StemName = GetStr(c, "stem", $"Layer {idx + 1}"),
+                Channels = (int)GetDouble(c, "ch", 2),
+                DurationSeconds = GetDouble(c, "sec", piece.DurationSeconds),
+                BankName = GetStr(c, "name"),
+                BaseOffset = (long)GetDouble(c, "base"),
+                Length = (long)GetDouble(c, "len"),
+                StreamIndex = (int)GetDouble(c, "idx"),
+            });
+            idx++;
+        }
+    }
+
+    public static void SaveCache(ScoreCacheDocument cache, AppPaths? paths = null)
+    {
+        paths ??= AppPaths.Default;
+        NextJson.Save(paths.ScoreCacheFile, cache);
+    }
+
+    public static void ExportNamesCsv(
+        IEnumerable<ScorePiece> pieces,
+        string archiveName,
+        NameStore? nameStore,
+        string outputCsvPath)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("id;group;sub;title;original_name;imported_name;file;duration;bpm;streams;stream_ids");
+        foreach (var p in pieces)
+        {
+            string imported = ResolveImportedName(p, nameStore);
+            string stems = string.Join(", ", p.Stems.Select(s => s.StemName).Where(s => !string.IsNullOrEmpty(s)).Distinct());
+            string sids = string.Join(", ", p.Stems.Select(s => s.StreamIdHex).Where(s => !string.IsNullOrEmpty(s)).Distinct());
+            int totalSec = (int)Math.Round(p.DurationSeconds);
+            string dur = $"{totalSec / 60}:{totalSec % 60:D2}";
+            string bpm = p.Bpm > 0 ? $"{p.Bpm:G}" : string.Empty;
+            sb.AppendLine(string.Join(';', new[]
+            {
+                EscapeCsv(p.Id), EscapeCsv(p.Group), EscapeCsv(p.Subgroup), EscapeCsv(p.Title),
+                EscapeCsv(p.Name), EscapeCsv(imported), EscapeCsv(archiveName), dur, bpm,
+                EscapeCsv(stems), EscapeCsv(sids),
+            }));
+        }
+
+        File.WriteAllText(outputCsvPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+    }
+
+    public static string ResolveImportedName(ScorePiece piece, NameStore? store)
+    {
+        if (store is null || store.Tracks.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (piece.IsDirectCopy)
+        {
+            foreach (var s in piece.Stems)
+            {
+                if (uint.TryParse(s.StreamIdHex, System.Globalization.NumberStyles.HexNumber, null, out uint sid))
+                {
+                    var rec = store.Get(sid);
+                    if (rec is not null && (!string.IsNullOrEmpty(rec.Title) || !string.IsNullOrEmpty(rec.Artist)))
+                    {
+                        return string.IsNullOrEmpty(rec.Artist) ? rec.Title : $"{rec.Artist} – {rec.Title}";
+                    }
+                }
+            }
+        }
+
+        var names = new List<string>();
+        foreach (var s in piece.Stems)
+        {
+            if (!string.IsNullOrEmpty(s.BankHash) && store.Tracks.TryGetValue(s.BankHash, out var rec) && !string.IsNullOrEmpty(rec.Title))
+            {
+                if (!names.Contains(rec.Title))
+                {
+                    names.Add(rec.Title);
+                }
+            }
+        }
+        return string.Join(", ", names);
+    }
+
+    /// <summary>
+    /// Exact 1:1 port of <c>extractor/awc_score.py::timeline(parts)</c>:
+    /// places every clip across sequential sections and coalesces contiguous identical looping clips
+    /// across section boundaries so polymetric loops never reset to sample 0.
+    /// </summary>
+    public static (List<PlacedScoreClip> Placed, double TotalSeconds) BuildTimeline(IReadOnlyList<ScorePart> parts)
+    {
+        const double rate = 48000.0;
+        var starts = new double[parts.Count + 1];
+        for (int i = 0; i < parts.Count; i++)
+        {
+            starts[i + 1] = starts[i] + parts[i].DurationSeconds;
+        }
+
+        var raw = new List<PlacedScoreClip>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            foreach (var c in part.Clips)
+            {
+                double begin = starts[i] + c.FromSeconds;
+                double length;
+                if (c.IsLoop)
+                {
+                    double cap = c.UntilSeconds > 0 ? Math.Min(c.UntilSeconds, part.DurationSeconds) : part.DurationSeconds;
+                    length = starts[i] + cap - begin;
+                }
+                else
+                {
+                    length = c.Frames / rate;
+                    if (c.UntilSeconds > 0)
+                    {
+                        length = Math.Min(length, c.UntilSeconds - c.FromSeconds);
+                    }
+                    for (int j = i + 1; j < parts.Count; j++)
+                    {
+                        var nextOnStem = parts[j].Clips.FirstOrDefault(nc => nc.StemName == c.StemName);
+                        if (nextOnStem is not null)
+                        {
+                            double later = starts[j] + nextOnStem.FromSeconds;
+                            length = Math.Min(length, later - begin);
+                            break;
+                        }
+                    }
+                }
+
+                if (length > 0.001 && c.Frames > 0)
+                {
+                    raw.Add(new PlacedScoreClip(begin, length, c));
+                }
+            }
+        }
+
+        // Coalesce contiguous identical looping clips on the same stem across section boundaries
+        var merged = new List<PlacedScoreClip>();
+        var lastLoop = new Dictionary<(string Stem, long Pos), int>();
+        foreach (var item in raw)
+        {
+            if (item.Clip.IsLoop)
+            {
+                var key = (item.Clip.StemName, item.Clip.Pos);
+                if (lastLoop.TryGetValue(key, out int idx))
+                {
+                    var prev = merged[idx];
+                    if (Math.Abs((prev.BeginSeconds + prev.LengthSeconds) - item.BeginSeconds) < 0.01)
+                    {
+                        merged[idx] = prev with { LengthSeconds = (item.BeginSeconds + item.LengthSeconds) - prev.BeginSeconds };
+                        continue;
+                    }
+                }
+                lastLoop[key] = merged.Count;
+            }
+            merged.Add(item);
+        }
+
+        double total = merged.Count == 0 ? 0.0 : merged.Max(m => m.BeginSeconds + m.LengthSeconds);
+        return (merged, total);
+    }
+
+    private static string EscapeCsv(string s) =>
+        s.Contains(';') || s.Contains('"') || s.Contains('\n') ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+
+    private static long GetArrInt64(JsonElement arr, int idx, long fallback = 0) =>
+        idx < arr.GetArrayLength() && arr[idx].ValueKind == JsonValueKind.Number && arr[idx].TryGetInt64(out long v) ? v : fallback;
+
+    private static double GetArrDouble(JsonElement arr, int idx, double fallback = 0.0) =>
+        idx < arr.GetArrayLength() && arr[idx].ValueKind == JsonValueKind.Number && arr[idx].TryGetDouble(out double v) ? v : fallback;
+
+    private static bool GetArrBool(JsonElement arr, int idx) =>
+        idx < arr.GetArrayLength() && (arr[idx].ValueKind == JsonValueKind.True ||
+            (arr[idx].ValueKind == JsonValueKind.Number && arr[idx].TryGetInt64(out long v) && v != 0));
+
+    private static string GetArrStr(JsonElement arr, int idx, string fallback = "") =>
+        idx < arr.GetArrayLength() && arr[idx].ValueKind == JsonValueKind.String ? (arr[idx].GetString() ?? fallback) : fallback;
+
+    private static string GetStr(JsonElement el, string prop, string fallback = "") =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+            ? (v.GetString() ?? fallback)
+            : fallback;
+
+    private static double GetDouble(JsonElement el, string prop, double fallback = 0.0) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double d)
+            ? d
+            : fallback;
+}

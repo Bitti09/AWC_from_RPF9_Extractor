@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>Awc.Radio.App</RootNamespace>
+    <ApplicationTitle>AWC-Radio</ApplicationTitle>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Awc.Core\Awc.Core.csproj" />
+    <ProjectReference Include="..\Awc.Radio.Engine\Awc.Radio.Engine.csproj" />
+    <ProjectReference Include="..\Awc.Audio\Awc.Audio.csproj" />
+    <ProjectReference Include="..\Awc.UI.Common\Awc.UI.Common.csproj" />
+    <PackageReference Include="Avalonia.Desktop" />
+  </ItemGroup>
+</Project>

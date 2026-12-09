@@ -1,0 +1,174 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Awc.Tool.App.ViewModels"
+        x:Class="Awc.Tool.App.ToolSettingsWindow"
+        x:DataType="vm:ToolMainViewModel"
+        Title="AWC-Tool — Settings"
+        Icon="avares://Awc.UI.Common/Assets/app-icon.png"
+        Width="740"
+        Height="680"
+        MinWidth="580"
+        MinHeight="540"
+        WindowStartupLocation="CenterOwner">
+
+  <DockPanel Margin="18">
+    <!-- Clean Footer -->
+    <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+      <TextBlock Text="{Binding AppVersionLabel}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+      <Button Grid.Column="1" Classes="accent" Content="{Binding Loc[btn_close]}" Click="OnCloseClick" Width="96" />
+    </Grid>
+
+    <TabControl>
+      <!-- Tab 1: General -->
+      <TabItem Header="General">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
+          <StackPanel Spacing="14">
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="SCANNING &amp; EXPORT" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" />
+                <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" />
+                <CheckBox Content="Verbose diagnostic logging" IsChecked="{Binding VerboseLogging}" />
+
+                <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                  <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
+                  <Button Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
+                </WrapPanel>
+                <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="AUDIO OUTPUT (SOUNDFLOW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <Grid ColumnDefinitions="130,*">
+                  <TextBlock Text="Playback Device" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" HorizontalAlignment="Stretch" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="APPEARANCE &amp; LANGUAGE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <Grid ColumnDefinitions="130,Auto,20,Auto">
+                  <TextBlock Text="{Binding Loc[lang_label]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" Width="90" />
+                  <Button Grid.Column="3" Content="{Binding Loc[theme_label]}" Command="{Binding ToggleThemeCommand}" />
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- Tab 2: Live Diagnostic Log -->
+      <TabItem Header="Log">
+        <Border Classes="card" Margin="0,10,0,0">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
+              <Button Content="Open Log File" Command="{Binding OpenLogFileCommand}" />
+              <Button Content="Clear Log" Command="{Binding ClearLogCommand}" />
+              <CheckBox Content="Verbose" IsChecked="{Binding VerboseLogging}" VerticalAlignment="Center" Margin="8,0,0,0" />
+            </StackPanel>
+            <TextBox Text="{Binding LogText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="Consolas,Monospace" FontSize="11.5"
+                     Background="{StaticResource VcNightBrush}" Foreground="{StaticResource VcTextBrush}" />
+          </DockPanel>
+        </Border>
+      </TabItem>
+
+      <!-- Tab 3: Audio Debug -->
+      <TabItem Header="Audio Debug">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
+          <StackPanel Spacing="14">
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Text="LIVE OUTPUT METERS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <Grid ColumnDefinitions="24,*,170">
+                  <TextBlock Text="L" FontWeight="Bold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakLeft}" Height="10"
+                               Foreground="{StaticResource VcSunBrush}" Margin="6,0,10,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterLeftText}" FontFamily="Consolas,Monospace" FontSize="11"
+                             HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <Grid ColumnDefinitions="24,*,170">
+                  <TextBlock Text="R" FontWeight="Bold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakRight}" Height="10"
+                               Foreground="{StaticResource VcSunBrush}" Margin="6,0,10,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterRightText}" FontFamily="Consolas,Monospace" FontSize="11"
+                             HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Text="CURRENT RENDER PIPELINE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <ItemsControl ItemsSource="{Binding DebugPipelineRows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="155,*" Margin="0,0,0,5">
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                        <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace"
+                                             Foreground="{StaticResource VcTextBrush}" HorizontalAlignment="Right" TextWrapping="Wrap" Margin="8,0,4,0" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Text="ACTIVE AUDIO DEVICE CAPABILITIES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="{Binding DebugDeviceHeader}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource VcTextBrush}" />
+                <DataGrid ItemsSource="{Binding DebugSupportedFormats}" IsReadOnly="True" AutoGenerateColumns="False"
+                          GridLinesVisibility="Horizontal" Height="150">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Sample Format" Binding="{Binding Format}" Width="1.2*" MinWidth="100" />
+                    <DataGridTextColumn Header="Channels" Binding="{Binding Channels}" Width="Auto" MinWidth="85" />
+                    <DataGridTextColumn Header="Sample Rate (Hz)" Binding="{Binding SampleRate}" Width="1.2*" MinWidth="120" />
+                    <DataGridTextColumn Header="Flags" Binding="{Binding Flags, StringFormat=0x{0:X}}" Width="Auto" MinWidth="75" />
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- Tab 4: Version & Credits -->
+      <TabItem Header="Version">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
+          <StackPanel Spacing="14">
+            <Border Classes="card">
+              <Grid ColumnDefinitions="76,*">
+                <Border Width="64" Height="64" CornerRadius="14" ClipToBounds="True" Background="{StaticResource VcNightBrush}" VerticalAlignment="Center">
+                  <Image Source="avares://Awc.UI.Common/Assets/app-icon.png" Stretch="UniformToFill" />
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4" Margin="8,0,0,0">
+                  <TextBlock Text="AWC-Tool — Cross-Platform .NET Suite" FontSize="17" FontWeight="Bold" Foreground="{StaticResource VcTextBrush}" />
+                  <TextBlock Text="{Binding AppVersionLabel}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
+                  <TextBlock Text="{Binding RuntimeInfoLabel}" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="UPSTREAM ACKNOWLEDGMENT &amp; CREDITS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="Built on top of and inspired by the upstream open-source project Albotterin/AWC_from_RPF9_Extractor, with research notes from the Leonida project (ItsNotRexed) and SixFM (jaylikesbunda)."
+                           TextWrapping="Wrap" Foreground="{StaticResource VcTextBrush}" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="accent" Content="Open CREDITS.md" Command="{Binding OpenCreditsFileCommand}" Margin="0,0,8,6" />
+                  <Button Content="Open Upstream Repository" Command="{Binding OpenUpstreamRepoCommand}" Margin="0,0,0,6" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

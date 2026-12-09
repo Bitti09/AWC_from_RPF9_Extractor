@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Awc.Core/Awc.Core.csproj" />
+    <Project Path="src/Awc.Radio.Engine/Awc.Radio.Engine.csproj" />
+    <Project Path="src/Awc.Audio/Awc.Audio.csproj" />
+    <Project Path="src/Awc.UI.Common/Awc.UI.Common.csproj" />
+    <Project Path="src/Awc.Tool.App/Awc.Tool.App.csproj" />
+    <Project Path="src/Awc.Radio.App/Awc.Radio.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Awc.Tests/Awc.Tests.csproj" />
+  </Folder>
+</Solution>

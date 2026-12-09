@@ -1,0 +1,289 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Awc.Radio.App.ViewModels"
+        x:Class="Awc.Radio.App.MainWindow"
+        x:DataType="vm:RadioMainViewModel"
+        Title="{Binding Loc[app_radio_title]}"
+        Icon="avares://Awc.UI.Common/Assets/app-icon.png"
+        Width="1360"
+        Height="860"
+        MinWidth="1040"
+        MinHeight="680"
+        KeyDown="OnWindowKeyDown">
+
+  <DockPanel Margin="16,14">
+    <!-- Modern Sleek Top Header Bar -->
+    <Border DockPanel.Dock="Top" Classes="card" Padding="14,10" Margin="0,0,0,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <!-- Brand + UTC Clock Pill -->
+        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <TextBlock Text="AWC RADIO" FontSize="18" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" VerticalAlignment="Center" />
+          <Border Background="{StaticResource VcRaisedBrush}" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
+            <TextBlock Text="{Binding UtcClockDisplay}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+          </Border>
+        </StackPanel>
+
+        <!-- Clean Minimal Header Controls (all config moved to Settings dialog!) -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Content="{Binding Loc[radio_info_drawer]}" Command="{Binding ToggleInfoDrawerCommand}" />
+          <Button Content="⚙ Settings" Click="OnOpenSettingsClick" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Floating Bottom Player Bar -->
+    <Border DockPanel.Dock="Bottom" Classes="card" Padding="16,10" Margin="0,12,0,0">
+      <StackPanel Spacing="6">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto,120">
+          <Button Classes="accent" Content="{Binding PlayButtonLabel}" Command="{Binding TogglePlayPauseCommand}" Width="104" Margin="0,0,10,0" />
+          <Button Grid.Column="1" Content="{Binding TimeDisplay}" Command="{Binding CycleTimeDisplayModeCommand}"
+                  Background="Transparent" BorderThickness="0" Padding="8,4" Margin="0,0,10,0"
+                  FontFamily="Consolas,Monospace" Foreground="{StaticResource VcMutedBrush}"
+                  ToolTip.Tip="Click to switch elapsed / remaining" VerticalAlignment="Center" />
+          <Slider x:Name="SeekSlider" Grid.Column="2" Minimum="0" Maximum="{Binding SeekMaximum}" Value="{Binding SeekPosition}"
+                  VerticalAlignment="Center" />
+          <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_volume]}" VerticalAlignment="Center" Margin="14,0,8,0"
+                     Foreground="{StaticResource VcMutedBrush}" />
+          <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Volume}" VerticalAlignment="Center" />
+        </Grid>
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="{Binding PlayerStatusPrefix}" FontSize="12" FontWeight="SemiBold"
+                       Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding PlayerNowPlaying}" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{StaticResource VcSunBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{StaticResource VcMutedBrush}"
+                       VerticalAlignment="Center" Margin="8,0,0,0" />
+          </StackPanel>
+          <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding ProgressValue}" Width="220" Height="6"
+                       Foreground="{StaticResource VcSunBrush}" Margin="12,0,0,0" IsVisible="{Binding IsBusy}" />
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <!-- Slide-in Metadata Drawer (Right) -->
+    <Border DockPanel.Dock="Right" Classes="card" Width="320" Margin="12,0,0,0" IsVisible="{Binding IsInfoDrawerOpen}">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+          <TextBlock Text="Metadata &amp; Schedule" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource VcSunBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Content="✕" Command="{Binding ToggleInfoDrawerCommand}" Padding="8,4" />
+        </Grid>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <!-- Now Playing Metadata Card -->
+            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="NOW PLAYING" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <ItemsControl ItemsSource="{Binding DrawerTrackRows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Margin="0,0,0,8" Spacing="2">
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" />
+                        <SelectableTextBlock Text="{Binding Value}" FontSize="13" FontWeight="Medium" Foreground="{StaticResource VcTextBrush}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- Audio & Mixing Metadata Card -->
+            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="AUDIO &amp; MIXING" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <ItemsControl ItemsSource="{Binding DrawerMixingRows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="115,*" Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                        <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace"
+                                             Foreground="{StaticResource VcTextBrush}" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- Archive Source Card -->
+            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="ARCHIVE SOURCE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <SelectableTextBlock Text="{Binding DrawerArchivePath}" FontSize="11" FontFamily="Consolas,Monospace"
+                                     Foreground="{StaticResource VcMutedBrush}" TextWrapping="WrapWithOverflow" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <!-- Main 4-Tab Vice City Radio Suite -->
+    <TabControl SelectedIndex="{Binding SelectedTabIndex}">
+      <!-- Tab 1: Live Radio -->
+      <TabItem Header="{Binding Loc[radio_tab_live]}">
+        <Grid ColumnDefinitions="280,14,*" Margin="0,10,0,0">
+          <!-- Station Rail Card -->
+          <Border Classes="card" Padding="8">
+            <ListBox ItemsSource="{Binding Stations}" SelectedItem="{Binding SelectedStation}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Border Width="38" Height="38" CornerRadius="8" ClipToBounds="True" Background="{StaticResource VcNightBrush}">
+                      <Image Source="{Binding Logo}" Stretch="UniformToFill" />
+                    </Border>
+                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding TrackCount, StringFormat={}{0} tracks}" FontSize="11" Foreground="{StaticResource VcMutedBrush}" />
+                    </StackPanel>
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+
+          <!-- Hero Gradient Banner + Live EPG Card -->
+          <DockPanel Grid.Column="2">
+            <Border DockPanel.Dock="Top" Height="248" CornerRadius="16" Padding="26" Margin="0,0,0,14"
+                    Background="{Binding BannerBackground}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1">
+              <Grid ColumnDefinitions="184,*">
+                <Border Width="160" Height="160" CornerRadius="18" ClipToBounds="True" Background="#33000000" VerticalAlignment="Center">
+                  <Image Source="{Binding BannerLogo}" Stretch="UniformToFill" />
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" Margin="14,0,0,0">
+                  <Border Background="{StaticResource VcSunBrush}" CornerRadius="10" Padding="10,3" HorizontalAlignment="Left">
+                    <TextBlock Text="LIVE ON AIR" FontSize="11" FontWeight="Bold" Foreground="#15122A" />
+                  </Border>
+                  <TextBlock Text="{Binding NowPlayingTitle}" FontSize="28" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding NowPlayingArtist}" FontSize="18" Foreground="#E2E8F0" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding NowPlayingMeta}" FontSize="13" Foreground="#CBD5E1" />
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Border Classes="card">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="{Binding Loc[radio_epg]}" FontWeight="SemiBold" FontSize="14"
+                           Foreground="{StaticResource VcSunBrush}" Margin="0,0,0,8" />
+                <DataGrid ItemsSource="{Binding LiveEpg}" IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="" Binding="{Binding ActiveGlyph}" Width="Auto" MinWidth="28" />
+                    <DataGridTextColumn Header="Time" Binding="{Binding LocalStartTime, StringFormat={}{0:HH:mm:ss}}" Width="Auto" MinWidth="85" />
+                    <DataGridTextColumn Header="Type" Binding="{Binding Kind}" Width="Auto" MinWidth="75" />
+                    <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="2*" MinWidth="180" />
+                    <DataGridTextColumn Header="Artist" Binding="{Binding Artist}" Width="1.4*" MinWidth="140" />
+                    <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" SortMemberPath="DurationSeconds" Width="Auto" MinWidth="80" />
+                  </DataGrid.Columns>
+                </DataGrid>
+              </DockPanel>
+            </Border>
+          </DockPanel>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 2: On-Demand Music -->
+      <TabItem Header="{Binding Loc[radio_tab_ondemand]}">
+        <Grid ColumnDefinitions="260,14,*" Margin="0,10,0,0">
+          <Border Classes="card" Padding="8">
+            <ListBox ItemsSource="{Binding OnDemandPlaylists}" SelectedItem="{Binding SelectedPlaylist}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Name}" Padding="6,6" FontWeight="Medium" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+
+          <Border Grid.Column="2" Classes="card">
+            <DockPanel>
+              <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
+                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding OnDemandSearch}" Width="280" Margin="0,0,12,0" />
+                <CheckBox Content="{Binding Loc[radio_shuffle]}" IsChecked="{Binding ShuffleEnabled}" Margin="0,0,12,0" />
+                <CheckBox Content="{Binding Loc[radio_repeat]}" IsChecked="{Binding RepeatEnabled}" Margin="0,0,12,0" />
+                <Button Command="{Binding PreviousOnDemandTrackCommand}" Margin="0,0,6,0" ToolTip.Tip="Previous track" Padding="10,6">
+                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                </Button>
+                <Button Command="{Binding NextOnDemandTrackCommand}" ToolTip.Tip="Next track" Padding="10,6">
+                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                </Button>
+              </WrapPanel>
+
+              <DataGrid ItemsSource="{Binding OnDemandTracks}"
+                        SelectedItem="{Binding SelectedOnDemandTrack}"
+                        IsReadOnly="True"
+                        AutoGenerateColumns="False"
+                        GridLinesVisibility="Horizontal"
+                        DoubleTapped="OnOnDemandDoubleTapped">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="" Binding="{Binding PlayingGlyph}" Width="Auto" MinWidth="28" />
+                  <DataGridTextColumn Header="Artist" Binding="{Binding Artist}" Width="1.4*" MinWidth="160" />
+                  <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="2*" MinWidth="200" />
+                  <DataGridTextColumn Header="Station" Binding="{Binding Station}" Width="1.1*" MinWidth="130" IsVisible="{Binding ShowStationColumn}" />
+                  <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" SortMemberPath="DurationSeconds" Width="Auto" MinWidth="80" />
+                </DataGrid.Columns>
+              </DataGrid>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 3: Podcasts -->
+      <TabItem Header="{Binding Loc[radio_tab_podcasts]}">
+        <Grid ColumnDefinitions="260,14,*" Margin="0,10,0,0">
+          <Border Classes="card" Padding="8">
+            <ListBox ItemsSource="{Binding Podcasts}" SelectedItem="{Binding SelectedPodcast}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Name}" Padding="6,6" FontWeight="Medium" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+
+          <Border Grid.Column="2" Classes="card">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
+                <Button Content="-15 s" Command="{Binding PodcastJumpBackCommand}" />
+                <Button Content="+30 s" Command="{Binding PodcastJumpForwardCommand}" />
+              </StackPanel>
+
+              <DataGrid ItemsSource="{Binding PodcastEpisodes}"
+                        SelectedItem="{Binding SelectedPodcastEpisode}"
+                        IsReadOnly="True"
+                        AutoGenerateColumns="False"
+                        GridLinesVisibility="Horizontal"
+                        DoubleTapped="OnPodcastDoubleTapped">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="" Binding="{Binding PlayingGlyph}" Width="Auto" MinWidth="28" />
+                  <DataGridTextColumn Header="Episode" Binding="{Binding Title}" Width="*" MinWidth="220" />
+                  <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" SortMemberPath="DurationSeconds" Width="Auto" MinWidth="85" />
+                </DataGrid.Columns>
+              </DataGrid>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 4: Android Packs -->
+      <TabItem Header="{Binding Loc[radio_tab_packs]}">
+        <Border Classes="card" Margin="0,10,0,0" MaxWidth="760" HorizontalAlignment="Left" VerticalAlignment="Top">
+          <StackPanel Spacing="12">
+            <TextBlock Text="Android Pack Exporter (AWCPACK1)" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
+            <TextBlock Text="Write .radiopak, .podpak, news.newspak, .playlistpak, and .scorepak files for AWC-Radio(next) on Android."
+                       Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,10,0" />
+              <TextBox Grid.Column="1" Text="{Binding PackOutputFolder}" Margin="0,0,8,0" />
+              <Button Grid.Column="2" Content="…" Click="OnPickPackFolderClick" Width="38" />
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <Button Classes="accent" Content="{Binding Loc[radio_export_packs]}" Command="{Binding ExportAndroidPacksCommand}" />
+              <Button Content="{Binding Loc[btn_cancel]}" Command="{Binding CancelWorkCommand}" IsEnabled="{Binding IsBusy}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

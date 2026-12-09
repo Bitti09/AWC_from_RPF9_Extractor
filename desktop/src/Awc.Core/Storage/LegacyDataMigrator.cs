@@ -1,0 +1,314 @@
+using System.Text.Json;
+
+namespace Awc.Core.Storage;
+
+/// <summary>
+/// Non-destructive first-run migrator that reads legacy Python settings, names, caches, and logos
+/// from &lt;AppData&gt;/AWC-Tool (read-only) and converts them into the versioned .NET schema
+/// under &lt;AppData&gt;/AWC-Tool-next.
+/// </summary>
+public static class LegacyDataMigrator
+{
+    public static MigrationRecordDto? RunIfNeeded(AppPaths? paths = null, bool force = false)
+    {
+        paths ??= AppPaths.Default;
+        paths.EnsureDirectories();
+
+        if (!force && File.Exists(paths.MigrationMarkerFile))
+        {
+            return null;
+        }
+
+        if (!Directory.Exists(paths.LegacyRoot))
+        {
+            var emptyRecord = new MigrationRecordDto
+            {
+                SourceDirectory = paths.LegacyRoot,
+                MigratedItems = [],
+            };
+            NextJson.Save(paths.MigrationMarkerFile, emptyRecord);
+            return emptyRecord;
+        }
+
+        var migrated = new List<string>();
+
+        MigrateToolSettings(paths, migrated);
+        MigrateRadioSettings(paths, migrated);
+        MigrateSimpleDictionaryFile(Path.Combine(paths.LegacyRoot, "advert_names.json"), paths.AdvertNamesFile,
+            dict => new AdvertNamesDto { Adverts = dict }, "advert_names.json", migrated);
+        MigrateGroupNames(paths, migrated);
+        CopyRawJsonIfPresent(Path.Combine(paths.LegacyRoot, "track_names.json"), paths.TrackNamesFile, "track_names.json", migrated);
+        CopyRawJsonIfPresent(Path.Combine(paths.LegacyRoot, "score.json"), paths.ScoreCacheFile, "score.json", migrated);
+        CopyRawJsonIfPresent(Path.Combine(paths.LegacyRoot, "missions.json"), paths.MissionsCacheFile, "missions.json", migrated);
+        CopyRawJsonIfPresent(Path.Combine(paths.LegacyRoot, "radio_index.json"), paths.RadioIndexCacheFile, "radio_index.json", migrated);
+        CopyRawJsonIfPresent(Path.Combine(paths.LegacyRoot, "radio_credits.json"), paths.CreditsCacheFile, "radio_credits.json", migrated);
+        MigrateCacheDirectory(paths, migrated);
+        MigrateIconsDirectory(paths, migrated);
+
+        var record = new MigrationRecordDto
+        {
+            SourceDirectory = paths.LegacyRoot,
+            MigratedItems = migrated,
+        };
+        NextJson.Save(paths.MigrationMarkerFile, record);
+        return record;
+    }
+
+    private static void MigrateToolSettings(AppPaths paths, List<string> migrated)
+    {
+        string legacyFile = Path.Combine(paths.LegacyRoot, "settings.json");
+        if (!File.Exists(legacyFile))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(legacyFile));
+            var root = doc.RootElement;
+            var dto = new ToolSettingsDto();
+            if (root.TryGetProperty("lang", out var lang) && lang.ValueKind == JsonValueKind.String)
+            {
+                dto.Language = lang.GetString() ?? "en";
+            }
+            if (root.TryGetProperty("theme", out var theme) && theme.ValueKind == JsonValueKind.String)
+            {
+                dto.Theme = theme.GetString() ?? "Dark";
+            }
+            if (root.TryGetProperty("outdir", out var outdir) && outdir.ValueKind == JsonValueKind.String)
+            {
+                dto.LastOutputDir = outdir.GetString() ?? string.Empty;
+            }
+            if (root.TryGetProperty("cache", out var cache) && cache.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                dto.UseScanCache = cache.GetBoolean();
+            }
+
+            NextJson.Save(paths.ToolSettingsFile, dto);
+            migrated.Add("settings.json -> tool-settings.json");
+        }
+        catch
+        {
+            // Ignore malformed legacy settings
+        }
+    }
+
+    private static void MigrateRadioSettings(AppPaths paths, List<string> migrated)
+    {
+        string legacyFile = Path.Combine(paths.LegacyRoot, "radio.json");
+        if (!File.Exists(legacyFile))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(legacyFile));
+            var root = doc.RootElement;
+            var dto = new RadioSettingsDto();
+
+            if (root.TryGetProperty("rpf", out var rpf) && rpf.ValueKind == JsonValueKind.String)
+                dto.RpfPath = rpf.GetString() ?? string.Empty;
+            if (root.TryGetProperty("pool", out var pool) && pool.ValueKind == JsonValueKind.String)
+                dto.TtpfPath = pool.GetString() ?? string.Empty;
+            if (root.TryGetProperty("ttpf", out var ttpf) && ttpf.ValueKind == JsonValueKind.String && string.IsNullOrEmpty(dto.TtpfPath))
+                dto.TtpfPath = ttpf.GetString() ?? string.Empty;
+            if (root.TryGetProperty("lang", out var lang) && lang.ValueKind == JsonValueKind.String)
+                dto.Language = lang.GetString() ?? "en";
+            if (root.TryGetProperty("fade", out var fade) && fade.TryGetDouble(out double fadeVal))
+                dto.CrossfadeSeconds = Math.Clamp(fadeVal, 0.0, 12.0);
+            if (root.TryGetProperty("dj", out var dj) && dj.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                dto.DjOverSongs = dj.GetBoolean();
+            if (root.TryGetProperty("station", out var st) && st.ValueKind == JsonValueKind.String)
+                dto.LastStation = st.GetString() ?? string.Empty;
+            if (root.TryGetProperty("volume", out var vol) && vol.TryGetDouble(out double v))
+                dto.Volume = v > 1.0 ? Math.Clamp(v / 100.0, 0.0, 1.0) : Math.Clamp(v, 0.0, 1.0);
+
+            if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                var set = content.EnumerateArray()
+                    .Where(e => e.ValueKind == JsonValueKind.String)
+                    .Select(e => e.GetString() ?? string.Empty)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                dto.ContentAdverts = set.Contains("ad") || set.Contains("adverts");
+                dto.ContentNews = set.Contains("news");
+                dto.ContentDjTalk = set.Contains("dj");
+                dto.ContentTalkShows = set.Contains("talk");
+                dto.ContentJingles = set.Contains("jingle") || set.Contains("jingles");
+            }
+
+            if (root.TryGetProperty("podcasts", out var pods) && pods.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in pods.EnumerateObject())
+                {
+                    if (prop.Value.TryGetDouble(out double sec))
+                    {
+                        dto.PodcastPositions[prop.Name] = sec;
+                    }
+                }
+            }
+
+            NextJson.Save(paths.RadioSettingsFile, dto);
+            migrated.Add("radio.json -> radio-settings.json");
+        }
+        catch
+        {
+            // Ignore malformed legacy radio settings
+        }
+    }
+
+    private static void MigrateGroupNames(AppPaths paths, List<string> migrated)
+    {
+        string legacyFile = Path.Combine(paths.LegacyRoot, "group_names.json");
+        if (!File.Exists(legacyFile))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(legacyFile));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+
+            var groups = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var archiveProp in doc.RootElement.EnumerateObject())
+            {
+                if (archiveProp.Value.ValueKind != JsonValueKind.Object) continue;
+                var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in archiveProp.Value.EnumerateObject())
+                {
+                    // Skip metadata keys like "~auto": [5, 6, 8, ...] which are arrays, not strings
+                    if (entry.Value.ValueKind == JsonValueKind.String)
+                    {
+                        string val = entry.Value.GetString() ?? string.Empty;
+                        if (!string.IsNullOrEmpty(val))
+                        {
+                            map[entry.Name] = val;
+                        }
+                    }
+                }
+                if (map.Count > 0)
+                {
+                    groups[archiveProp.Name] = map;
+                }
+            }
+
+            NextJson.Save(paths.GroupNamesFile, new GroupNamesDto { Groups = groups });
+            migrated.Add($"group_names.json ({groups.Count} archive(s))");
+        }
+        catch
+        {
+            // Ignore malformed legacy group names
+        }
+    }
+
+    private static void MigrateSimpleDictionaryFile<T>(
+        string legacyFile,
+        string destFile,
+        Func<Dictionary<string, string>, T> wrap,
+        string label,
+        List<string> migrated)
+    {
+        if (!File.Exists(legacyFile))
+        {
+            return;
+        }
+
+        try
+        {
+            var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(legacyFile));
+            if (raw is not null)
+            {
+                NextJson.Save(destFile, wrap(raw));
+                migrated.Add(label);
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+    }
+
+    private static void CopyRawJsonIfPresent(string src, string dst, string label, List<string> migrated)
+    {
+        if (!File.Exists(src))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dst))!);
+            File.Copy(src, dst, overwrite: true);
+            migrated.Add(label);
+        }
+        catch
+        {
+            // Ignore
+        }
+    }
+
+    private static void MigrateCacheDirectory(AppPaths paths, List<string> migrated)
+    {
+        string legacyCache = Path.Combine(paths.LegacyRoot, "cache");
+        if (!Directory.Exists(legacyCache))
+        {
+            return;
+        }
+
+        int scanCount = 0;
+        int rpfCount = 0;
+        foreach (string file in Directory.EnumerateFiles(legacyCache))
+        {
+            string name = Path.GetFileName(file);
+            try
+            {
+                if (name.EndsWith(".rpf.json.gz", StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(file, Path.Combine(paths.RpfCacheDir, name), overwrite: true);
+                    rpfCount++;
+                }
+                else if (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Copy(file, Path.Combine(paths.ScansCacheDir, name), overwrite: true);
+                    scanCount++;
+                }
+            }
+            catch
+            {
+                // Ignore locked/unreadable files
+            }
+        }
+
+        if (scanCount > 0) migrated.Add($"cache/*.json ({scanCount} files)");
+        if (rpfCount > 0) migrated.Add($"cache/*.rpf.json.gz ({rpfCount} files)");
+    }
+
+    private static void MigrateIconsDirectory(AppPaths paths, List<string> migrated)
+    {
+        string legacyIcons = Path.Combine(paths.LegacyRoot, "icons");
+        if (!Directory.Exists(legacyIcons))
+        {
+            return;
+        }
+
+        int count = 0;
+        foreach (string file in Directory.EnumerateFiles(legacyIcons, "*.png"))
+        {
+            try
+            {
+                File.Copy(file, Path.Combine(paths.IconsDir, Path.GetFileName(file)), overwrite: true);
+                count++;
+            }
+            catch
+            {
+                // Ignore
+            }
+        }
+
+        if (count > 0)
+        {
+            migrated.Add($"icons/*.png ({count} logos)");
+        }
+    }
+}

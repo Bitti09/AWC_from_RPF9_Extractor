@@ -1,0 +1,167 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Awc.Core.Storage;
+
+/// <summary>
+/// Cross-platform paths for the new .NET suite (&lt;AppData&gt;/AWC-Tool-next) and the legacy Python folder (&lt;AppData&gt;/AWC-Tool).
+/// </summary>
+public sealed class AppPaths
+{
+    public string NextRoot { get; }
+    public string LegacyRoot { get; }
+
+    public string ToolSettingsFile => Path.Combine(NextRoot, "tool-settings.json");
+    public string RadioSettingsFile => Path.Combine(NextRoot, "radio-settings.json");
+    public string MigrationMarkerFile => Path.Combine(NextRoot, "migration.json");
+
+    public string NamesDir => Path.Combine(NextRoot, "names");
+    public string TrackNamesFile => Path.Combine(NamesDir, "tracks.json");
+    public string GroupNamesFile => Path.Combine(NamesDir, "groups.json");
+    public string AdvertNamesFile => Path.Combine(NamesDir, "adverts.json");
+
+    public string CacheDir => Path.Combine(NextRoot, "cache");
+    public string ScansCacheDir => Path.Combine(CacheDir, "scans");
+    public string RpfCacheDir => Path.Combine(CacheDir, "rpf");
+    public string ScoreCacheFile => Path.Combine(CacheDir, "score.json");
+    public string MissionsCacheFile => Path.Combine(CacheDir, "missions.json");
+    public string RadioIndexCacheFile => Path.Combine(CacheDir, "radio-index.json");
+    public string CreditsCacheFile => Path.Combine(CacheDir, "credits.json");
+
+    public string IconsDir => Path.Combine(NextRoot, "icons");
+    public string LogsDir => Path.Combine(NextRoot, "logs");
+
+    public static AppPaths Default { get; } = CreateDefault();
+
+    public AppPaths(string nextRoot, string legacyRoot)
+    {
+        NextRoot = nextRoot;
+        LegacyRoot = legacyRoot;
+    }
+
+    public static AppPaths CreateDefault()
+    {
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (string.IsNullOrWhiteSpace(appData))
+        {
+            appData = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+
+        return new AppPaths(
+            Path.Combine(appData, "AWC-Tool-next"),
+            Path.Combine(appData, "AWC-Tool"));
+    }
+
+    public void EnsureDirectories()
+    {
+        Directory.CreateDirectory(NextRoot);
+        Directory.CreateDirectory(NamesDir);
+        Directory.CreateDirectory(CacheDir);
+        Directory.CreateDirectory(ScansCacheDir);
+        Directory.CreateDirectory(RpfCacheDir);
+        Directory.CreateDirectory(IconsDir);
+        Directory.CreateDirectory(LogsDir);
+    }
+}
+
+public static class NextJson
+{
+    public const int CurrentSchemaVersion = 1;
+
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    public static T LoadOrDefault<T>(string path, Func<T> factory)
+    {
+        if (!File.Exists(path))
+        {
+            return factory();
+        }
+
+        try
+        {
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<T>(json, Options) ?? factory();
+        }
+        catch
+        {
+            return factory();
+        }
+    }
+
+    public static void Save<T>(string path, T value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(value, Options));
+        File.Move(tmp, path, overwrite: true);
+    }
+}
+
+public sealed class ToolSettingsDto
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public string Language { get; set; } = "en";
+    public string Theme { get; set; } = "Dark";
+    public bool UseScanCache { get; set; } = true;
+    public bool GroupByStation { get; set; } = true;
+    public bool SplitMixesAtMarkers { get; set; }
+    public double MinDurationSeconds { get; set; }
+    public string LastOutputDir { get; set; } = string.Empty;
+    public string LastArchivePath { get; set; } = string.Empty;
+    public List<string> LastScanPaths { get; set; } = [];
+    public string LastScriptsDir { get; set; } = string.Empty;
+    public string LastNamesPath { get; set; } = string.Empty;
+    public string AudioDeviceName { get; set; } = string.Empty;
+    public double Volume { get; set; } = 0.8;
+}
+
+public sealed class RadioSettingsDto
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public string Language { get; set; } = "en";
+    public string Theme { get; set; } = "Dark";
+    public string RpfPath { get; set; } = string.Empty;
+    public string TtpfPath { get; set; } = string.Empty;
+    public double CrossfadeSeconds { get; set; } = 3.0;
+    public bool DjOverSongs { get; set; }
+    public bool ContentAdverts { get; set; }
+    public bool ContentNews { get; set; }
+    public bool ContentDjTalk { get; set; } = true;
+    public bool ContentTalkShows { get; set; }
+    public bool ContentJingles { get; set; } = true;
+    public string LastStation { get; set; } = string.Empty;
+    public int LastTabIndex { get; set; }
+    public bool ShuffleEnabled { get; set; }
+    public bool RepeatEnabled { get; set; }
+    public bool ApplyHeadroom { get; set; } = true;
+    public string AudioDeviceName { get; set; } = string.Empty;
+    public double Volume { get; set; } = 0.8;
+    public Dictionary<string, double> PodcastPositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class MigrationRecordDto
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public DateTimeOffset MigratedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    public string SourceDirectory { get; set; } = string.Empty;
+    public List<string> MigratedItems { get; set; } = [];
+}
+
+public sealed class AdvertNamesDto
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public Dictionary<string, string> Adverts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class GroupNamesDto
+{
+    public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public Dictionary<string, Dictionary<string, string>> Groups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}

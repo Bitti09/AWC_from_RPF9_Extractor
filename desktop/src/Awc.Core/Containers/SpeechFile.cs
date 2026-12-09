@@ -1,0 +1,343 @@
+using System.Buffers.Binary;
+using System.IO.MemoryMappedFiles;
+using System.Text;
+using Awc.Core.Hashing;
+
+namespace Awc.Core.Containers;
+
+/// <summary>
+/// Speech AWC container (low flag byte 0x02): holds many individual mono Opus lines (DJ intros/outros/links).
+/// </summary>
+public sealed class SpeechFile
+{
+    public const byte SpeechFlags = 0x02;
+    private const byte FormatTag = 0x76;
+    private const byte DataTag = 0x55;
+    private const int UnitSize = 0x800;
+    private const long MaxGap = 40L << 20;
+
+    public string FilePath { get; }
+    public long BaseOffset { get; }
+    public long Size { get; private set; }
+    public string Name { get; }
+    public List<AwcStream> Streams { get; } = [];
+
+    private readonly List<(int Offset, int Size)> _data = [];
+
+    public SpeechFile(string path, long baseOffset = 0, long? length = null, string? name = null)
+    {
+        FilePath = path;
+        BaseOffset = baseOffset;
+        Name = name ?? Path.GetFileName(path);
+        long total = new FileInfo(path).Length;
+        Size = length.HasValue ? Math.Min(length.Value, total - baseOffset) : (total - baseOffset);
+
+        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        f.Seek(baseOffset, SeekOrigin.Begin);
+        Span<byte> hdr = stackalloc byte[16];
+        if (AwcFile.ReadExact(f, hdr) < 16 || !hdr[..4].SequenceEqual("ADAT"u8))
+        {
+            throw new AwcError("Not an AWC container.");
+        }
+
+        ushort version = BinaryPrimitives.ReadUInt16LittleEndian(hdr[4..6]);
+        ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(hdr[6..8]);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(hdr[8..12]);
+        uint end = BinaryPrimitives.ReadUInt32LittleEndian(hdr[12..16]);
+
+        if (version != 1
+            || (flags & 0xFF) != SpeechFlags
+            || count is < 1 or > 20_000
+            || end < 16 + 4 * count
+            || end > (uint)Math.Min(Size, 4L << 20))
+        {
+            throw new AwcError("Invalid speech AWC header.");
+        }
+
+        var head = new byte[end];
+        f.Seek(baseOffset, SeekOrigin.Begin);
+        if (AwcFile.ReadExact(f, head) < (int)end)
+        {
+            throw new AwcError("Truncated speech AWC header.");
+        }
+
+        int at = 16 + 4 * (int)count;
+        long totalChunks = 0;
+        var entries = new uint[count];
+        for (int i = 0; i < count; i++)
+        {
+            entries[i] = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(16 + 4 * i, 4));
+            totalChunks += entries[i] >> 29;
+        }
+
+        if (at + 8 * totalChunks != end)
+        {
+            throw new AwcError("Speech AWC chunk table size mismatch.");
+        }
+
+        long stop = end;
+        var formBuf = new byte[64];
+        for (int n = 0; n < count; n++)
+        {
+            uint entry = entries[n];
+            int chunkCount = (int)(entry >> 29);
+            (int Offset, int Size)? fmtChunk = null;
+            (int Offset, int Size)? dataChunk = null;
+
+            for (int k = 0; k < chunkCount; k++)
+            {
+                ulong v = BinaryPrimitives.ReadUInt64LittleEndian(head.AsSpan(at, 8));
+                int offset = (int)(v & 0x0FFFFFFF);
+                int size = (int)((v >> 28) & 0x0FFFFFFF);
+                byte tag = (byte)(v >> 56);
+                if (offset + size > Size)
+                {
+                    throw new AwcError("Speech chunk out of range.");
+                }
+
+                if (tag == FormatTag) fmtChunk = (offset, size);
+                else if (tag == DataTag) dataChunk = (offset, size);
+
+                stop = Math.Max(stop, offset + size);
+                at += 8;
+            }
+
+            if (!fmtChunk.HasValue || !dataChunk.HasValue || fmtChunk.Value.Size < 29)
+            {
+                throw new AwcError("Missing speech format/data chunk.");
+            }
+
+            if (formBuf.Length < fmtChunk.Value.Size)
+            {
+                formBuf = new byte[fmtChunk.Value.Size];
+            }
+
+            f.Seek(baseOffset + fmtChunk.Value.Offset, SeekOrigin.Begin);
+            if (AwcFile.ReadExact(f, formBuf.AsSpan(0, fmtChunk.Value.Size)) < 29)
+            {
+                throw new AwcError("Truncated speech format chunk.");
+            }
+
+            uint samples = BinaryPrimitives.ReadUInt32LittleEndian(formBuf.AsSpan(0, 4));
+            ushort rate = BinaryPrimitives.ReadUInt16LittleEndian(formBuf.AsSpan(8, 2));
+            short headroom = BinaryPrimitives.ReadInt16LittleEndian(formBuf.AsSpan(10, 2));
+            byte codec = formBuf[28];
+
+            if (codec != AwcConstants.OpusCodecId || rate < 8000)
+            {
+                throw new AwcError($"Unsupported speech codec 0x{codec:X2}.");
+            }
+
+            Streams.Add(new AwcStream(n, entry & Joaat.StreamIdMask, rate, codec)
+            {
+                OpusChannels = 1,
+                Headroom = headroom,
+                EstimatedSeconds = samples / (double)rate,
+            });
+            _data.Add(dataChunk.Value);
+        }
+
+        Size = stop;
+    }
+
+    public void Feed(
+        IReadOnlyDictionary<int, OggOpusWriter> writers,
+        Action<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        using var f = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        int done = 0;
+        foreach (var (index, writer) in writers.OrderBy(kv => kv.Key))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (offset, size) = _data[index];
+            var data = new byte[size];
+            f.Seek(BaseOffset + offset, SeekOrigin.Begin);
+            int got = AwcFile.ReadExact(f, data);
+
+            for (int unit = 0; unit < got; unit += UnitSize)
+            {
+                var block = data.AsSpan(unit, Math.Min(UnitSize, got - unit));
+                int p = 0;
+                while (p + 2 <= block.Length)
+                {
+                    ushort n = BinaryPrimitives.ReadUInt16LittleEndian(block.Slice(p, 2));
+                    if (n == 0 || p + 2 + n > block.Length)
+                    {
+                        break;
+                    }
+
+                    writer.Add(block.Slice(p + 2, n));
+                    p += 2 + n;
+                }
+            }
+
+            done++;
+            progress?.Invoke(done / (double)writers.Count);
+        }
+    }
+
+    public List<byte[]> ReadPackets(int streamIndex)
+    {
+        var packets = new List<byte[]>();
+        if (streamIndex < 0 || streamIndex >= _data.Count)
+        {
+            return packets;
+        }
+
+        using var f = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var (offset, size) = _data[streamIndex];
+        var data = new byte[size];
+        f.Seek(BaseOffset + offset, SeekOrigin.Begin);
+        int got = AwcFile.ReadExact(f, data);
+
+        for (int unit = 0; unit < got; unit += UnitSize)
+        {
+            var block = data.AsSpan(unit, Math.Min(UnitSize, got - unit));
+            int p = 0;
+            while (p + 2 <= block.Length)
+            {
+                ushort n = BinaryPrimitives.ReadUInt16LittleEndian(block.Slice(p, 2));
+                if (n == 0 || p + 2 + n > block.Length) break;
+                packets.Add(block.Slice(p + 2, n).ToArray());
+                p += 2 + n;
+            }
+        }
+
+        return packets;
+    }
+
+    public static AwcItem ToItem(SpeechFile speech, int ordinal) => new()
+    {
+        Kind = "speech",
+        Ordinal = ordinal,
+        Name = speech.Name,
+        Path = speech.FilePath,
+        BaseOffset = speech.BaseOffset,
+        Length = speech.Size,
+        Blocks = 0,
+        Streams = speech.Streams.Select(s => new AwcStreamInfo
+        {
+            Index = s.Index,
+            Id = s.Id,
+            Codec = s.Codec,
+            Channels = 1,
+            SampleRate = s.SampleRate,
+            Seconds = Math.Round(s.EstimatedSeconds, 2),
+            Headroom = s.Headroom,
+        }).ToList(),
+    };
+
+    public static List<AwcItem> FindBetweenMusic(
+        string archivePath,
+        IEnumerable<AwcItem> items,
+        long low,
+        long high,
+        CancellationToken cancellationToken = default)
+    {
+        var music = items.Where(i => i.BaseOffset >= low && i.BaseOffset <= high).OrderBy(i => i.BaseOffset).ToList();
+        var results = new List<AwcItem>();
+        string baseName = Path.GetFileNameWithoutExtension(archivePath);
+        ReadOnlySpan<byte> adat = "ADAT"u8;
+
+        using var fs = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        for (int i = 0; i < music.Count - 1; i++)
+        {
+            long start = music[i].BaseOffset + (music[i].Length ?? 0);
+            long end = music[i + 1].BaseOffset;
+            long gap = end - start;
+            if (gap is < 16 or > MaxGap)
+            {
+                continue;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var block = new byte[gap];
+            fs.Seek(start, SeekOrigin.Begin);
+            int got = AwcFile.ReadExact(fs, block);
+            var span = block.AsSpan(0, got);
+
+            int number = music[i].Ordinal;
+            int at = span.IndexOf(adat);
+            while (at >= 0)
+            {
+                number++;
+                SpeechFile? speech = null;
+                try
+                {
+                    speech = new SpeechFile(archivePath, start + at, got - at, $"{baseName}_{number}_at_{start + at:X16}");
+                }
+                catch
+                {
+                    int next = at + 4;
+                    if (next >= got) break;
+                    int sub = span[next..].IndexOf(adat);
+                    at = sub == -1 ? -1 : next + sub;
+                    continue;
+                }
+
+                results.Add(ToItem(speech, number));
+                int advance = at + (int)Math.Max(4, speech.Size);
+                if (advance >= got) break;
+                int found = span[advance..].IndexOf(adat);
+                at = found == -1 ? -1 : advance + found;
+            }
+        }
+
+        return results;
+    }
+
+    public static Dictionary<uint, (string Kind, string Song, int Number)> ResolveLineNames(
+        IEnumerable<uint> ids,
+        IEnumerable<string> titles)
+    {
+        var want = new Dictionary<uint, uint>();
+        foreach (uint id in ids)
+        {
+            want[id & Joaat.StreamIdMask] = id;
+        }
+
+        var found = new Dictionary<uint, (string Kind, string Song, int Number)>();
+        if (want.Count == 0)
+        {
+            return found;
+        }
+
+        var nums99 = Enumerable.Range(1, 99).Select(n => (n, Encoding.ASCII.GetBytes($"{n:D2}"))).ToArray();
+        var nums15 = nums99[..15];
+
+        foreach (string kind in new[] { "intro", "outro", "to_ads", "to_news" })
+        {
+            uint h0 = Joaat.Update(0, Encoding.ASCII.GetBytes($"dj_{kind}_"));
+            foreach (var (n, nb) in nums99)
+            {
+                uint key = Joaat.Finish(Joaat.Update(h0, nb)) & Joaat.StreamIdMask;
+                if (want.TryGetValue(key, out uint orig))
+                {
+                    found.TryAdd(orig, (kind, string.Empty, n));
+                }
+            }
+        }
+
+        uint hIntro = Joaat.Update(0, "dj_intro_"u8);
+        uint hOutro = Joaat.Update(0, "dj_outro_"u8);
+        foreach (string song in titles.Select(t => t.ToLowerInvariant()).Distinct(StringComparer.Ordinal))
+        {
+            byte[] sb = Encoding.Latin1.GetBytes(song + "_");
+            foreach (var (kind, h0) in new[] { ("intro", hIntro), ("outro", hOutro) })
+            {
+                uint h1 = Joaat.Update(h0, sb);
+                foreach (var (n, nb) in nums15)
+                {
+                    uint key = Joaat.Finish(Joaat.Update(h1, nb)) & Joaat.StreamIdMask;
+                    if (want.TryGetValue(key, out uint orig))
+                    {
+                        found.TryAdd(orig, (kind, song, n));
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+}
