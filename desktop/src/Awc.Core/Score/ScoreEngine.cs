@@ -356,6 +356,13 @@ public static class ScoreEngine
         File.WriteAllText(outputCsvPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 
+    /// <summary>
+    /// Python <c>awc_score_ui.group_name</c>: the localized display name of a score group
+    /// (<c>tr("score_" + group)</c>), used for export folders and ALBUM tags.
+    /// </summary>
+    public static string GroupName(string group) =>
+        Localization.I18n.Tr("score_" + (group ?? string.Empty).ToLowerInvariant());
+
     public static string ResolveImportedName(ScorePiece piece, NameStore? store)
     {
         if (store is null || store.Tracks.Count == 0)

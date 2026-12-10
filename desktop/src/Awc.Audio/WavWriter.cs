@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using SoundFlow.Interfaces;
 
 namespace Awc.Audio;
@@ -6,12 +7,22 @@ namespace Awc.Audio;
 /// <summary>
 /// Pure C# native WAV exporter (16-bit PCM or 32-bit IEEE float, 48 kHz stereo) reading directly
 /// from any <see cref="ISoundDataProvider"/> with zero external dependencies.
+/// Optional tags are written as a RIFF LIST/INFO chunk (the same tags FFmpeg's WAV muxer
+/// writes for the Python tool's tagged WAV exports).
 /// </summary>
 public static class WavWriter
 {
     public static double WritePcm16(
         ISoundDataProvider provider,
         string outputPath,
+        Action<double>? progress = null,
+        CancellationToken cancellationToken = default)
+        => WritePcm16(provider, outputPath, null, progress, cancellationToken);
+
+    public static double WritePcm16(
+        ISoundDataProvider provider,
+        string outputPath,
+        IReadOnlyDictionary<string, string>? tags,
         Action<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -57,11 +68,67 @@ public static class WavWriter
         }
 
         uint dataBytes = (uint)Math.Min(uint.MaxValue - 36, totalSamples * 2L);
-        WriteWavHeader(header, formatTag: 1, channels, sampleRate, bitsPerSample, blockAlign, dataBytes);
+        byte[]? infoChunk = BuildInfoChunk(tags);
+        if (infoChunk is not null)
+        {
+            fs.Write(infoChunk);
+        }
+
+        WriteWavHeader(header, formatTag: 1, channels, sampleRate, bitsPerSample, blockAlign, dataBytes,
+            infoChunk is null ? 0 : (uint)infoChunk.Length);
         fs.Seek(0, SeekOrigin.Begin);
         fs.Write(header);
 
         return totalSamples / (2.0 * sampleRate);
+    }
+
+    /// <summary>RIFF LIST/INFO chunk with the export tags (FFmpeg's WAV muxer writes the same one).</summary>
+    private static byte[]? BuildInfoChunk(IReadOnlyDictionary<string, string>? tags)
+    {
+        if (tags is null) return null;
+        var infos = new List<(string FourCC, string Value)>();
+        foreach (var (key, value) in tags)
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            string fourcc = key.ToUpperInvariant() switch
+            {
+                "TITLE" => "INAM",
+                "ARTIST" => "IART",
+                "ALBUM" => "IPRD",
+                "TRACKNUMBER" => "ITRK",
+                "COMMENT" => "ICMT",
+                "GENRE" => "IGNR",
+                "DATE" or "YEAR" => "ICRD",
+                _ => string.Empty,
+            };
+            if (fourcc.Length == 4) infos.Add((fourcc, value));
+        }
+        if (infos.Count == 0) return null;
+
+        // "LIST" (4) + size (4) + "INFO" (4) + per entry: fourcc (4) + len (4) + text + NUL + pad
+        int size = 12;
+        foreach (var (_, value) in infos)
+        {
+            int len = System.Text.Encoding.UTF8.GetByteCount(value) + 1;
+            size += 8 + len + (len & 1);
+        }
+
+        byte[] buf = new byte[size];
+        System.Text.Encoding.ASCII.GetBytes("LIST").CopyTo(buf, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), (uint)(size - 8));
+        System.Text.Encoding.ASCII.GetBytes("INFO").CopyTo(buf, 8);
+        int pos = 12;
+        foreach (var (fourcc, value) in infos)
+        {
+            System.Text.Encoding.ASCII.GetBytes(fourcc).CopyTo(buf, pos);
+            int len = System.Text.Encoding.UTF8.GetByteCount(value) + 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(pos + 4), (uint)len);
+            pos += 8;
+            pos += System.Text.Encoding.UTF8.GetBytes(value, buf.AsSpan(pos));
+            buf[pos++] = 0; // NUL terminator
+            if ((len & 1) != 0) buf[pos++] = 0; // pad to even
+        }
+        return buf;
     }
 
     private static void WriteWavHeader(
@@ -71,10 +138,11 @@ public static class WavWriter
         int sampleRate,
         short bitsPerSample,
         short blockAlign,
-        uint dataBytes)
+        uint dataBytes,
+        uint extraBytes = 0)
     {
         "RIFF"u8.CopyTo(hdr[0..4]);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], 36 + dataBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], 36 + dataBytes + extraBytes);
         "WAVE"u8.CopyTo(hdr[8..12]);
         "fmt "u8.CopyTo(hdr[12..16]);
         BinaryPrimitives.WriteUInt32LittleEndian(hdr[16..20], 16);

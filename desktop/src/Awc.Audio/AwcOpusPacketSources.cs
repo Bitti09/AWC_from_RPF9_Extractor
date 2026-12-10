@@ -450,9 +450,11 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
     public int FindPacketIndexForFrame(long targetPcmFrame) =>
         PacketIndexSearch.Find(_index, targetPcmFrame + PreSkipSamples);
 
-    public void WriteOggOpus(string outputPath)
+    public void WriteOggOpus(string outputPath) => WriteOggOpus(outputPath, null);
+
+    public void WriteOggOpus(string outputPath, IReadOnlyDictionary<string, string>? tags)
     {
-        using var writer = new OggOpusWriter(outputPath, 0x5343, SampleRate, outputGain: OutputGainQ78);
+        using var writer = new OggOpusWriter(outputPath, 0x5343, SampleRate, tags, outputGain: OutputGainQ78);
         for (int i = 0; i < _index.Length; i++)
         {
             writer.Add(_data.AsSpan(_offsets[i], _lengths[i]).ToArray());

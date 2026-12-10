@@ -99,6 +99,7 @@ public static class I18n
         ["btn_sel_wav"] = "Selected → WAV",
         ["ctx_rename_group"] = "Rename group…",
         ["ctx_set_title_artist"] = "Set title / artist…",
+        ["cue_track"] = "Track {0}",
 
         // Score & Branches
         ["score_title"] = "Interactive Score & Branches",
@@ -109,6 +110,12 @@ public static class I18n
         ["score_activities"] = "Activities",
         ["score_places"] = "Music in places",
         ["score_menu"] = "Menu and loading screens",
+
+        // Score export group names (Python awc_i18n "score_<group>": album tag + export folders)
+        ["score_openworld"] = "Open world",
+        ["score_mission"] = "Missions",
+        ["score_compound"] = "Compounds",
+        ["score_activity"] = "Activities",
         ["score_lbl_branch"] = "Branch:",
         ["score_btn_play_branch"] = "Play branch mix",
         ["score_btn_branch_mix"] = "Export branch mix…",
@@ -206,6 +213,7 @@ public static class I18n
         ["btn_sel_wav"] = "Auswahl → WAV",
         ["ctx_rename_group"] = "Gruppe umbenennen…",
         ["ctx_set_title_artist"] = "Titel / Künstler festlegen…",
+        ["cue_track"] = "Track {0}",
 
         ["score_title"] = "Interaktiver Score & Branches",
         ["score_read"] = "Score lesen",
@@ -215,6 +223,12 @@ public static class I18n
         ["score_activities"] = "Aktivitäten",
         ["score_places"] = "Musik an Orten",
         ["score_menu"] = "Menü und Ladebildschirme",
+
+        // Score export group names (Python awc_i18n "score_<group>")
+        ["score_openworld"] = "Offene Welt",
+        ["score_mission"] = "Missionen",
+        ["score_compound"] = "Stützpunkte",
+        ["score_activity"] = "Aktivitäten",
         ["score_lbl_branch"] = "Branch:",
         ["score_btn_play_branch"] = "Branch-Mix abspielen",
         ["score_btn_branch_mix"] = "Branch-Mix exportieren…",

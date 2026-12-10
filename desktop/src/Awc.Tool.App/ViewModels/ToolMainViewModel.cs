@@ -34,6 +34,13 @@ public sealed class StreamRowItem
     public string GroupLabel { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
+
+    /// <summary>
+    /// True when Title/Artist came from a known name (name store, radio index, advert names)
+    /// rather than the synthesized "<file>_<idx>_<sid>" fallback — Python awc_tool's
+    /// <c>if label and not rec: rec = {"title": label}</c> case.
+    /// </summary>
+    public bool HasKnownName { get; init; }
     public string Codec { get; init; } = "Opus";
     public string ChannelsLabel { get; init; } = "Stereo";
     public double DurationSeconds { get; init; }
@@ -41,6 +48,10 @@ public sealed class StreamRowItem
     public long SizeBytes { get; init; }
     public string SizeText => $"{SizeBytes / 1024.0 / 1024.0:F2} MB";
     public short Headroom { get; init; }
+
+    /// <summary>Track markers of the mix: seconds, track number, and the stream id of the standalone
+    /// AWC that carries that number (Python <c>AwcRef.cues</c> + <c>cue_info</c> links).</summary>
+    public List<(double Seconds, int TrackId, uint LinkStreamId)> Cues { get; init; } = [];
 
     public static string FormatClock(double sec)
     {
@@ -173,6 +184,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     private MissionScanResult? _missionCache;
     private RpfIndex? _lastRpfIndex;
     private readonly List<StreamRowItem> _allStreams = [];
+    private readonly Dictionary<int, (string Title, string Artist)> _gameTitles = [];
+    private readonly HashSet<int> _itemTrackNumbers = [];
 
     public LocalizationProxy Loc => LocalizationProxy.Instance;
 
@@ -668,6 +681,43 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 groupNames.Groups.TryGetValue(Path.GetFullPath(target).ToLowerInvariant(), out var userGroups);
                 var advertNames = NextJson.LoadOrDefault(_paths.AdvertNamesFile, () => new AdvertNamesDto());
 
+                // Python awc_tool._insert_container: (group, track number) -> standalone AWC item carrying
+                // that number; its first stream id links the cue markers to a track name.
+                var tids = new Dictionary<(int Group, int Tid), AwcItem>();
+                foreach (var it in scanResult.Items)
+                {
+                    if (it.TrackId is int tid)
+                    {
+                        tids.TryAdd((it.Group, tid), it);
+                    }
+                }
+
+                // Python awc_texts.numbers + read_titles: the game's text table names the track numbers
+                // of single recordings and of the mix markers (data.rpf next to the archive).
+                var wantedTids = new HashSet<int>();
+                foreach (var it in scanResult.Items)
+                {
+                    if (it.TrackId is int tid)
+                    {
+                        wantedTids.Add(tid);
+                    }
+                    if (it.Cues is { Count: > 0 })
+                    {
+                        foreach (var c in it.Cues)
+                        {
+                            wantedTids.Add((int)c[1].GetInt64());
+                        }
+                    }
+                }
+                foreach (int n in wantedTids) _itemTrackNumbers.Add(n);
+                if (wantedTids.Count > 0 && File.Exists(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)) ?? string.Empty, "data.rpf")))
+                {
+                    foreach (var (tid, pair) in TextTableReader.ReadTitles(target, wantedTids))
+                    {
+                        _gameTitles[tid] = pair;
+                    }
+                }
+
                 foreach (var item in scanResult.Items)
                 {
                     foreach (var st in item.Streams)
@@ -691,8 +741,26 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             : $"{Path.GetFileNameWithoutExtension(target)}_{st.Index}_{sidHex}";
                         string artist = !string.IsNullOrWhiteSpace(idxInfo.Artist) ? idxInfo.Artist
                             : (rec?.Artist ?? string.Empty);
+                        bool hasKnownName = !string.IsNullOrWhiteSpace(idxInfo.Title)
+                            || !string.IsNullOrWhiteSpace(idxInfo.Artist)
+                            || !string.IsNullOrWhiteSpace(rec?.Title)
+                            || !string.IsNullOrWhiteSpace(rec?.Artist)
+                            || !string.IsNullOrWhiteSpace(adName);
 
                         long itemLen = item.Length ?? 0;
+                        var cueList = new List<(double, int, uint)>();
+                        if (item.Cues is { Count: > 0 })
+                        {
+                            foreach (var c in item.Cues)
+                            {
+                                double t = c[0].GetDouble();
+                                int val = (int)c[1].GetInt64();
+                                uint link = tids.TryGetValue((item.Group, val), out var cand) && cand.Streams.Count > 0
+                                    ? cand.Streams[0].Id
+                                    : 0;
+                                cueList.Add((t, val, link));
+                            }
+                        }
                         _allStreams.Add(new StreamRowItem
                         {
                             ContainerPath = target,
@@ -706,6 +774,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             GroupLabel = GroupByStation ? stLabel : posLabel,
                             Title = title,
                             Artist = artist,
+                            HasKnownName = hasKnownName,
+                            Cues = cueList,
                             Codec = st.Codec == AwcConstants.OpusCodecId ? "Opus" : $"0x{st.Codec:X2}",
                             ChannelsLabel = st.Channels == 1 ? "Mono" : "Stereo",
                             DurationSeconds = st.Seconds,
@@ -886,13 +956,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         var fmt = ParseSelectedFormat();
         if (fmt == ExportFormat.AudacityLof) fmt = ExportFormat.Wav;
 
-        BeginWork($"Saving stem {st.StemName}…");
+        BeginWork($"Saving score stem…");
         var ct = _workCts!.Token;
         try
         {
             Directory.CreateDirectory(OutputFolder);
-            string piecePrefix = SelectedScorePiece is not null ? SanitizeFileName(SelectedScorePiece.Title) + " - " : string.Empty;
-            string stemSafe = SanitizeFileName(string.IsNullOrWhiteSpace(st.StemName) ? $"Stem_{st.Number}" : st.StemName);
             string ext = fmt switch
             {
                 ExportFormat.Wav => ".wav",
@@ -900,7 +968,37 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 ExportFormat.Mp3 => ".mp3",
                 _ => ".opus",
             };
-            string dst = Path.Combine(OutputFolder, piecePrefix + stemSafe + ext);
+
+            // Python awc_score_ui.save_streams: out/Score/<group_name>/<sub>/<title>_stems/NN_<stem>_<ID>.<ext>
+            var piece = SelectedScorePiece;
+            string groupDir = piece is not null ? ScoreEngine.GroupName(piece.Group) : "Score";
+            string subDir = piece is not null ? piece.Subgroup : string.Empty;
+            string titleDir = piece is not null ? piece.Title : "Stems";
+            string stemsDir = Path.Combine(OutputFolder, "Score",
+                ExportHelpers.SafeFileName(groupDir, "_"),
+                ExportHelpers.SafeFileName(subDir, "_"),
+                ExportHelpers.SafeFileName(titleDir, "_") + "_stems");
+            Directory.CreateDirectory(stemsDir);
+            string stemName = string.IsNullOrWhiteSpace(st.StemName) ? $"Stem_{st.Number}" : st.StemName;
+            string stemLabel = ExportHelpers.SafeFileName(stemName, "STEM");
+            string tagId = string.IsNullOrEmpty(st.StreamIdHex) ? string.Empty : "_" + st.StreamIdHex;
+            string stemExt = fmt switch
+            {
+                ExportFormat.Wav => ".wav",
+                ExportFormat.Flac => ".flac",
+                ExportFormat.Mp3 => ".mp3",
+                _ => ".opus",
+            };
+            string dst = Path.Combine(stemsDir, $"{st.Number ?? 1:D2}_{stemLabel}{tagId}{stemExt}");
+
+            // Python awc_score_ui.save_streams tags: TITLE "<piece> – <stem>", ALBUM "<group> – <sub>",
+            // COMMENT "<stream id hex>" or the piece's internal name.
+            var stemTags = new Dictionary<string, string>
+            {
+                ["TITLE"] = piece is not null ? $"{piece.Title} \u2013 {stemName}" : stemName,
+                ["ALBUM"] = piece is not null ? $"{groupDir} \u2013 {subDir}" : groupDir,
+                ["COMMENT"] = !string.IsNullOrEmpty(st.StreamIdHex) ? st.StreamIdHex : (piece?.Name ?? string.Empty),
+            };
 
             await Task.Run(async () =>
             {
@@ -909,19 +1007,20 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     if (st.IsRawBankStream)
                     {
                         using var raw = new RawBankOpusPacketSource(archive, st.BaseOffset, st.Length, st.Channels, st.Headroom, applyHeadroom: true);
-                        raw.WriteOggOpus(dst);
+                        raw.WriteOggOpus(dst, stemTags);
                     }
                     else
                     {
                         var awc = new AwcFile(archive, st.BaseOffset, st.Length > 0 ? st.Length : null);
-                        awc.Extract(new Dictionary<int, string> { [st.StreamIndex] = dst }, null, ct);
+                        awc.Extract(new Dictionary<int, string> { [st.StreamIndex] = dst }, null, ct,
+                            tags: new Dictionary<int, IReadOnlyDictionary<string, string>> { [st.StreamIndex] = stemTags });
                     }
                 }
                 else if (fmt == ExportFormat.Wav)
                 {
                     using var pkt = CreateScoreStemPacketSource(archive, st);
                     using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                    WavWriter.WritePcm16(prov, dst, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                    WavWriter.WritePcm16(prov, dst, stemTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                 }
                 else
                 {
@@ -934,7 +1033,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
                         WavWriter.WritePcm16(prov, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
                         await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, dst, fmt,
-                            new Dictionary<string, string> { ["title"] = st.StemName },
+                            stemTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                             cancellationToken: ct);
                     }
                     finally
@@ -1008,25 +1107,43 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }
 
                 var segments = new List<BranchSegment>();
+                var chapters = new List<FfmpegLocator.FfmpegChapter>();
+                double chStart = 0;
                 foreach (string token in BranchSequenceItems.Select(r => r.Token).ToList())
                 {
                     ct.ThrowIfCancellationRequested();
                     if (token == MissionMixEngine.SilenceToken)
                     {
                         segments.Add(new BranchSegment("Pause", TimeSpan.FromSeconds(2.0)));
+                        chapters.Add(new FfmpegLocator.FfmpegChapter(chStart, chStart + 2.0, "Pause (BPM Transition)"));
+                        chStart += 2.0;
                         continue;
                     }
                     if (!byId.TryGetValue(token, out var piece) && !byName.TryGetValue(token, out piece)) continue;
                     if (piece.Parts.Count == 0 && piece.Stems.Count == 0) continue;
                     segments.Add(new BranchSegment(piece.Title, CreateScorePieceProvider(archive, piece), ownsProvider: true));
+                    double dSec = piece.DurationSeconds;
+                    chapters.Add(new FfmpegLocator.FfmpegChapter(chStart, chStart + dSec, token));
+                    chStart += dSec;
                 }
 
                 if (segments.Count == 0) throw new InvalidOperationException("No playable segments in branch.");
 
+                // Python awc_score_ui.export_branch_mix: title="<branch_sub> — <branch label>",
+                // album="<branch_sub>", chapters one per item ("Pause (BPM Transition)" for _SILENCE_).
+                string branchSub = !string.IsNullOrWhiteSpace(SelectedMission?.ScoreSubgroup)
+                    ? SelectedMission.ScoreSubgroup
+                    : SelectedScorePiece?.Subgroup ?? string.Empty;
+                var mixTags = new Dictionary<string, string>
+                {
+                    ["title"] = $"{branchSub} \u2014 {SelectedBranch?.Label ?? "Mix"}",
+                    ["album"] = branchSub,
+                };
+
                 using var seq = new SequentialBranchDataProvider(segments);
                 if (fmt == ExportFormat.Wav)
                 {
-                    WavWriter.WritePcm16(seq, dst, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                    WavWriter.WritePcm16(seq, dst, mixTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                 }
                 else
                 {
@@ -1036,8 +1153,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     try
                     {
                         WavWriter.WritePcm16(seq, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
-                        await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, dst, fmt,
-                            new Dictionary<string, string> { ["title"] = SelectedBranch?.Label ?? "Branch Mix" },
+                        await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, dst, fmt, mixTags,
+                            chapters: chapters,
                             cancellationToken: ct);
                     }
                     finally
@@ -1669,17 +1786,20 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy) return;
 
+        // Python awc_tool: the chosen format applies to every extractable target.
+        var fmt = overrideFormat ?? ParseSelectedFormat();
+
         // If on Interactive Score tab (or no stream/group selected) and a ScorePiece is selected, export the ScorePiece
         if ((SelectedTabIndex == 1 || (SelectedStream is null && SelectedStreamNode is not StreamGroupNode)) && SelectedScorePiece is not null)
         {
-            await ExtractSelectedScorePieceAsync(SelectedScorePiece, overrideFormat ?? ParseSelectedFormat());
+            await ExtractSelectedScorePieceAsync(SelectedScorePiece, fmt);
             return;
         }
 
         // If a whole Station/Group node is selected in Streams tab, extract all tracks in that group!
         if (SelectedStreamNode is StreamGroupNode grp && grp.Children.Count > 0)
         {
-            await ExtractStreamBatchAsync(grp.Children.ToList(), overrideFormat ?? ParseSelectedFormat());
+            await ExtractStreamBatchAsync(grp.Children.ToList(), fmt);
             return;
         }
 
@@ -1690,7 +1810,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await ExtractStreamBatchAsync([SelectedStream], overrideFormat ?? ParseSelectedFormat());
+        await ExtractStreamBatchAsync([SelectedStream], fmt);
     }
 
     private async Task ExtractStreamBatchAsync(IReadOnlyList<StreamRowItem> batch, ExportFormat fmt)
@@ -1730,17 +1850,44 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
                     long? len = stream.Length > 0 ? stream.Length : null;
                     var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
-                    var tags = new Dictionary<string, string>
+
+                    // Python awc_tool._extract_worker: rec = self.names.get(s.id), or {"title": label} for a
+                    // station-view row label; names.make_tags(rec, station or self._station(ref, s),
+                    // len(entries)) — TRACKNUMBER is the running playlist entry count per folder,
+                    // and every stream (named or not) gets a playlist entry.
+                    if (!playlistsByDir.TryGetValue(subDir, out var m3uEntries))
                     {
-                        ["TITLE"] = stream.Title,
-                        ["ARTIST"] = stream.Artist,
-                        ["ALBUM"] = stream.StationLabel,
-                    };
+                        m3uEntries = [];
+                        playlistsByDir[subDir] = m3uEntries;
+                    }
+                    var rec = _nameStore.Get(stream.StreamId);
+                    bool inRpfGroup = stream.ContainerPath.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase)
+                                      && stream.PhysicalGroup != 0;
+                    string station = !string.IsNullOrEmpty(rec?.Station) ? rec.Station
+                        : !string.IsNullOrWhiteSpace(stream.StationLabel) && stream.StationLabel != "Unassigned"
+                            ? stream.StationLabel
+                            : inRpfGroup ? GroupStationFallback(stream) : string.Empty;
+                    if (rec is null && stream.HasKnownName)
+                    {
+                        rec = new TrackRecord { Title = stream.Title, Artist = stream.Artist };
+                    }
+                    m3uEntries.Add((Path.GetFileName(dst), stream.DurationSeconds, rec?.Label ?? string.Empty));
+                    Dictionary<string, string> tags = rec is not null
+                        ? NameStore.MakeTags(rec, station, m3uEntries.Count)
+                        : new Dictionary<string, string>();
+
+                    // Python awc_tool: cover = icons.icon_path(station) for flac / mp3 (station logo as attached picture).
+                    string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3
+                        && stream.ContainerPath.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase)
+                        ? StationLogoCatalog.ResolveIconPath(station, _paths)
+                        : string.Empty;
 
                     if (fmt == ExportFormat.Opus)
                     {
                         awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
-                            tags: new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = tags });
+                            tags: tags.Count > 0
+                                ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = tags }
+                                : null);
                     }
                     else if (fmt == ExportFormat.Wav)
                     {
@@ -1769,8 +1916,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         try
                         {
                             awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct);
-                            await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpOpus, dst, fmt,
-                                new Dictionary<string, string> { ["title"] = stream.Title, ["artist"] = stream.Artist, ["album"] = stream.StationLabel },
+                            // Python names.ffmpeg_meta_args: keys are lowercased for -metadata.
+                            var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
+                            await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpOpus, dst, fmt, meta,
+                                coverArtPath: string.IsNullOrEmpty(cover) ? null : cover,
                                 cancellationToken: ct);
                         }
                         finally
@@ -1779,15 +1928,16 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         }
                     }
 
-                    if (WriteM3u8 && fmt != ExportFormat.AudacityLof)
+                    // Python awc_tool._extract_worker/_split_mix: cut the exported mix at its track
+                    // markers (stream copy) when "Split station mixes at track markers" is on.
+                    if (SplitMixesAtMarkers && stream.Cues.Count > 0 && fmt != ExportFormat.AudacityLof)
                     {
-                        if (!playlistsByDir.TryGetValue(subDir, out var list))
-                        {
-                            list = [];
-                            playlistsByDir[subDir] = list;
-                        }
-                        string label = string.IsNullOrWhiteSpace(stream.Artist) ? stream.Title : $"{stream.Artist} - {stream.Title}";
-                        list.Add((Path.GetFileName(dst), stream.DurationSeconds, label));
+                        string? ffmpegSplit = FfmpegLocator.FindFfmpeg()
+                            ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
+                        var cues = stream.Cues
+                            .Select(c => (c.Seconds, CueLabel(c.LinkStreamId, c.TrackId)))
+                            .ToList();
+                        await ExportHelpers.SplitMixAtMarkersAsync(ffmpegSplit, dst, cues, ct);
                     }
 
                     done++;
@@ -1855,9 +2005,6 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         try
         {
             Directory.CreateDirectory(OutputFolder);
-            string baseName = SanitizeFileName(string.IsNullOrWhiteSpace(piece.Subgroup)
-                ? piece.Title
-                : $"{piece.Subgroup} - {piece.Title}");
             string ext = fmt switch
             {
                 ExportFormat.Wav => ".wav",
@@ -1866,16 +2013,33 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 _ => ".opus",
             };
 
+            // Python awc_score_ui: out/<group_name>/<safe sub>/<safe title>[ _stems]/…
+            string groupDir = ExportHelpers.SafeFileName(ScoreEngine.GroupName(piece.Group), "_");
+            string subDir = ExportHelpers.SafeFileName(piece.Subgroup, "_");
+            string titleName = ExportHelpers.SafeFileName(piece.Title, "_");
+            string pieceDir = Path.Combine(OutputFolder, groupDir, subDir);
+            string stemsDir = Path.Combine(pieceDir, titleName + "_stems");
+            string baseName = titleName;
+
+            // Python awc_score_ui batch/single export: {"TITLE": title, "ALBUM": "<group name> – <sub>",
+            // "COMMENT": name}.
+            var pieceTags = new Dictionary<string, string>
+            {
+                ["TITLE"] = piece.Title,
+                ["ALBUM"] = $"{ScoreEngine.GroupName(piece.Group)} \u2013 {piece.Subgroup}",
+                ["COMMENT"] = piece.Name,
+            };
+
             string finalTarget = fmt == ExportFormat.AudacityLof
-                ? Path.Combine(OutputFolder, baseName, baseName + ".lof")
-                : Path.Combine(OutputFolder, baseName + ext);
+                ? Path.Combine(pieceDir, titleName, ExportHelpers.SafeStem(string.IsNullOrWhiteSpace(piece.Title) ? piece.Name : piece.Title) + ".lof")
+                : Path.Combine(pieceDir, titleName + ext);
             CrashLogger.LogInfo($"Extracting score piece '{piece.Title}' ({uniqueStems.Count} stem(s)) -> {finalTarget} ({fmt})");
 
             await Task.Run(async () =>
             {
                 if (fmt == ExportFormat.AudacityLof)
                 {
-                    string projDir = Path.Combine(OutputFolder, baseName);
+                    string projDir = Path.Combine(pieceDir, titleName);
                     string rawDir = Path.Combine(projDir, "raw");
                     Directory.CreateDirectory(rawDir);
                     var lofLines = new List<string> { "window" };
@@ -1885,7 +2049,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         ct.ThrowIfCancellationRequested();
                         idx++;
                         string stemLabel = SanitizeFileName(string.IsNullOrWhiteSpace(st.StemName) ? $"Layer_{idx}" : st.StemName);
-                        string wavName = $"{idx:D2}_{stemLabel}.wav";
+                        string wavName = $"{idx:D2}_{ExportHelpers.SafeStem(stemLabel)}.wav";
                         string wavPath = Path.Combine(projDir, wavName);
                         using var pkt = CreateScoreStemPacketSource(archive, st);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
@@ -1903,6 +2067,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }
                 else if (fmt == ExportFormat.Opus || ScoreStemsOnly)
                 {
+                    Directory.CreateDirectory(stemsDir);
                     int idx = 0;
                     foreach (var st in uniqueStems)
                     {
@@ -1911,25 +2076,35 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string stemLabel = SanitizeFileName(string.IsNullOrWhiteSpace(st.StemName) ? $"Stem_{idx}" : st.StemName);
                         string outPath = uniqueStems.Count == 1 && !ScoreStemsOnly
                             ? finalTarget
-                            : Path.Combine(OutputFolder, $"{baseName} [{idx:D2} {stemLabel}]{ext}");
+                            : Path.Combine(stemsDir, $"{idx:D2}_{ExportHelpers.SafeFileName(stemLabel, "STEM")}{ext}");
                         if (fmt == ExportFormat.Opus)
                         {
+                            // Python awc_score.export_stems: stags = piece tags with TITLE overridden.
+                            var stTags = new Dictionary<string, string>(pieceTags)
+                            {
+                                ["TITLE"] = $"{piece.Title} \u2013 {(string.IsNullOrWhiteSpace(st.StemName) ? $"Layer {idx}" : st.StemName)}",
+                            };
                             if (st.IsRawBankStream)
                             {
                                 using var raw = new RawBankOpusPacketSource(archive, st.BaseOffset, st.Length, st.Channels, st.Headroom, applyHeadroom: true);
-                                raw.WriteOggOpus(outPath);
+                                raw.WriteOggOpus(outPath, stTags);
                             }
                             else
                             {
                                 var awc = new AwcFile(archive, st.BaseOffset, st.Length > 0 ? st.Length : null);
-                                awc.Extract(new Dictionary<int, string> { [st.StreamIndex] = outPath }, null, ct);
+                                awc.Extract(new Dictionary<int, string> { [st.StreamIndex] = outPath }, null, ct,
+                                    tags: new Dictionary<int, IReadOnlyDictionary<string, string>> { [st.StreamIndex] = stTags });
                             }
                         }
                         else if (fmt == ExportFormat.Wav)
                         {
+                            var stTags = new Dictionary<string, string>(pieceTags)
+                            {
+                                ["TITLE"] = $"{piece.Title} \u2013 {(string.IsNullOrWhiteSpace(st.StemName) ? $"Layer {idx}" : st.StemName)}",
+                            };
                             using var pkt = CreateScoreStemPacketSource(archive, st);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                            WavWriter.WritePcm16(prov, outPath, null, ct);
+                            WavWriter.WritePcm16(prov, outPath, stTags, null, ct);
                         }
                         else
                         {
@@ -1938,11 +2113,15 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             string tmpWav = outPath + ".tmp.wav";
                             try
                             {
+                                var stTags = new Dictionary<string, string>(pieceTags)
+                                {
+                                    ["TITLE"] = $"{piece.Title} \u2013 {(string.IsNullOrWhiteSpace(st.StemName) ? $"Layer {idx}" : st.StemName)}",
+                                };
                                 using var pkt = CreateScoreStemPacketSource(archive, st);
                                 using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
                                 WavWriter.WritePcm16(prov, tmpWav, null, ct);
                                 await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, outPath, fmt,
-                                    new Dictionary<string, string> { ["title"] = $"{piece.Title} - {st.StemName}", ["artist"] = piece.Subgroup },
+                                    stTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                                     cancellationToken: ct);
                             }
                             finally
@@ -1958,7 +2137,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     using var mixer = CreateScorePieceProvider(archive, piece);
                     if (fmt == ExportFormat.Wav)
                     {
-                        WavWriter.WritePcm16(mixer, finalTarget, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                        WavWriter.WritePcm16(mixer, finalTarget, pieceTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                     }
                     else
                     {
@@ -1969,7 +2148,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         {
                             WavWriter.WritePcm16(mixer, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
                             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, finalTarget, fmt,
-                                new Dictionary<string, string> { ["title"] = piece.Title, ["artist"] = piece.Subgroup },
+                                pieceTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                                 cancellationToken: ct);
                         }
                         finally
@@ -2471,6 +2650,45 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         var invalid = Path.GetInvalidFileNameChars();
         return string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c)).Trim();
+    }
+
+    /// <summary>
+    /// Python <c>awc_tool._station</c> fallback: the custom name of the stream's group from
+    /// <c>groups.json</c> (<c>_gname</c>), empty when unset or when the name looks like a station mix (" + ").
+    /// </summary>
+    private string GroupStationFallback(StreamRowItem stream)
+    {
+        string name = string.Empty;
+        var groupNames = NextJson.LoadOrDefault(_paths.GroupNamesFile, () => new GroupNamesDto());
+        if (groupNames.Groups.TryGetValue(Path.GetFullPath(stream.ContainerPath).ToLowerInvariant(), out var byGroup)
+            && byGroup.TryGetValue(stream.PhysicalGroup.ToString(), out var custom)
+            && !string.IsNullOrWhiteSpace(custom))
+        {
+            name = custom;
+        }
+        return name.Contains(" + ", StringComparison.Ordinal) ? string.Empty : name;
+    }
+
+    /// <summary>
+    /// Python <c>awc_tool._cue_label</c>: the name of the track that starts at marker <paramref name="trackId"/> —
+    /// the linked standalone AWC's name store record, else the game's text table entry
+    /// (<c>"Artist – Title"</c> via <c>texts.pretty</c>), else <c>cue_track</c>.
+    /// </summary>
+    private string CueLabel(uint linkStreamId, int trackId)
+    {
+        if (linkStreamId != 0)
+        {
+            var linkRec = _nameStore.Get(linkStreamId);
+            if (!string.IsNullOrEmpty(linkRec?.Label)) return linkRec.Label;
+        }
+        if (_gameTitles.TryGetValue(trackId, out var pair))
+        {
+            string title = TextTableReader.Pretty(pair.Title);
+            string artist = TextTableReader.Pretty(pair.Artist);
+            string label = !string.IsNullOrEmpty(artist) ? $"{artist} \u2013 {title}" : title;
+            if (!string.IsNullOrEmpty(label)) return label;
+        }
+        return I18n.Tr("cue_track", trackId);
     }
 
     private void OnPlaybackTick(object? sender, EventArgs e)
