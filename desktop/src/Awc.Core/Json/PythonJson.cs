@@ -4,6 +4,12 @@ using System.Text;
 namespace Awc.Core.Json;
 
 /// <summary>
+/// A Python <c>int</c> serialized by <see cref="PythonJson"/>: digits, never a <c>.0</c>.
+/// Needed where Python mixed ints and floats in one list (score piece signatures).
+/// </summary>
+public readonly record struct PyInt(long Value);
+
+/// <summary>
 /// Serializes values exactly like Python's <c>json.dumps(..., sort_keys=True, ensure_ascii=False)</c>
 /// (default separators <c>", "</c> / <c>": "</c>, Python <c>repr()</c> float formatting, Python string
 /// escapes). Used for the pack <c>sig</c> fingerprint so a pack written by this exporter compares as
@@ -53,6 +59,9 @@ public static class PythonJson
                 break;
             case decimal m:
                 AppendDouble(sb, (double)m);
+                break;
+            case PyInt pi:
+                sb.Append(pi.Value.ToString(CultureInfo.InvariantCulture));
                 break;
             case int i:
                 sb.Append(i.ToString(CultureInfo.InvariantCulture));
