@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Awc.Radio.Engine.Packs;
@@ -23,6 +25,12 @@ public sealed class AwcPackWriter : IDisposable
     private readonly FileStream _stream;
     private readonly Dictionary<string, (long Offset, long Length)> _entries = new(StringComparer.Ordinal);
     private bool _finalized;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // json.dumps(ensure_ascii=False)
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
 
     public AwcPackWriter(string outputPath)
     {
@@ -54,20 +62,34 @@ public sealed class AwcPackWriter : IDisposable
             return;
         }
 
-        var manifest = new Dictionary<string, object?>(manifestMetadata)
+        var manifest = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
+            // radio/awc_android.py:721: "created" is ISO-8601 UTC ("YYYY-MM-DDTHH:MM:SSZ"), not a Unix timestamp,
+            // and meta key order is "v", "created", "sig", entries…, "files".
             ["v"] = AwcPackFormat.Version,
-            ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            ["files"] = _entries.ToDictionary(
-                kv => kv.Key,
-                kv => new long[] { kv.Value.Offset, kv.Value.Length }),
+            ["created"] = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
         };
+        foreach (var kv in manifestMetadata)
+        {
+            if (kv.Key is "v" or "created" or "files")
+            {
+                continue;
+            }
+            manifest[kv.Key] = kv.Value;
+        }
+        manifest["files"] = _entries.ToDictionary(
+            kv => kv.Key,
+            kv => new long[] { kv.Value.Offset, kv.Value.Length });
         if (manifest.TryGetValue("signature", out var sigVal) && !manifest.ContainsKey("sig"))
         {
             manifest["sig"] = sigVal;
         }
 
-        byte[] indexBytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        // radio/awc_android.py PackWriter.finish: json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        byte[] indexBytes = Encoding.UTF8.GetBytes(PythonJson.DumpCompact(manifest));
+        // NOTE: json.dumps writes lists compactly and lets floats use repr(); STJ matches both closely
+        // enough for the Android org.json reader, and the signature itself is computed separately
+        // over the station entries via PythonJson.
         long indexOffset = _stream.Position;
         _stream.Write(indexBytes);
 
@@ -179,6 +201,12 @@ public sealed class AwcPackReader : IDisposable
         return got == buf.Length ? buf : buf[..got];
     }
 
+    /// <summary>
+    /// The <c>sig</c> fingerprint stored in a *complete* pack, or <c>null</c> (no file, damaged, or only
+    /// partly written). Exact port of <c>radio/awc_android.py::read_signature</c>: the header must point
+    /// at a manifest that ends at the end of the file, and every item the manifest names must have its
+    /// <c>t/<k></c> track (or, with a <c>mix</c> recipe, every stem it mixes) inside the pack.
+    /// </summary>
     public static string? TryReadSignature(string packPath)
     {
         if (!File.Exists(packPath))
@@ -188,10 +216,97 @@ public sealed class AwcPackReader : IDisposable
 
         try
         {
-            using var reader = new AwcPackReader(packPath);
-            return reader.Signature;
+            using var fs = new FileStream(packPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long fileSize = fs.Length;
+            Span<byte> head = stackalloc byte[AwcPackFormat.HeaderSize];
+            if (ReadExact(fs, head) < AwcPackFormat.HeaderSize)
+            {
+                return null;
+            }
+            if (!head[..8].SequenceEqual(Encoding.ASCII.GetBytes(AwcPackFormat.Magic)))
+            {
+                return null;
+            }
+
+            long indexOffset = (long)BinaryPrimitives.ReadUInt64LittleEndian(head[16..24]);
+            long indexLength = (long)BinaryPrimitives.ReadUInt64LittleEndian(head[24..32]);
+            if (indexOffset < AwcPackFormat.HeaderSize || indexLength <= 0 || indexLength > 64L << 20
+                || indexOffset + indexLength != fileSize)
+            {
+                return null;
+            }
+
+            fs.Seek(indexOffset, SeekOrigin.Begin);
+            var idxBuf = new byte[indexLength];
+            if (ReadExact(fs, idxBuf) < (int)indexLength)
+            {
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(idxBuf));
+            var meta = doc.RootElement;
+            if (!meta.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var f in files.EnumerateObject())
+            {
+                names.Add(f.Name);
+            }
+
+            foreach (var container in new[] { "stations", "podcasts", "scores", "news", "playlists" })
+            {
+                if (!meta.TryGetProperty(container, out var list) || list.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+                foreach (var st in list.EnumerateArray())
+                {
+                    foreach (var key in new[] { "songs", "jingles", "ads", "talk", "beds", "episodes", "pieces", "voices", "items" })
+                    {
+                        if (!st.TryGetProperty(key, out var items) || items.ValueKind != JsonValueKind.Array)
+                        {
+                            continue;
+                        }
+                        foreach (var item in items.EnumerateArray())
+                        {
+                            if (item.ValueKind != JsonValueKind.Object)
+                            {
+                                return null;
+                            }
+                            if (item.TryGetProperty("mix", out var mix) && mix.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var clip in mix.EnumerateArray())
+                                {
+                                    if (clip.ValueKind != JsonValueKind.Array || clip.GetArrayLength() == 0
+                                        || clip[0].ValueKind != JsonValueKind.String
+                                        || !names.Contains(clip[0].GetString()!))
+                                    {
+                                        return null;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                if (!item.TryGetProperty("k", out var kEl) || kEl.ValueKind != JsonValueKind.String
+                                    || !names.Contains("t/" + kEl.GetString()))
+                                {
+                                    return null;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Python: str(meta.get("sig", "")) — a missing fingerprint is "", never a match.
+            return meta.TryGetProperty("sig", out var sig) && sig.ValueKind == JsonValueKind.String
+                ? sig.GetString()
+                : string.Empty;
         }
-        catch
+        catch (Exception e) when (e is IOException or JsonException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
         {
             return null;
         }

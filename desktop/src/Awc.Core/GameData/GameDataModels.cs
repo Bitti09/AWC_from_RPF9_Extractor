@@ -102,8 +102,9 @@ public sealed class RuleRow
 
 /// <summary>
 /// A single DJ speech clip inside a speech container (<c>[bankBaseOffset, streamIndex, durationSeconds]</c>).
+/// <c>ItemLength</c> is the length of the containing bank item (<c>index["items"][base]["length"]</c>).
 /// </summary>
-public sealed record DjSpeechClip(long BankOffset, int StreamIndex, double DurationSeconds, short Headroom = 0);
+public sealed record DjSpeechClip(long BankOffset, int StreamIndex, double DurationSeconds, short Headroom = 0, long ItemLength = 0);
 
 /// <summary>
 /// An AWC <c>0xBD</c> DJ talk window (<c>i</c> = intro or <c>o</c> = outro) with the speech lines that fit inside it.
@@ -119,6 +120,12 @@ public sealed class DjWindowLines
 /// A chapter marker inside a long radio mix (from AWC <c>0xBD</c> <c>trackid</c> events + <c>data.rpf</c>).
 /// </summary>
 public sealed record MixChapter(double StartSeconds, string Title, string Artist);
+
+/// <summary>
+/// One part of a multi-part recording (talk show / DJ set): <c>[bankBaseOffset, streamIndex]</c> with the
+/// length of the containing item (<c>index["items"][base]["length"]</c> in Python).
+/// </summary>
+public sealed record RadioPartRef(long BaseOffset, int StreamIndex, long Length);
 
 /// <summary>
 /// Metadata for a single radio track/clip (from archive scan + gamedata + credits/data.rpf + 0xBD cues).
@@ -143,6 +150,9 @@ public sealed class RadioTrackEntry
     public int Channels { get; set; } = 2;
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
+
+    /// <summary>Python <c>name</c>: the episode name a podcast episode carries next to its <c>title</c>.</summary>
+    public string EpisodeName { get; set; } = string.Empty;
     public string Station { get; set; } = string.Empty;
     public RadioCategory Category { get; set; } = RadioCategory.Songs;
     public string PoolCategory { get; set; } = "music";
@@ -154,6 +164,15 @@ public sealed class RadioTrackEntry
     public DjWindowLines? DjOutroWindow { get; set; }
     public List<(double Start, double End)> DjWindows { get; set; } = [];
     public List<MixChapter> Chapters { get; set; } = [];
+
+    /// <summary>Python <c>parts</c>: the recording is these streams joined end to end (talk show, DJ set).</summary>
+    public List<RadioPartRef> Parts { get; set; } = [];
+
+    /// <summary>Python <c>cut</c>: [start, end] seconds cut out of a long mix.</summary>
+    public List<double> Cut { get; set; } = [];
+
+    /// <summary>Python <c>stems</c>: stream indexes mixed together (multi-layer recording).</summary>
+    public List<int> Stems { get; set; } = [];
 }
 
 /// <summary>
@@ -164,9 +183,13 @@ public sealed class StationProgrammeRules
     public bool IsTalkRadio { get; set; }
     public Dictionary<string, List<RuleRow>> Table { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> History { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public HashSet<string> Sequence { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Python <c>rules["sequence"]</c>: ordered list — order matters in the signature.</summary>
+    public List<string> Sequence { get; set; } = [];
     public Dictionary<string, List<string>> Pools { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public HashSet<string> AdvertKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Python <c>rules["ads"]</c>: ordered list of flagged advert keys.</summary>
+    public List<string> AdvertKeys { get; set; } = [];
     public Dictionary<string, Dictionary<string, List<TransitionRule>>> Transitions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int AdvertsPerBreak { get; set; } = 3;
     public double MinMinutesBetweenAdverts { get; set; } = 8.0;

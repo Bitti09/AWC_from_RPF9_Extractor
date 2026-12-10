@@ -90,8 +90,8 @@ public static class RadioIndexLoader
                 ReadTrackArray(stEl, "talk", stName, RadioCategory.DjTalk, st.Talk, itemMeta);
                 ReadTrackArray(stEl, "ads", stName, RadioCategory.Adverts, st.Adverts, itemMeta);
                 ReadTrackArray(stEl, "beds", stName, RadioCategory.MusicBeds, st.MusicBeds, itemMeta);
-                ReadClipArray(stEl, "toads", st.DjToAds);
-                ReadClipArray(stEl, "tonews", st.DjToNews);
+                ReadClipArray(stEl, "toads", st.DjToAds, itemMeta);
+                ReadClipArray(stEl, "tonews", st.DjToNews, itemMeta);
 
                 if (stEl.TryGetProperty("rules", out var rulesEl) && rulesEl.ValueKind == JsonValueKind.Object)
                 {
@@ -189,7 +189,11 @@ public static class RadioIndexLoader
         }
     }
 
-    private static void ReadClipArray(JsonElement parent, string prop, List<DjSpeechClip> dest)
+    private static void ReadClipArray(
+        JsonElement parent,
+        string prop,
+        List<DjSpeechClip> dest,
+        Dictionary<long, (long Length, Dictionary<int, short> Headrooms)> itemMeta)
     {
         if (!parent.TryGetProperty(prop, out var arr) || arr.ValueKind != JsonValueKind.Array) return;
         foreach (var el in arr.EnumerateArray())
@@ -200,7 +204,12 @@ public static class RadioIndexLoader
                 int idx = el[1].GetInt32();
                 double sec = el[2].GetDouble();
                 short hr = el.GetArrayLength() >= 4 ? (short)el[3].GetInt32() : (short)0;
-                dest.Add(new DjSpeechClip(bank, idx, sec, hr));
+                if (hr == 0 && itemMeta.TryGetValue(bank, out var meta) && meta.Headrooms.TryGetValue(idx, out short mhr))
+                {
+                    hr = mhr;
+                }
+                long itemLen = itemMeta.TryGetValue(bank, out var pm) ? pm.Length : 0;
+                dest.Add(new DjSpeechClip(bank, idx, sec, hr, itemLen));
             }
         }
     }
@@ -234,6 +243,8 @@ public static class RadioIndexLoader
             Headroom = hr,
             Title = title,
             Artist = GetStr(el, "artist"),
+            // Python podcast episodes carry "name" (the episode name) next to "title"; both go into the pack.
+            EpisodeName = GetStr(el, "name"),
             Station = station,
             Category = cat,
             CueInSeconds = GetDouble(el, "cue"),
@@ -255,14 +266,43 @@ public static class RadioIndexLoader
 
         if (el.TryGetProperty("dj", out var djEl) && djEl.ValueKind == JsonValueKind.Object)
         {
-            if (djEl.TryGetProperty("i", out var iEl)) tr.DjIntroWindow = ParseDjWindow(iEl);
-            if (djEl.TryGetProperty("o", out var oEl)) tr.DjOutroWindow = ParseDjWindow(oEl);
+            if (djEl.TryGetProperty("i", out var iEl)) tr.DjIntroWindow = ParseDjWindow(iEl, itemMeta);
+            if (djEl.TryGetProperty("o", out var oEl)) tr.DjOutroWindow = ParseDjWindow(oEl, itemMeta);
+        }
+
+        // Python "parts": [[base, idx], …] — a talk show / DJ set joined end to end.
+        if (el.TryGetProperty("parts", out var partsEl) && partsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var partEl in partsEl.EnumerateArray())
+            {
+                if (partEl.ValueKind != JsonValueKind.Array || partEl.GetArrayLength() < 2) continue;
+                long pb = partEl[0].GetInt64();
+                int pi = partEl[1].GetInt32();
+                long plen = itemMeta.TryGetValue(pb, out var pm) ? pm.Length : 0;
+                tr.Parts.Add(new RadioPartRef(pb, pi, plen));
+            }
+        }
+
+        // Python "cut": (start, end) seconds cut out of a long mix.
+        if (el.TryGetProperty("cut", out var cutEl) && cutEl.ValueKind == JsonValueKind.Array && cutEl.GetArrayLength() >= 2)
+        {
+            tr.Cut.Add(cutEl[0].GetDouble());
+            tr.Cut.Add(cutEl[1].GetDouble());
+        }
+
+        // Python "stems": stream indexes mixed together (multi-layer recording).
+        if (el.TryGetProperty("stems", out var stemsEl) && stemsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var stemEl in stemsEl.EnumerateArray())
+            {
+                if (stemEl.ValueKind == JsonValueKind.Number) tr.Stems.Add(stemEl.GetInt32());
+            }
         }
 
         return tr;
     }
 
-    private static DjWindowLines? ParseDjWindow(JsonElement el)
+    private static DjWindowLines? ParseDjWindow(JsonElement el, Dictionary<long, (long Length, Dictionary<int, short> Headrooms)> itemMeta)
     {
         if (el.ValueKind != JsonValueKind.Array || el.GetArrayLength() < 3) return null;
         var win = new DjWindowLines
@@ -276,7 +316,15 @@ public static class RadioIndexLoader
             {
                 if (c.ValueKind == JsonValueKind.Array && c.GetArrayLength() >= 3)
                 {
-                    win.Lines.Add(new DjSpeechClip(c[0].GetInt64(), c[1].GetInt32(), c[2].GetDouble()));
+                    long bank = c[0].GetInt64();
+                    int idx = c[1].GetInt32();
+                    short hr = 0;
+                    if (itemMeta.TryGetValue(bank, out var meta) && meta.Headrooms.TryGetValue(idx, out short mhr))
+                    {
+                        hr = mhr;
+                    }
+                    long itemLen = itemMeta.TryGetValue(bank, out var pm) ? pm.Length : 0;
+                    win.Lines.Add(new DjSpeechClip(bank, idx, c[2].GetDouble(), hr, itemLen));
                 }
             }
         }
@@ -313,7 +361,6 @@ public static class RadioIndexLoader
                 if (item.ValueKind == JsonValueKind.String) rules.AdvertKeys.Add(item.GetString()!);
             }
         }
-
         if (el.TryGetProperty("pools", out var pEl) && pEl.ValueKind == JsonValueKind.Object)
         {
             foreach (var prop in pEl.EnumerateObject())

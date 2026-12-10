@@ -115,31 +115,59 @@ public static class LegacyDataMigrator
                 dto.TtpfPath = ttpf.GetString() ?? string.Empty;
             if (root.TryGetProperty("lang", out var lang) && lang.ValueKind == JsonValueKind.String)
                 dto.Language = lang.GetString() ?? "en";
-            if (root.TryGetProperty("fade", out var fade) && fade.TryGetDouble(out double fadeVal))
+            // Python radio.json keys (radio/awc_radio.py): "crossfade", "last_station", "vol", "dj", "content",
+            // "podcast_memory". "fade" is accepted as a legacy alias for "crossfade".
+            if (root.TryGetProperty("crossfade", out var fade) && fade.TryGetDouble(out double fadeVal))
                 dto.CrossfadeSeconds = Math.Clamp(fadeVal, 0.0, 12.0);
+            else if (root.TryGetProperty("fade", out var oldFade) && oldFade.TryGetDouble(out double oldFadeVal))
+                dto.CrossfadeSeconds = Math.Clamp(oldFadeVal, 0.0, 12.0);
             if (root.TryGetProperty("dj", out var dj) && dj.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 dto.DjOverSongs = dj.GetBoolean();
-            if (root.TryGetProperty("station", out var st) && st.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("last_station", out var st) && st.ValueKind == JsonValueKind.String)
                 dto.LastStation = st.GetString() ?? string.Empty;
-            if (root.TryGetProperty("volume", out var vol) && vol.TryGetDouble(out double v))
+            if (root.TryGetProperty("vol", out var vol) && vol.TryGetDouble(out double v))
                 dto.Volume = v > 1.0 ? Math.Clamp(v / 100.0, 0.0, 1.0) : Math.Clamp(v, 0.0, 1.0);
 
+            // CONTENT = ("ads", "news", "dj", "talk", "jingles"); the fallback is the older single "ads" switch.
             if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
             {
                 var set = content.EnumerateArray()
                     .Where(e => e.ValueKind == JsonValueKind.String)
                     .Select(e => e.GetString() ?? string.Empty)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                dto.ContentAdverts = set.Contains("ad") || set.Contains("adverts");
+                dto.ContentAdverts = set.Contains("ads");
                 dto.ContentNews = set.Contains("news");
                 dto.ContentDjTalk = set.Contains("dj");
                 dto.ContentTalkShows = set.Contains("talk");
-                dto.ContentJingles = set.Contains("jingle") || set.Contains("jingles");
+                dto.ContentJingles = set.Contains("jingles");
+            }
+            else if (root.TryGetProperty("ads", out var oldAds) && oldAds.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                // Older settings: one "ads" switch (legacy content_set(bool)).
+                dto.ContentAdverts = oldAds.GetBoolean();
             }
 
-            if (root.TryGetProperty("podcasts", out var pods) && pods.ValueKind == JsonValueKind.Object)
+            // Python awc_radio_podcasts.py: cfg["podcast_memory"] = {"heard": {key: [sec, done]}, "last": {...}}
+            if (root.TryGetProperty("podcast_memory", out var pods) && pods.ValueKind == JsonValueKind.Object
+                && pods.TryGetProperty("heard", out var heard) && heard.ValueKind == JsonValueKind.Object)
             {
-                foreach (var prop in pods.EnumerateObject())
+                foreach (var prop in heard.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Array && prop.Value.GetArrayLength() >= 1
+                        && prop.Value[0].TryGetDouble(out double sec))
+                    {
+                        dto.PodcastPositions[prop.Name] = sec;
+                    }
+                    else if (prop.Value.TryGetDouble(out double direct))
+                    {
+                        dto.PodcastPositions[prop.Name] = direct;
+                    }
+                }
+            }
+            else if (root.TryGetProperty("podcasts", out var oldPods) && oldPods.ValueKind == JsonValueKind.Object)
+            {
+                // Older settings: plain {key: seconds} under "podcasts".
+                foreach (var prop in oldPods.EnumerateObject())
                 {
                     if (prop.Value.TryGetDouble(out double sec))
                     {

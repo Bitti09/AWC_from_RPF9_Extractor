@@ -69,7 +69,7 @@ public sealed class ScoreStemInfo
 public sealed class ScorePiece
 {
     public string Id { get; set; } = string.Empty;
-    public string Group { get; set; } = "open_world";
+    public string Group { get; set; } = "openworld";
     public string Subgroup { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -102,7 +102,7 @@ public sealed class ScoreCacheDocument
 /// </summary>
 public static class ScoreEngine
 {
-    public static readonly string[] Groups = ["open_world", "missions", "compounds", "activities", "places", "menu"];
+    public static readonly string[] Groups = ["openworld", "mission", "compound", "activity", "places", "menu"];
 
     public static ScoreCacheDocument LoadCache(AppPaths? paths = null)
     {
@@ -137,7 +137,7 @@ public static class ScoreEngine
                     var piece = new ScorePiece
                     {
                         Id = GetStr(el, "id"),
-                        Group = GetStr(el, "group", "open_world"),
+                        Group = GetStr(el, "group", "openworld"),
                         Subgroup = GetStr(el, "sub"),
                         Title = GetStr(el, "title"),
                         Name = GetStr(el, "name"),

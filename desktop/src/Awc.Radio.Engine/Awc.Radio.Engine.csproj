@@ -5,5 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Awc.Core\Awc.Core.csproj" />
+    <ProjectReference Include="..\Awc.Audio\Awc.Audio.csproj" />
   </ItemGroup>
 </Project>
