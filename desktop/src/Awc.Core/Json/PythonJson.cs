@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace Awc.Radio.Engine.Packs;
+namespace Awc.Core.Json;
 
 /// <summary>
 /// Serializes values exactly like Python's <c>json.dumps(..., sort_keys=True, ensure_ascii=False)</c>
