@@ -645,10 +645,13 @@ public static partial class ScoreCatalogBuilder
 
         public object[] ToList() =>
         [
-            Pos, Size, Frames, Channels, Loop ? 1 : 0, Stem, From, Until, FadeIn, FadeOut,
+            Pos, Size, Frames, Channels, Loop ? 1 : 0, Stem, From, UntilValue(Until), FadeIn, FadeOut,
             new PyInt(Sid), Snum is null ? string.Empty : new PyInt(Snum.Value), new PyInt(BankAt),
             new PyInt(BankHash), Headroom,
         ];
+
+        /// <summary>Python <c>round(...) if c["until"] else 0</c>: int 0 when open-ended, float otherwise.</summary>
+        public static object UntilValue(double until) => until == 0 ? new PyInt(0) : until;
     }
 
     private sealed class PartData
@@ -883,7 +886,7 @@ public static partial class ScoreCatalogBuilder
                 var sorted = p.Clips
                     .Select(c => (c.Pos, c.Loop, c.From, c.Until))
                     .OrderBy(t => t.Pos).ThenBy(t => t.Loop).ThenBy(t => t.From).ThenBy(t => t.Until)
-                    .Select(t => (object)new List<object> { new PyInt(t.Pos), t.Loop ? 1 : 0, t.From, t.Until })
+                    .Select(t => (object)new List<object> { new PyInt(t.Pos), t.Loop ? 1 : 0, t.From, ClipEntry.UntilValue(t.Until) })
                     .ToList();
                 key.Add(new List<object> { p.Sec, sorted, p.Listed });
             }
