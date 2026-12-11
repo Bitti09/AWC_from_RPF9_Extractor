@@ -94,7 +94,7 @@ public static class PythonJson
                     first = false;
                     WriteString(sb, rawKey?.ToString() ?? string.Empty);
                     sb.Append(keySep);
-                    Write(sb, dict[rawKey], sortKeys, compact);
+                    Write(sb, dict[rawKey!], sortKeys, compact);
                 }
                 sb.Append('}');
                 break;

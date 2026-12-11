@@ -491,6 +491,8 @@ public static partial class ScoreCatalogBuilder
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
         using var g = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var buf = new byte[scanChunk];
+        Span<byte> head = stackalloc byte[16];
+        Span<byte> form = stackalloc byte[32];
         while (pos < size)
         {
             Cancelled(cancel);
@@ -505,7 +507,6 @@ public static partial class ScoreCatalogBuilder
                 if (at > last)
                 {
                     last = at;
-                    Span<byte> head = stackalloc byte[16];
                     if (i + 16 <= got)
                     {
                         buf.AsSpan(i, 16).CopyTo(head);
@@ -555,7 +556,6 @@ public static partial class ScoreCatalogBuilder
                                     // 0x76 in all three documented forms; for the 32-byte form the
                                     // codec id comes from 0x1C (not 0x13) and the channels from 0x1D.
                                     g.Seek(at + fmt.Pos, SeekOrigin.Begin);
-                                    Span<byte> form = stackalloc byte[32];
                                     int formLen = (int)Math.Min(32, fmt.Size);
                                     if (g.ReadAtLeast(form, formLen, throwOnEndOfStream: false) < 20) continue;
                                     var format = AwcFormatInfo.Parse(form[..formLen]);
@@ -1336,7 +1336,11 @@ public static partial class ScoreCatalogBuilder
                 c.TryGetProperty("mtime", out var mt) && mt.GetInt64() == new DateTimeOffset(st.LastWriteTimeUtc).ToUnixTimeSeconds() &&
                 c.TryGetProperty("pieces", out var ps) && ps.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
-                var pieces = ps.EnumerateArray().Select(el => (Dictionary<string, object?>)FromJson(el)).ToList();
+                var pieces = ps.EnumerateArray()
+                    .Select(el => (Dictionary<string, object?>?)FromJson(el) as Dictionary<string, object?>)
+                    .Where(p => p is not null)
+                    .Cast<Dictionary<string, object?>>()
+                    .ToList();
                 return ApplyNames(pieces);
             }
         }

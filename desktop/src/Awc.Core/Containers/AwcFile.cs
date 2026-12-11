@@ -289,7 +289,7 @@ public sealed class AwcFile
             var entry = fmt.AsSpan(12 + 16 * c, 16);
             ushort sps = BinaryPrimitives.ReadUInt16LittleEndian(entry[10..12]);
             byte codec = entry[12];
-            if (sps < 4000 || sps > 96000 || codec > AwcConstants.OpusCodecId)
+            if (sps < 4000 || codec > AwcConstants.OpusCodecId)
             {
                 return false;
             }
