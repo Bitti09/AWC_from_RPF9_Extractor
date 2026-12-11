@@ -14,8 +14,8 @@ public sealed class AwcStream
 {
     public int Index { get; }
     public uint Id { get; }
-    public int SampleRate { get; }
-    public byte Codec { get; }
+    public int SampleRate { get; internal set; }
+    public byte Codec { get; internal set; }
     public int OpusChannels { get; set; } = 2;
 
     /// <summary>

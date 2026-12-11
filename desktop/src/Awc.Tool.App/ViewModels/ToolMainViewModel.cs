@@ -16,6 +16,7 @@ using Awc.Radio.Engine.Radio;
 using Awc.UI.Common.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using SoundFlow.Interfaces;
 
 namespace Awc.Tool.App.ViewModels;
 
@@ -45,6 +46,12 @@ public sealed class StreamRowItem
     public bool HasKnownName { get; init; }
     public string Codec { get; init; } = "Opus";
     public string ChannelsLabel { get; init; } = "Stereo";
+
+    /// <summary>"music" for a multichannel AWC, "bank" for a 0x76-based speech / score / SFX bank.</summary>
+    public string Kind { get; init; } = "music";
+
+    /// <summary>Whether this machine can play / export the codec (plan 3b).</summary>
+    public AwcCodecSupport Support { get; init; } = AwcCodecSupport.Supported;
     public double DurationSeconds { get; init; }
     public string DurationText => FormatClock(DurationSeconds);
     public long SizeBytes { get; init; }
@@ -769,6 +776,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                 }
 
+                string? ffmpeg = FfmpegLocator.FindFfmpeg(); // codec support per stream row (plan 3b)
+
                 // Python awc_texts.numbers + read_titles: the game's text table names the track numbers
                 // of single recordings and of the mix markers (data.rpf next to the archive).
                 var wantedTids = new HashSet<int>();
@@ -855,6 +864,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             Cues = cueList,
                             Codec = st.Codec == AwcConstants.OpusCodecId ? "Opus" : $"0x{st.Codec:X2}",
                             ChannelsLabel = st.Channels == 1 ? "Mono" : "Stereo",
+                            Kind = string.Equals(item.Kind, "bank", StringComparison.Ordinal) ? "bank" : "music",
+                            Support = AwcCodecs.Support(st.Codec, ffmpeg),
                             DurationSeconds = st.Seconds,
                             SizeBytes = itemLen,
                             Headroom = st.Headroom,
@@ -891,6 +902,92 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         return _playCts.Token;
     }
 
+    /// <summary>
+    /// Builds the native playback provider for any stream row (plan 3b): Opus through the packet
+    /// sources, PCM16 / Float32 natively from the 0x55 payload, XMA2 through the cached FFmpeg
+    /// decode. Throws with the plan's codec states when a codec cannot be handled.
+    /// </summary>
+    private ISoundDataProvider CreateStreamProvider(StreamRowItem stream)
+    {
+        long? len = stream.Length > 0 ? stream.Length : null;
+
+        if (string.Equals(stream.Kind, "bank", StringComparison.Ordinal))
+        {
+            var bank = new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len);
+            if (stream.StreamIndex < 0 || stream.StreamIndex >= bank.Streams.Count)
+            {
+                throw new AwcError("Bank stream index out of range.");
+            }
+
+            var st = bank.Streams[stream.StreamIndex];
+            var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
+            switch (st.Codec)
+            {
+                case AwcConstants.OpusCodecId:
+                {
+                    long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
+                    var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
+                        st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                    return new AwcOpusDataProvider(pkt, ownsSource: true);
+                }
+                case 0x00 or 0x02:
+                {
+                    var raw = ReadChunkBytes(stream.ContainerPath, dataOff, dataSize);
+                    var pcmFormat = st.Codec == 0x00 ? PcmSampleFormat.S16Le : PcmSampleFormat.F32Le;
+                    return new PcmStreamDataProvider(raw, pcmFormat, st.SampleRate, st.OpusChannels,
+                        AudioPipelineConfig.HeadroomToLinearGain(st.Headroom));
+                }
+                case 0x05:
+                {
+                    if (FfmpegLocator.FindFfmpeg() is null)
+                    {
+                        throw new AwcError("XMA2 needs FFmpeg — ffmpeg was not found in the app folder or PATH.");
+                    }
+
+                    var raw = ReadChunkBytes(stream.ContainerPath, dataOff, dataSize);
+                    string? cached = Xma2Decoder.DecodeToCachedFloat(stream.ContainerPath, dataOff, dataSize,
+                        st.OpusChannels, st.SampleRate, st.HeaderSamples, raw);
+                    if (cached is null)
+                    {
+                        throw new AwcError("XMA2 needs FFmpeg — ffmpeg was not found in the app folder or PATH.");
+                    }
+
+                    // The wrapper declares the decode output (rate / channels), so the cached
+                    // float file plays at the stream's own format.
+                    return new PcmStreamDataProvider(File.ReadAllBytes(cached), PcmSampleFormat.F32Le,
+                        st.SampleRate, st.OpusChannels, AudioPipelineConfig.HeadroomToLinearGain(st.Headroom));
+                }
+                default:
+                    throw new AwcError($"Unsupported codec: {st.CodecName}");
+            }
+        }
+
+        var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
+        var pktSource = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
+        return new AwcOpusDataProvider(pktSource, ownsSource: true);
+    }
+
+    private static byte[] ReadChunkBytes(string path, long offset, long size)
+    {
+        var data = new byte[size];
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        fs.Seek(offset, SeekOrigin.Begin);
+        int total = 0;
+        while (total < data.Length)
+        {
+            int n = fs.Read(data, total, data.Length - total);
+            if (n == 0) break;
+            total += n;
+        }
+
+        if (total < data.Length)
+        {
+            Array.Resize(ref data, Math.Max(0, total));
+        }
+
+        return data;
+    }
+
     [RelayCommand]
     private async Task PlaySelectedStreamAsync()
     {
@@ -906,15 +1003,12 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         StatusText = $"Loading {stream.Title}…";
         try
         {
-            long? len = stream.Length > 0 ? stream.Length : null;
-            CrashLogger.LogInfo($"Playing stream: '{stream.Title}' from {Path.GetFileName(stream.ContainerPath)} @ 0x{stream.BaseOffset:X} (idx={stream.StreamIndex}, len={len?.ToString() ?? "auto"})");
+            CrashLogger.LogInfo($"Playing stream: '{stream.Title}' from {Path.GetFileName(stream.ContainerPath)} @ 0x{stream.BaseOffset:X} (idx={stream.StreamIndex}, len={stream.Length}, kind={stream.Kind}, codec={stream.Codec})");
 
             var provider = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
-                var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
-                var pktSource = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
-                return new AwcOpusDataProvider(pktSource, ownsSource: true);
+                return CreateStreamProvider(stream);
             }, ct);
 
             if (ct.IsCancellationRequested)
@@ -2262,7 +2356,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         ? StationLogoCatalog.ResolveIconPath(station, _paths)
                         : string.Empty;
 
-                    if (fmt == ExportFormat.Opus)
+                    if (string.Equals(stream.Kind, "bank", StringComparison.Ordinal))
+                    {
+                        await ExportBankStreamAsync(stream, dst, fmt, tags, cover, ct);
+                    }
+                    else if (fmt == ExportFormat.Opus)
                     {
                         awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
                             tags: tags.Count > 0
@@ -2360,6 +2458,127 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         finally
         {
             EndWork();
+        }
+    }
+
+    /// <summary>
+    /// Exports one bank stream (plan 3b): Opus packets pass through 1:1, PCM16 / Float32 go to
+    /// WAV / FLAC / MP3 losslessly from the raw <c>0x55</c> bytes (no decode, no resample), XMA2
+    /// decodes through the cached FFmpeg float pipeline. Missing FFmpeg is reported as the
+    /// "needs FFmpeg" state instead of failing the batch.
+    /// </summary>
+    private async Task ExportBankStreamAsync(
+        StreamRowItem stream,
+        string dst,
+        ExportFormat fmt,
+        IReadOnlyDictionary<string, string> tags,
+        string cover,
+        CancellationToken ct)
+    {
+        long? len = stream.Length > 0 ? stream.Length : null;
+        var bank = new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len);
+        if (stream.StreamIndex < 0 || stream.StreamIndex >= bank.Streams.Count)
+        {
+            throw new AwcError("Bank stream index out of range.");
+        }
+
+        var st = bank.Streams[stream.StreamIndex];
+        var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
+        var support = AwcCodecs.Support(st.Codec, FfmpegLocator.FindFfmpeg());
+        if (support == AwcCodecSupport.NeedsFfmpeg)
+        {
+            throw new AwcError($"{st.CodecName} needs FFmpeg — ffmpeg was not found in the app folder or PATH.");
+        }
+
+        if (support == AwcCodecSupport.Unsupported)
+        {
+            throw new AwcError($"Unsupported codec: {st.CodecName}");
+        }
+
+        if (fmt == ExportFormat.Opus && st.Codec == AwcConstants.OpusCodecId)
+        {
+            // Bit-exact passthrough of the bank's Opus packets.
+            long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
+            var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
+                st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+            pkt.WriteOggOpus(dst, tags);
+            return;
+        }
+
+        string? exactWav = null;
+        try
+        {
+            if (st.Codec == AwcConstants.OpusCodecId)
+            {
+                // A non-Opus source with the Opus format chosen: encode through FFmpeg.
+                exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.wav");
+                long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
+                var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
+                    st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                pkt.WriteOggOpus(exactWav);
+            }
+            else
+            {
+                var raw = ReadChunkBytes(stream.ContainerPath, dataOff, dataSize);
+                PcmSampleFormat pcmFormat;
+                if (st.Codec is 0x00 or 0x02)
+                {
+                    pcmFormat = st.Codec == 0x00 ? PcmSampleFormat.S16Le : PcmSampleFormat.F32Le;
+                }
+                else
+                {
+                    // XMA2: decode once through FFmpeg and cache the float samples.
+                    string? cached = Xma2Decoder.DecodeToCachedFloat(stream.ContainerPath, dataOff, dataSize,
+                        st.OpusChannels, st.SampleRate, st.HeaderSamples, raw);
+                    raw = cached is null
+                        ? throw new AwcError($"{st.CodecName} needs FFmpeg — ffmpeg was not found in the app folder or PATH.")
+                        : await File.ReadAllBytesAsync(cached, ct);
+                    pcmFormat = PcmSampleFormat.F32Le;
+                }
+
+                if (fmt == ExportFormat.Wav)
+                {
+                    AwcPcmExporter.WriteLosslessWav(dst, raw, pcmFormat, st.OpusChannels, st.SampleRate, tags);
+                    return;
+                }
+
+                // FLAC / MP3 / Opus: convert from the exact WAV so nothing is lost on the way in.
+                exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.wav");
+                AwcPcmExporter.WriteLosslessWav(exactWav, raw, pcmFormat, st.OpusChannels, st.SampleRate, null);
+            }
+
+            if (fmt == ExportFormat.Opus)
+            {
+                // Encode the exact WAV to Opus (FFmpeg's libopus); the passthrough path above is
+                // for streams that are already Opus.
+                string? ffmpegEnc = FfmpegLocator.FindFfmpeg()
+                    ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
+                var encArgs = new List<string> { "-y", "-v", "error", "-i", exactWav!, "-c:a", "libopus", "-b:a", "192k" };
+                foreach (var (k, v) in tags)
+                {
+                    if (string.IsNullOrWhiteSpace(v)) continue;
+                    encArgs.Add("-metadata");
+                    encArgs.Add($"{k.ToLowerInvariant()}={v}");
+                }
+
+                encArgs.Add(dst);
+                await FfmpegLocator.RunFfmpegAsync(ffmpegEnc, encArgs, ct);
+                return;
+            }
+
+            string? ffmpeg = FfmpegLocator.FindFfmpeg()
+                ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
+            var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
+            await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, exactWav!, dst, fmt, meta,
+                coverArtPath: string.IsNullOrEmpty(cover) ? null : cover,
+                cancellationToken: ct);
+        }
+        finally
+        {
+            if (exactWav is not null)
+            {
+                try { if (File.Exists(exactWav)) File.Delete(exactWav); } catch { /* best effort */ }
+            }
         }
     }
 

@@ -35,14 +35,20 @@ public sealed class AwcItem
 public sealed record AwcScanResult(List<AwcItem> Items, int TotalAwc, bool FromCache);
 
 /// <summary>
-/// Scans .rpf / .awc files for music ADAT containers and reads/writes the v7 scan cache
-/// compatible with the Python AWC-Tool / AWC-Radio apps in %APPDATA%\AWC-Tool\cache.
+/// Scans .rpf / .awc files for music ADAT containers and 0x76-based sound banks, and reads/writes
+/// the v8 scan cache (additive on the v7 format the Python AWC-Tool / AWC-Radio apps use).
 /// </summary>
 public static class AwcScanner
 {
     private const int ScanChunk = 64 * 1024 * 1024;
     private const long GroupGap = 0x10000;
-    private const int CacheVersion = 7;
+
+    /// <summary>
+    /// v8: bank containers (0x76-based speech / score / SFX banks) are listed alongside the music
+    /// AWCs with their codec ids. The Python tools still read/write v7 caches; a v8 file simply
+    /// makes them rescan once.
+    /// </summary>
+    private const int CacheVersion = 8;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -142,7 +148,38 @@ public static class AwcScanner
                         }
                         catch (Exception ex) when (ex is AwcError or IOException or InvalidOperationException or ArgumentException)
                         {
-                            // Non-music (SFX/speech) or corrupt AWC.
+                            // Non-music (SFX/speech) or corrupt AWC — try the general bank probe.
+                        }
+
+                        if (awc is null && AwcBankFile.Probe(g, a, size, out long bankLen))
+                        {
+                            try
+                            {
+                                var bank = new AwcBankFile(path, a, bankLen, $"{baseName}_{total}_at_{a:X16}", g, size);
+                                items.Add(bank.ToItem(total));
+                                awc = null;
+                                long bankEnd = a + bank.Size;
+                                if (bankEnd > lastHit)
+                                {
+                                    lastHit = bankEnd - 1;
+                                    long nextAt = bankEnd;
+                                    if (nextAt >= pos + got)
+                                    {
+                                        pos = nextAt;
+                                        jumped = true;
+                                        break;
+                                    }
+
+                                    int nextRel = (int)(nextAt - pos);
+                                    int sub = span[nextRel..].IndexOf(adat);
+                                    idx = sub == -1 ? -1 : nextRel + sub;
+                                    continue;
+                                }
+                            }
+                            catch (Exception ex) when (ex is AwcError or IOException or InvalidOperationException or ArgumentException)
+                            {
+                                // Corrupt bank — keep scanning.
+                            }
                         }
 
                         if (awc is not null && awc.Size > 4)
