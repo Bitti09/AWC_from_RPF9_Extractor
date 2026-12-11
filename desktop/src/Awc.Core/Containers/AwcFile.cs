@@ -1,10 +1,14 @@
 using System.Buffers.Binary;
+using Awc.Core.Hashing;
 
 namespace Awc.Core.Containers;
 
 public sealed class AwcError(string message) : Exception(message);
 
 public readonly record struct AwcCue(double Seconds, int TrackId);
+
+/// <summary>A kept raw chunk payload (0x36 peak, 0xB2 metadata, 0x5C animation, …).</summary>
+public sealed record AwcRawChunk(byte Type, byte[] Data);
 
 public sealed class AwcStream
 {
@@ -13,9 +17,39 @@ public sealed class AwcStream
     public int SampleRate { get; }
     public byte Codec { get; }
     public int OpusChannels { get; set; } = 2;
+
+    /// <summary>
+    /// Channel count declared by the container (0x48 entry byte 0x0D or 0x76 byte 0x1D);
+    /// 0 when the count was only derived from the first packet's TOC stereo bit.
+    /// </summary>
+    public int DeclaredChannels { get; internal set; }
+
     public uint HeaderSamples { get; set; }
     public short Headroom { get; set; }
     public double EstimatedSeconds { get; set; }
+
+    /// <summary>Typed <c>0x76</c> format chunk of this stream, when its chunk map carries one.</summary>
+    public AwcFormatInfo? Format { get; internal set; }
+
+    /// <summary>The stream's full chunk map (exact when the flag-driven header parse succeeded).</summary>
+    public IReadOnlyList<AwcChunk> Chunks => _chunks;
+
+    internal readonly List<AwcChunk> _chunks = [];
+
+    /// <summary>Raw payloads of the non-audio chunks kept on this stream (0x36, 0xB2, 0x5C, …).</summary>
+    public IReadOnlyList<AwcRawChunk> RawChunks => _rawChunks;
+
+    internal readonly List<AwcRawChunk> _rawChunks = [];
+
+    /// <summary>The <c>0xA3</c> seek table payload (u32 sample positions), when present.</summary>
+    public uint[]? SeekTableChunk { get; internal set; }
+
+    public uint LoopPoint => Format?.LoopPoint ?? 0;
+    public ushort LoopBegin => Format?.LoopBegin ?? 0;
+    public ushort LoopEnd => Format?.LoopEnd ?? 0;
+    public byte PlayBegin => Format?.PlayBegin ?? 0;
+    public ushort PlayEnd => Format?.PlayEnd ?? 0;
+    public uint? Peak => Format?.Peak;
 
     public AwcStream(int index, uint id, int sampleRate, byte codec)
     {
@@ -52,6 +86,9 @@ public sealed class AwcFile
     public const byte MusicFlags = 0x25;
     public const int MaxAwcHeader = 4 << 20;
 
+    /// <summary>Tags whose payloads are kept as raw data on the file / streams.</summary>
+    public static readonly byte[] KeptRawChunkTags = [0x36, 0xB2, 0x5C];
+
     public string FilePath { get; }
     public long BaseOffset { get; }
     public long Size { get; }
@@ -67,6 +104,23 @@ public sealed class AwcFile
     public List<AwcStream> Streams { get; } = [];
     public int? TrackId { get; private set; }
     public List<AwcCue> Cues { get; } = [];
+
+    /// <summary>All <c>0xBD</c> markers in table order, with their resolved known names.</summary>
+    public List<AwcMarker> Markers { get; } = [];
+
+    /// <summary>Paired region markers (start sample, end sample) in 48 kHz frames.</summary>
+    public List<(uint StartSample, uint EndSample)> Regions { get; } = [];
+
+    /// <summary>The flag-driven header parse, when it succeeded (null means the heuristic scan ran).</summary>
+    public AwcHeader? Header { get; private set; }
+
+    /// <summary>File-level chunk map: first occurrence of every tag across the streams.</summary>
+    public IReadOnlyDictionary<byte, AwcChunk> ChunkMap => _chunkMap;
+
+    internal readonly Dictionary<byte, AwcChunk> _chunkMap = [];
+
+    /// <summary>Raw payloads of the kept non-audio chunks, attributed at file level.</summary>
+    public List<AwcRawChunk> FileRawChunks { get; } = [];
 
     public string Key => $"{FilePath}@{BaseOffset}";
 
@@ -125,7 +179,117 @@ public sealed class AwcFile
             throw new AwcError("Truncated AWC header.");
         }
 
+        // Flag-driven parse first; the heuristic scan is only a fallback (logged).
         Dictionary<byte, (int Offset, int Size)>? chunks = null;
+        if (AwcHeader.TryParse(head, out var parsed) && parsed is not null)
+        {
+            var merged = MergeStreamChunks(parsed, infoOff);
+            if (merged.TryGetValue(0x48, out var fmtChunk) && merged.TryGetValue(0x55, out var dataChunk)
+                && TryValidateFormatChunk(f, fmtChunk, dataChunk, parsed))
+            {
+                chunks = merged;
+                Header = parsed;
+            }
+            else
+            {
+                AwcLog.Info($"{Name}: flag-driven header parse did not yield a consistent 0x48/0x55 chunk map; using the heuristic scan");
+            }
+        }
+
+        if (chunks is null)
+        {
+            AwcLog.Info($"{Name}: heuristic chunk scan in use (no flag-driven chunk map)");
+            chunks = HeuristicChunkScan(head, flags, count, infoOff);
+        }
+
+        if (chunks is null)
+        {
+            throw new AwcError("AWC is not a multichannel music container.");
+        }
+
+        foreach (var (tag, chunk) in chunks)
+        {
+            _chunkMap[tag] = new AwcChunk(tag, chunk.Offset, chunk.Size);
+        }
+
+        ReadFormatChunk(f, chunks[0x48], Header);
+        ReadStreamChunks(f, Header);
+        ReadRawChunks(f);
+
+        var dataRange = chunks[0x55];
+        DataOffset = dataRange.Offset;
+        DataSize = Math.Min(dataRange.Size, Math.Max(0, Size - DataOffset));
+
+        NumberOfBlocks = (int)((DataSize + BlockSize - 1) / BlockSize);
+        IsTruncated = DataSize < dataRange.Size;
+
+        Estimate(f);
+        if (chunks.TryGetValue(0xBD, out var cueChunk))
+        {
+            ReadMarkers(f, cueChunk.Offset, cueChunk.Size);
+        }
+    }
+
+    /// <summary>Merges the per-stream chunk lists of a parsed header into a file-level map.</summary>
+    private Dictionary<byte, (int Offset, int Size)> MergeStreamChunks(AwcHeader header, int infoOff)
+    {
+        var merged = new Dictionary<byte, (int, int)>();
+        long limit = Size + 0x10000000L;
+        for (int k = 0; k < header.Streams.Length; k++)
+        {
+            foreach (var chunk in header.Streams[k])
+            {
+                if (chunk.Offset < infoOff || chunk.Offset >= limit || chunk.Size < 0)
+                {
+                    continue;
+                }
+
+                merged.TryAdd(chunk.Type, (chunk.Offset, chunk.Size));
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Reads the 0x48 chunk and cross-checks the header's per-stream ids against the entries —
+    /// the strongest guard against a misparsed header layout.
+    /// </summary>
+    private bool TryValidateFormatChunk(Stream f, (int Offset, int Size) fmtChunk, (int Offset, int Size) dataChunk, AwcHeader header)
+    {
+        if (fmtChunk.Size < 12 || dataChunk.Offset < 0)
+        {
+            return false;
+        }
+
+        var fmt = new byte[Math.Min(fmtChunk.Size, 12 + 16 * Math.Max(header.Streams.Length, 1))];
+        f.Seek(BaseOffset + fmtChunk.Offset, SeekOrigin.Begin);
+        if (ReadExact(f, fmt) < 12)
+        {
+            return false;
+        }
+
+        int nch = (int)BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(8, 4));
+        if (nch != header.Streams.Length)
+        {
+            return false;
+        }
+
+        for (int c = 0; c < nch; c++)
+        {
+            if (12 + 16 * c + 4 > fmt.Length) return false;
+            uint sid = BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(12 + 16 * c, 4));
+            if ((sid & Joaat.StreamIdMask) != (header.StreamId(c) & Joaat.StreamIdMask))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private Dictionary<byte, (int Offset, int Size)>? HeuristicChunkScan(byte[] head, ushort flags, uint count, int infoOff)
+    {
         foreach (var (start, end, step) in GetChunkPlaces(flags, count, infoOff))
         {
             var candidate = new Dictionary<byte, (int Offset, int Size)>();
@@ -148,17 +312,15 @@ public sealed class AwcFile
 
             if (candidate.ContainsKey(0x48) && candidate.ContainsKey(0x55))
             {
-                chunks = candidate;
-                break;
+                return candidate;
             }
         }
 
-        if (chunks is null)
-        {
-            throw new AwcError("AWC is not a multichannel music container.");
-        }
+        return null;
+    }
 
-        var fmtChunk = chunks[0x48];
+    private void ReadFormatChunk(Stream f, (int Offset, int Size) fmtChunk, AwcHeader? header)
+    {
         if (fmtChunk.Size < 12)
         {
             throw new AwcError("Invalid AWC format chunk.");
@@ -179,10 +341,6 @@ public sealed class AwcFile
             throw new AwcError("Invalid AWC stream count or block size.");
         }
 
-        var dataChunk = chunks[0x55];
-        DataOffset = dataChunk.Offset;
-        DataSize = Math.Min(dataChunk.Size, Math.Max(0, Size - DataOffset));
-
         for (int c = 0; c < nch; c++)
         {
             var entry = fmt.AsSpan(12 + 16 * c, 16);
@@ -191,24 +349,123 @@ public sealed class AwcFile
             short headroom = BinaryPrimitives.ReadInt16LittleEndian(entry[8..10]);
             ushort sps = BinaryPrimitives.ReadUInt16LittleEndian(entry[10..12]);
             byte codec = entry[12];
-            Streams.Add(new AwcStream(c, sid, sps, codec)
+            byte channels = entry[13];
+            ushort sentinel = BinaryPrimitives.ReadUInt16LittleEndian(entry[14..16]);
+            var st = new AwcStream(c, sid, sps, codec)
             {
                 HeaderSamples = samples,
                 Headroom = headroom,
-            });
-        }
+            };
+            if (header is not null && c < header.Streams.Length)
+            {
+                st._chunks.AddRange(header.Streams[c]);
+            }
 
-        NumberOfBlocks = (int)((DataSize + BlockSize - 1) / BlockSize);
-        IsTruncated = DataSize < dataChunk.Size;
+            // Entry channels (0x0D): 1 mono / 2 stereo. The 0xFFFF sentinel (0x0E) marks the entry
+            // end; anything else is logged and ignored.
+            if (sentinel != 0xFFFF)
+            {
+                AwcLog.Info($"{Name}: stream {c} 0x48 entry sentinel is 0x{sentinel:X4} (expected 0xFFFF)");
+            }
 
-        Estimate(f);
-        if (chunks.TryGetValue(0xBD, out var cueChunk))
-        {
-            ReadCues(f, cueChunk.Offset, cueChunk.Size);
+            if (channels is 1 or 2)
+            {
+                st.OpusChannels = channels;
+                st.DeclaredChannels = channels;
+            }
+
+            Streams.Add(st);
         }
     }
 
-    private void ReadCues(Stream f, int offset, int size)
+    /// <summary>
+    /// Reads the per-stream chunks the flag-driven header attributed: the typed <c>0x76</c>
+    /// format info, the <c>0xA3</c> seek table, and the raw payloads of 0x36 / 0xB2 / 0x5C.
+    /// </summary>
+    private void ReadStreamChunks(Stream f, AwcHeader? header)
+    {
+        if (header is null)
+        {
+            return; // heuristic mode has no per-stream attribution
+        }
+
+        for (int c = 0; c < Streams.Count && c < header.Streams.Length; c++)
+        {
+            var st = Streams[c];
+            foreach (var chunk in header.Streams[c])
+            {
+                switch (chunk.Type)
+                {
+                    case 0x76:
+                        if (chunk.Size is >= 20 and <= 0x100 && chunk.Offset + chunk.Size <= Size)
+                        {
+                            var data = new byte[chunk.Size];
+                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                            if (ReadExact(f, data) == chunk.Size)
+                            {
+                                var format = AwcFormatInfo.Parse(data);
+                                st.Format = format;
+                                if (format.Channels is 1 or 2 && st.DeclaredChannels == 0)
+                                {
+                                    st.OpusChannels = format.Channels;
+                                    st.DeclaredChannels = format.Channels;
+                                }
+                            }
+                        }
+
+                        break;
+                    case 0xA3:
+                        if (chunk.Size is >= 4 and <= 0x100000 && chunk.Offset + chunk.Size <= Size)
+                        {
+                            var data = new byte[chunk.Size];
+                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                            if (ReadExact(f, data) == chunk.Size)
+                            {
+                                st.SeekTableChunk = AwcChunkData.ParseSeekTable(data);
+                            }
+                        }
+
+                        break;
+                    default:
+                        if (Array.IndexOf(KeptRawChunkTags, chunk.Type) >= 0
+                            && chunk.Size is > 0 and <= (1 << 20) && chunk.Offset + chunk.Size <= Size)
+                        {
+                            var data = new byte[chunk.Size];
+                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                            if (ReadExact(f, data) == chunk.Size)
+                            {
+                                st._rawChunks.Add(new AwcRawChunk(chunk.Type, data));
+                            }
+                        }
+
+                        break;
+                }
+            }
+        }
+    }
+
+    /// <summary>File-level raw payloads (also used when no per-stream attribution exists).</summary>
+    private void ReadRawChunks(Stream f)
+    {
+        foreach (var (tag, chunk) in _chunkMap)
+        {
+            if (Array.IndexOf(KeptRawChunkTags, tag) < 0
+                || chunk.Size is <= 0 or > (1 << 20)
+                || chunk.Offset + chunk.Size > Size)
+            {
+                continue;
+            }
+
+            var data = new byte[chunk.Size];
+            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+            if (ReadExact(f, data) == chunk.Size)
+            {
+                FileRawChunks.Add(new AwcRawChunk(tag, data));
+            }
+        }
+    }
+
+    private void ReadMarkers(Stream f, int offset, int size)
     {
         if (size < 16 || size > 0x100000 || offset + size > Size)
         {
@@ -218,25 +475,43 @@ public sealed class AwcFile
         var buf = new byte[size];
         f.Seek(BaseOffset + offset, SeekOrigin.Begin);
         int got = ReadExact(f, buf);
-        var events = new List<AwcCue>();
+
+        var trackIds = new List<AwcCue>();
         for (int i = 0; i <= got - 16; i += 16)
         {
-            uint typ = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(i, 4));
+            uint nameHash = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(i, 4));
             float val = BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(i + 4, 4));
             uint ts = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(i + 8, 4));
-            if (typ == AwcConstants.TrackIdEventHash && !float.IsNaN(val) && val >= 0 && val < 1e7f)
+            Markers.Add(new AwcMarker(nameHash, AwcMarker.KnownName(nameHash), val, ts));
+
+            if (nameHash == AwcConstants.TrackIdEventHash && !float.IsNaN(val) && val >= 0 && val < 1e7f)
             {
-                events.Add(new AwcCue(ts / 48000.0, (int)Math.Round(val)));
+                trackIds.Add(new AwcCue(ts / 48000.0, (int)Math.Round(val)));
             }
         }
 
-        if (events.Count == 1)
+        // Region pairing: a start marker opens a region, the next end marker closes it.
+        uint? openStart = null;
+        foreach (var marker in Markers)
         {
-            TrackId = events[0].TrackId;
+            if (marker.IsRegionStart)
+            {
+                openStart = marker.SampleOffset;
+            }
+            else if (marker.IsRegionEnd && openStart is { } start)
+            {
+                Regions.Add((start, marker.SampleOffset));
+                openStart = null;
+            }
         }
-        else if (events.Count >= 2)
+
+        if (trackIds.Count == 1)
         {
-            Cues.AddRange(events);
+            TrackId = trackIds[0].TrackId;
+        }
+        else if (trackIds.Count >= 2)
+        {
+            Cues.AddRange(trackIds);
         }
     }
 
@@ -287,7 +562,9 @@ public sealed class AwcFile
             for (int c = 0; c < nch; c++)
             {
                 var st = Streams[c];
-                if (ents[c] > 0 && pos + 3 <= blkLen)
+                // Channels come from the 0x48 header (0x0D) or the stream's 0x76 (0x1D); the first
+                // packet's TOC stereo bit is only the fallback for streams without a declared count.
+                if (st.DeclaredChannels == 0 && ents[c] > 0 && pos + 3 <= blkLen)
                 {
                     f.Seek(BaseOffset + DataOffset + pos, SeekOrigin.Begin);
                     if (ReadExact(f, pkt) == 3 && BinaryPrimitives.ReadUInt16LittleEndian(pkt[..2]) > 0)
@@ -321,10 +598,19 @@ public sealed class AwcFile
         Action<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        if (writers.Count == 0)
+        {
+            return;
+        }
+
         int nch = Streams.Count;
+        var states = new AwcSubStreamState[nch];
+        // Worst case: a full block of minimum-size Opus packets (a record is at least 3 bytes).
+        int subBlockCount = (BlockSize + AwcBlockReader.SubBlockSize - 1) / AwcBlockReader.SubBlockSize;
+        var packets = new AwcPacketRef[subBlockCount * 700 + 64];
         using var f = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var blk = new byte[BlockSize];
-        var ents = new int[nch];
+        var counts = new int[nch];
 
         for (int b = 0; b < NumberOfBlocks; b++)
         {
@@ -348,7 +634,8 @@ public sealed class AwcFile
                     corrupt = true;
                     break;
                 }
-                ents[c] = e;
+
+                counts[c] = e;
                 entSum += e;
             }
 
@@ -357,41 +644,76 @@ public sealed class AwcFile
                 break;
             }
 
-            int pos = ((0x18 * nch + 4 * entSum) + 0x7FF) & ~0x7FF;
+            int pos = AwcBlockReader.DataStart(nch, counts);
             for (int c = 0; c < nch; c++)
             {
                 if (writers.TryGetValue(c, out var writer))
                 {
-                    for (int e = 0; e < ents[c]; e++)
-                    {
-                        int entStart = pos + e * 0x800;
-                        if (entStart >= got)
-                        {
-                            break;
-                        }
-
-                        int entLen = Math.Min(0x800, got - entStart);
-                        var ent = blk.AsSpan(entStart, entLen);
-                        int p = 0;
-                        while (p + 2 <= ent.Length)
-                        {
-                            ushort n = BinaryPrimitives.ReadUInt16LittleEndian(ent.Slice(p, 2));
-                            if (n == 0 || p + 2 + n > ent.Length)
-                            {
-                                break;
-                            }
-
-                            writer.Add(ent.Slice(p + 2, n));
-                            p += 2 + n;
-                        }
-                    }
+                    EmitSubStreamBlock(blk, got, c, counts[c], pos, writer, states, packets);
                 }
 
-                pos += ents[c] * 0x800;
+                pos += counts[c] * 0x800;
             }
 
             progress?.Invoke((b + 1) / (double)NumberOfBlocks);
         }
+    }
+
+    /// <summary>
+    /// Parses one sub-stream's 2 KiB sub-blocks out of an already-read block, applies the shared
+    /// budget/overlap rules and writes the kept packets to its writer.
+    /// </summary>
+    private void EmitSubStreamBlock(
+        byte[] blk,
+        int got,
+        int c,
+        int subBlockCount,
+        int subStreamDataStart,
+        OggOpusWriter writer,
+        AwcSubStreamState[] states,
+        AwcPacketRef[] packets)
+    {
+        var st = Streams[c];
+        var state = states[c] ??= new AwcSubStreamState();
+        int parsed = 0;
+        for (int e = 0; e < subBlockCount; e++)
+        {
+            int entStart = subStreamDataStart + e * 0x800;
+            if (entStart >= got)
+            {
+                break;
+            }
+
+            int entLen = Math.Min(0x800, got - entStart);
+            parsed += AwcBlockReader.ParseSubBlockPackets(blk.AsSpan(), entStart, entLen, packets.AsSpan(parsed, packets.Length - parsed));
+            if (parsed >= packets.Length)
+            {
+                break;
+            }
+        }
+
+        if (parsed == 0)
+        {
+            return;
+        }
+
+        int channels = Math.Max(1, st.OpusChannels);
+        var header = AwcSubStreamHeader.Read(blk.AsSpan(0, 0x18 * Streams.Count), c);
+        var (first, end, shortfall) = AwcBlockReader.TrimBlockPackets(
+            blk.AsSpan(), packets.AsSpan(0, parsed), header.BlockSamples, header.SkipSamples, channels, state);
+
+        for (int i = first; i < end; i++)
+        {
+            writer.Add(blk.AsSpan(packets[i].Offset, packets[i].Length));
+        }
+
+        for (int i = first; i < end; i++)
+        {
+            state.EmittedFrames += packets[i].Frames;
+        }
+
+        state.SetTail(blk.AsSpan(), packets.AsSpan(0, end), end);
+        state.PrevShortfall = shortfall;
     }
 
     public Dictionary<int, double> Extract(
@@ -496,8 +818,10 @@ public sealed class AwcFile
             {
                 break;
             }
+
             total += n;
         }
+
         return total;
     }
 }

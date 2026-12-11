@@ -1077,7 +1077,7 @@ public static class AndroidPackExporter
 
         if (mixPieces.Count > 0)
         {
-            var uniqueStems = new Dictionary<long, long>();
+            var uniqueStems = new Dictionary<long, (long Size, long Frames)>();
             var recipes = new List<(string Key, double Sec, List<object?> Clips)>();
             foreach (var piece in mixPieces)
             {
@@ -1098,7 +1098,8 @@ public static class AndroidPackExporter
                     long size = c.Size;
                     long stemFrames = c.Frames;
                     if (size <= 0 || stemFrames <= 0) continue;
-                    uniqueStems.TryAdd(pos, size);
+                    uniqueStems.TryGetValue(pos, out var known);
+                    uniqueStems[pos] = (size, Math.Max(known.Frames, stemFrames));
                     long startF = (long)Math.Round(pl.BeginSeconds * Rate);
                     long durF = (long)Math.Round(pl.LengthSeconds * Rate);
                     if (durF <= 0) continue;
@@ -1135,11 +1136,13 @@ public static class AndroidPackExporter
             }
 
             // Extract each unique raw Opus stem once (headroom 0: the gain is applied by ScoreMixPlayer).
+            // The budget cuts each stem at its declared frame count, so the pack's stems end where
+            // the recipes expect them to instead of running into duplicated boundary packets.
             string stemTmp = Path.Combine(work, "_stem.opus");
-            foreach (var (pos, size) in uniqueStems.OrderBy(kv => kv.Key))
+            foreach (var (pos, stem) in uniqueStems.OrderBy(kv => kv.Key))
             {
                 ct.ThrowIfCancellationRequested();
-                var source = new RawBankOpusPacketSource(rpfPath, pos, size);
+                var source = new RawBankOpusPacketSource(rpfPath, pos, stem.Size, frameBudget: stem.Frames);
                 source.WriteOggOpus(stemTmp);
                 writer.AddFile("s/" + pos.ToString("x"), stemTmp);
             }

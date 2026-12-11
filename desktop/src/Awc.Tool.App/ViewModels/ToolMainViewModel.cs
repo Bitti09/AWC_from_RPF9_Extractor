@@ -913,7 +913,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
-                var pktSource = new AwcStreamOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
+                var pktSource = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
                 return new AwcOpusDataProvider(pktSource, ownsSource: true);
             }, ct);
 
@@ -954,7 +954,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         long? len = st.Length > 0 ? st.Length : null;
         var awc = new AwcFile(archive, st.BaseOffset, len);
-        return new AwcStreamOpusPacketSource(awc, st.StreamIndex, applyHeadroom: true);
+        return new MusicOpusPacketSource(awc, st.StreamIndex, applyHeadroom: true);
     }
 
     [RelayCommand]
@@ -2271,7 +2271,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                     else if (fmt == ExportFormat.Wav)
                     {
-                        using var pkt = new AwcStreamOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
+                        using var pkt = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
                         WavWriter.WritePcm16(prov, dst, null, ct);
                     }
@@ -2285,7 +2285,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         {
                             string wavName = $"{si + 1:D2}_Track_{awc.Streams[si].Id:X8}.wav";
                             string wavPath = Path.Combine(projDir, wavName);
-                            using var pkt = new AwcStreamOpusPacketSource(awc, si, applyHeadroom: true);
+                            using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: true);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
                             WavWriter.WritePcm16(prov, wavPath, null, ct);
                             File.Copy(wavPath, Path.Combine(rawDir, wavName), overwrite: true);

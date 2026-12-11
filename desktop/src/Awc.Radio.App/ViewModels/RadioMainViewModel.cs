@@ -982,7 +982,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                     {
                         long? bedLen = bedTrack.Length > 0 ? bedTrack.Length : null;
                         var bedAwc = new AwcFile(rpf, bedTrack.BaseOffset, bedLen);
-                        var bedPkt = new AwcStreamOpusPacketSource(bedAwc, bedTrack.StreamIndex, applyHeadroom: useHeadroom);
+                        var bedPkt = new MusicOpusPacketSource(bedAwc, bedTrack.StreamIndex, applyHeadroom: useHeadroom);
                         bedProvider = new AwcOpusDataProvider(bedPkt, ownsSource: true);
                     }
                     catch { /* ignore unreadable bed */ }
@@ -1062,7 +1062,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                 var pt = track.Parts[i];
                 var awc = new AwcFile(rpfPath, pt.BaseOffset, null);
                 if (i == 0 && pt.StreamIndex < awc.Streams.Count) firstHr = awc.Streams[pt.StreamIndex].Headroom;
-                var pkt = new AwcStreamOpusPacketSource(awc, pt.StreamIndex, applyHeadroom: useHeadroom);
+                var pkt = new MusicOpusPacketSource(awc, pt.StreamIndex, applyHeadroom: useHeadroom);
                 segs.Add(new BranchSegment($"Part {i + 1}", new AwcOpusDataProvider(pkt, ownsSource: true), ownsProvider: true));
             }
             return (new SequentialBranchDataProvider(segs), firstHr);
@@ -1077,13 +1077,13 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             var stemChannels = new List<StemChannel>(track.Stems.Count);
             for (int idx = 0; idx < track.Stems.Count; idx++)
             {
-                var pkt = new AwcStreamOpusPacketSource(mainAwc, track.Stems[idx], applyHeadroom: useHeadroom);
+                var pkt = new MusicOpusPacketSource(mainAwc, track.Stems[idx], applyHeadroom: useHeadroom);
                 stemChannels.Add(new StemChannel($"Layer {idx + 1}", new AwcOpusDataProvider(pkt, ownsSource: true)));
             }
             return (new MultiStemDataProvider(stemChannels), hr);
         }
 
-        var mainPkt = new AwcStreamOpusPacketSource(mainAwc, track.StreamIndex, applyHeadroom: useHeadroom);
+        var mainPkt = new MusicOpusPacketSource(mainAwc, track.StreamIndex, applyHeadroom: useHeadroom);
         return (new AwcOpusDataProvider(mainPkt, ownsSource: true), hr);
     }
 

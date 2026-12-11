@@ -57,170 +57,6 @@ public sealed class InMemoryOpusPacketSource : IAwcOpusPacketSource
 }
 
 /// <summary>
-/// Reads raw Opus packets directly from a multichannel <see cref="AwcFile"/> (standalone or sliced inside an RPF9 archive)
-/// without writing any temporary files to disk.
-/// </summary>
-public sealed class AwcStreamOpusPacketSource : IAwcOpusPacketSource
-{
-    private readonly record struct PacketSlice(long FileOffset, ushort Length, long SampleStart, int FrameSamples);
-
-    private readonly FileStream _stream;
-    private readonly List<PacketSlice> _packets = [];
-
-    public int SourceChannels { get; }
-    public int SampleRate => AudioPipelineConfig.DefaultSampleRate;
-    public int PreSkipSamples => AudioPipelineConfig.StandardOpusPreSkip;
-    public short OutputGainQ78 { get; }
-    public int PacketCount => _packets.Count;
-    public long TotalPcmFrames { get; }
-
-    public AwcStreamOpusPacketSource(AwcFile awc, int streamIndex, bool applyHeadroom = true)
-    {
-        if (streamIndex < 0 || streamIndex >= awc.Streams.Count)
-        {
-            throw new ArgumentOutOfRangeException(nameof(streamIndex));
-        }
-
-        var st = awc.Streams[streamIndex];
-        if (!st.IsSupported)
-        {
-            throw new AwcError($"Unsupported codec: {st.CodecName}");
-        }
-
-        SourceChannels = Math.Clamp(st.OpusChannels, 1, 2);
-        OutputGainQ78 = applyHeadroom ? OggOpusWriter.HeadroomToOpusGain(st.Headroom) : (short)0;
-        _stream = new FileStream(awc.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-
-        int nch = awc.Streams.Count;
-        var blk = new byte[awc.BlockSize];
-        var ents = new int[nch];
-        long sampleCursor = 0;
-
-        for (int b = 0; b < awc.NumberOfBlocks; b++)
-        {
-            long off = awc.DataOffset + (long)b * awc.BlockSize;
-            int toRead = (int)Math.Min(awc.BlockSize, awc.DataOffset + awc.DataSize - off);
-            long blockFileOffset = awc.BaseOffset + off;
-            _stream.Seek(blockFileOffset, SeekOrigin.Begin);
-            int got = ReadExact(_stream, blk.AsSpan(0, toRead));
-            if (got < 0x18 * nch)
-            {
-                break;
-            }
-
-            int entSum = 0;
-            bool corrupt = false;
-            for (int c = 0; c < nch; c++)
-            {
-                int e = BinaryPrimitives.ReadInt32LittleEndian(blk.AsSpan(0x18 * c + 4, 4));
-                if (e < 0 || e > 4096)
-                {
-                    corrupt = true;
-                    break;
-                }
-                ents[c] = e;
-                entSum += e;
-            }
-
-            if (corrupt)
-            {
-                break;
-            }
-
-            int pos = ((0x18 * nch + 4 * entSum) + 0x7FF) & ~0x7FF;
-            for (int c = 0; c < nch; c++)
-            {
-                if (c == streamIndex)
-                {
-                    for (int e = 0; e < ents[c]; e++)
-                    {
-                        int entStart = pos + e * 0x800;
-                        if (entStart >= got)
-                        {
-                            break;
-                        }
-
-                        int entLen = Math.Min(0x800, got - entStart);
-                        var ent = blk.AsSpan(entStart, entLen);
-                        int p = 0;
-                        while (p + 2 <= ent.Length)
-                        {
-                            ushort n = BinaryPrimitives.ReadUInt16LittleEndian(ent.Slice(p, 2));
-                            if (n == 0 || p + 2 + n > ent.Length)
-                            {
-                                break;
-                            }
-
-                            int frames = OggOpusWriter.OpusPacketSamples(ent.Slice(p + 2, n));
-                            _packets.Add(new PacketSlice(blockFileOffset + entStart + p + 2, n, sampleCursor, frames));
-                            sampleCursor += frames;
-                            p += 2 + n;
-                        }
-                    }
-                    break;
-                }
-
-                pos += ents[c] * 0x800;
-            }
-        }
-
-        TotalPcmFrames = Math.Max(0, sampleCursor - PreSkipSamples);
-    }
-
-    public OpusPacketInfo GetPacketInfo(int packetIndex)
-    {
-        var p = _packets[packetIndex];
-        return new OpusPacketInfo(p.SampleStart, p.FrameSamples);
-    }
-
-    public int ReadPacket(int packetIndex, Span<byte> destination)
-    {
-        var p = _packets[packetIndex];
-        _stream.Seek(p.FileOffset, SeekOrigin.Begin);
-        return ReadExact(_stream, destination[..p.Length]);
-    }
-
-    public int FindPacketIndexForFrame(long targetPcmFrame)
-    {
-        long target = targetPcmFrame + PreSkipSamples;
-        int lo = 0;
-        int hi = _packets.Count - 1;
-        int best = 0;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            if (_packets[mid].SampleStart <= target)
-            {
-                best = mid;
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-        return best;
-    }
-
-    private static int ReadExact(Stream s, Span<byte> buf)
-    {
-        int total = 0;
-        while (total < buf.Length)
-        {
-            int n = s.Read(buf[total..]);
-            if (n == 0)
-            {
-                break;
-            }
-            total += n;
-        }
-        return total;
-    }
-
-    public void Dispose() => _stream.Dispose();
-}
-
-/// <summary>
 /// Reads raw Opus packets directly from an Ogg Opus byte stream (such as a slice inside a
 /// <c>.radiopak</c>, <c>.podpak</c>, or <c>.scorepak</c> file, or a standalone <c>.opus</c> file).
 /// </summary>
@@ -365,6 +201,9 @@ public sealed class OggOpusPacketSource : IAwcOpusPacketSource
 /// Reads raw 2048-byte-framed (<c>UNIT = 0x800</c>) Opus bank streams used by Interactive Score clips
 /// (<c>score.json</c> <c>parts[].clips[]</c>), matching <c>extractor/awc_score.py::_write_stream</c>.
 /// Each 2048-byte unit contains packed <c>&lt;uint16 len&gt; + &lt;opus packet&gt;</c> records until <c>len == 0</c>.
+/// When the declared frame count of the stream is known (<paramref name="frameBudget"/>), the shared
+/// budget rule keeps the packet that reaches or crosses it and drops later packets, so the source
+/// ends exactly at the declared length instead of running into the next clip's packets.
 /// </summary>
 public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
 {
@@ -382,7 +221,14 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
     public int PacketCount => _index.Length;
     public long TotalPcmFrames { get; }
 
-    public RawBankOpusPacketSource(string archivePath, long position, long size, int channels = 2, short headroom = 0, bool applyHeadroom = true)
+    public RawBankOpusPacketSource(
+        string archivePath,
+        long position,
+        long size,
+        int channels = 2,
+        short headroom = 0,
+        bool applyHeadroom = true,
+        long? frameBudget = null)
     {
         if (size <= 0)
         {
@@ -432,10 +278,34 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
             }
         }
 
+        if (frameBudget is { } budget && budget >= 0 && indexList.Count > 0)
+        {
+            // The shared budget rule: keep the packet that reaches or crosses the declared length
+            // (pre-skip included), drop the packets behind it.
+            var refs = new AwcPacketRef[indexList.Count];
+            for (int i = 0; i < indexList.Count; i++)
+            {
+                refs[i] = new AwcPacketRef(offList[i], lenList[i], indexList[i].FrameSamples);
+            }
+
+            long rawBudget = Math.Min(long.MaxValue, budget + PreSkipSamples) * SourceChannels;
+            var (_, end, _) = AwcBlockReader.TrimBlockPackets(
+                _data.AsSpan(), refs, (uint)Math.Min(uint.MaxValue, rawBudget), skipSamples: 0,
+                SourceChannels, new AwcSubStreamState());
+            if (end < indexList.Count)
+            {
+                indexList.RemoveRange(end, indexList.Count - end);
+                offList.RemoveRange(end, offList.Count - end);
+                lenList.RemoveRange(end, lenList.Count - end);
+            }
+        }
+
         _index = indexList.ToArray();
         _offsets = offList.ToArray();
         _lengths = lenList.ToArray();
-        TotalPcmFrames = Math.Max(0, sampleCursor - PreSkipSamples);
+        TotalPcmFrames = Math.Max(0, _index.Length > 0
+            ? _index[^1].SampleStart + _index[^1].FrameSamples - PreSkipSamples
+            : 0);
     }
 
     public OpusPacketInfo GetPacketInfo(int packetIndex) => _index[packetIndex];
@@ -468,14 +338,20 @@ internal static class PacketIndexSearch
 {
     public static int Find(OpusPacketInfo[] index, long targetSample)
     {
-        if (index.Length == 0)
+        return FindRange(index, 0, index.Length - 1, targetSample);
+    }
+
+    /// <summary>Last index in [from, to] with SampleStart ≤ targetSample, else from.</summary>
+    public static int FindRange(OpusPacketInfo[] index, int from, int to, long targetSample)
+    {
+        if (index.Length == 0 || from > to)
         {
             return 0;
         }
 
-        int lo = 0;
-        int hi = index.Length - 1;
-        int best = 0;
+        int lo = from;
+        int hi = to;
+        int best = from;
         while (lo <= hi)
         {
             int mid = lo + ((hi - lo) >> 1);

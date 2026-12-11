@@ -546,23 +546,23 @@ public static partial class ScoreCatalogBuilder
                                     var (sid, chunks) = entries[streamIdx];
                                     var hasFmt = chunks.TryGetValue(0x76, out var fmt);
                                     var hasData = chunks.TryGetValue(0x55, out var data);
-                                    if (!wanted.Contains(sid & Joaat.StreamIdMask) || !hasFmt || !hasData || fmt.Size < 30
-                                        || at + data.Pos + data.Size > size)
+                                    if (!wanted.Contains(sid & Joaat.StreamIdMask) || !hasFmt || !hasData
+                                        || fmt.Size < 20 || at + data.Pos + data.Size > size)
                                     {
                                         continue;
                                     }
 
+                                    // 0x76 in all three documented forms; for the 32-byte form the
+                                    // codec id comes from 0x1C (not 0x13) and the channels from 0x1D.
                                     g.Seek(at + fmt.Pos, SeekOrigin.Begin);
-                                    Span<byte> form = stackalloc byte[30];
-                                    if (g.ReadAtLeast(form, 30, throwOnEndOfStream: false) < 30) continue;
-                                    uint samples = U32(form, 0);
-                                    ushort rate = U16(form, 8);
-                                    short headroom = I16(form, 10);
-                                    byte codec = form[28];
-                                    byte channels = form[29];
-                                    if (codec == 0x0B && rate == Rate && channels is 1 or 2)
+                                    Span<byte> form = stackalloc byte[32];
+                                    int formLen = (int)Math.Min(32, fmt.Size);
+                                    if (g.ReadAtLeast(form, formLen, throwOnEndOfStream: false) < 20) continue;
+                                    var format = AwcFormatInfo.Parse(form[..formLen]);
+                                    int channels = format.Channels is 1 or 2 ? format.Channels : 2;
+                                    if (format.Codec == 0x0B && format.SampleRate == Rate)
                                     {
-                                        streams.Add(new BankSrc(at + data.Pos, data.Size, samples / channels, channels, sid, streamIdx, at, headroom));
+                                        streams.Add(new BankSrc(at + data.Pos, data.Size, format.SampleCount / (uint)channels, channels, sid, streamIdx, at, format.Headroom));
                                     }
                                 }
                             }

@@ -83,6 +83,7 @@ public sealed class SpeechFile
             int chunkCount = (int)(entry >> 29);
             (int Offset, int Size)? fmtChunk = null;
             (int Offset, int Size)? dataChunk = null;
+            var streamChunks = new List<AwcChunk>(chunkCount);
 
             for (int k = 0; k < chunkCount; k++)
             {
@@ -95,6 +96,7 @@ public sealed class SpeechFile
                     throw new AwcError("Speech chunk out of range.");
                 }
 
+                streamChunks.Add(AwcChunk.Decode(v));
                 if (tag == FormatTag) fmtChunk = (offset, size);
                 else if (tag == DataTag) dataChunk = (offset, size);
 
@@ -102,7 +104,7 @@ public sealed class SpeechFile
                 at += 8;
             }
 
-            if (!fmtChunk.HasValue || !dataChunk.HasValue || fmtChunk.Value.Size < 29)
+            if (!fmtChunk.HasValue || !dataChunk.HasValue || fmtChunk.Value.Size < 20)
             {
                 throw new AwcError("Missing speech format/data chunk.");
             }
@@ -113,27 +115,37 @@ public sealed class SpeechFile
             }
 
             f.Seek(baseOffset + fmtChunk.Value.Offset, SeekOrigin.Begin);
-            if (AwcFile.ReadExact(f, formBuf.AsSpan(0, fmtChunk.Value.Size)) < 29)
+            if (AwcFile.ReadExact(f, formBuf.AsSpan(0, fmtChunk.Value.Size)) < 20)
             {
                 throw new AwcError("Truncated speech format chunk.");
             }
 
-            uint samples = BinaryPrimitives.ReadUInt32LittleEndian(formBuf.AsSpan(0, 4));
-            ushort rate = BinaryPrimitives.ReadUInt16LittleEndian(formBuf.AsSpan(8, 2));
-            short headroom = BinaryPrimitives.ReadInt16LittleEndian(formBuf.AsSpan(10, 2));
-            byte codec = formBuf[28];
-
-            if (codec != AwcConstants.OpusCodecId || rate < 8000)
+            // 0x76 in all three documented forms (20/24/32 bytes); the codec id comes from 0x1C
+            // for the 32-byte form and from 0x13 (0x00 = Opus) for the smaller ones.
+            var format = AwcFormatInfo.Parse(formBuf.AsSpan(0, fmtChunk.Value.Size));
+            if (format.Codec != AwcConstants.OpusCodecId || format.SampleRate < 8000)
             {
-                throw new AwcError($"Unsupported speech codec 0x{codec:X2}.");
+                throw new AwcError($"Unsupported speech codec 0x{format.Codec:X2}.");
             }
 
-            Streams.Add(new AwcStream(n, entry & Joaat.StreamIdMask, rate, codec)
+            var st = new AwcStream(n, entry & Joaat.StreamIdMask, format.SampleRate, format.Codec)
             {
-                OpusChannels = 1,
-                Headroom = headroom,
-                EstimatedSeconds = samples / (double)rate,
-            });
+                Headroom = format.Headroom,
+                EstimatedSeconds = format.SampleCount / (double)format.SampleRate,
+            };
+            if (format.Channels is 1 or 2)
+            {
+                st.OpusChannels = format.Channels;
+                st.DeclaredChannels = format.Channels;
+            }
+            else
+            {
+                st.OpusChannels = 1;
+            }
+
+            st.Format = format;
+            st._chunks.AddRange(streamChunks);
+            Streams.Add(st);
             _data.Add(dataChunk.Value);
         }
 
