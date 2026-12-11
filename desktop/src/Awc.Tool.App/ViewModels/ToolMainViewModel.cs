@@ -22,6 +22,43 @@ namespace Awc.Tool.App.ViewModels;
 
 public sealed record ToolDebugRow(string Label, string Value);
 
+/// <summary>One row of the stream info drawer's marker table (plan section 6).</summary>
+public sealed record StreamMarkerRow(string Name, string Value, string Seconds);
+
+/// <summary>One row of the stream info drawer's chunk-map table.</summary>
+public sealed record StreamChunkRow(string Tag, string Offset, string Size)
+{
+    public string Display => $"{Tag}  offset {Offset}  {Size} B";
+}
+
+/// <summary>One raw chunk row (0x36 / 0xB2 / 0x5C) with a hex preview.</summary>
+public sealed record StreamRawChunkRow(string Tag, string Size, string Hex)
+{
+    public string Display => $"{Tag}  {Size}  {Hex}";
+}
+
+/// <summary>
+/// Everything the stream info drawer shows for the selected stream (plan section 6): codec,
+/// channels, rate, samples/duration, headroom (dB), peak, loop points, play range, all markers,
+/// the raw 0xB2/0x5C payloads and the chunk map.
+/// </summary>
+public sealed class StreamInfoRow
+{
+    public string CodecText { get; init; } = string.Empty;
+    public string ChannelsText { get; init; } = string.Empty;
+    public string RateText { get; init; } = string.Empty;
+    public string SamplesText { get; init; } = string.Empty;
+    public string DurationText { get; init; } = string.Empty;
+    public string HeadroomText { get; init; } = string.Empty;
+    public string PeakText { get; init; } = string.Empty;
+    public string LoopText { get; init; } = string.Empty;
+    public string PlayText { get; init; } = string.Empty;
+    public string KindText { get; init; } = string.Empty;
+    public List<StreamMarkerRow> Markers { get; init; } = [];
+    public List<StreamChunkRow> Chunks { get; init; } = [];
+    public List<StreamRawChunkRow> RawChunks { get; init; } = [];
+}
+
 public sealed class StreamRowItem
 {
     public string ContainerPath { get; init; } = string.Empty;
@@ -46,6 +83,9 @@ public sealed class StreamRowItem
     public bool HasKnownName { get; init; }
     public string Codec { get; init; } = "Opus";
     public string ChannelsLabel { get; init; } = "Stereo";
+
+    /// <summary>Codec badge with the "needs FFmpeg" state (plan section 6).</summary>
+    public string CodecBadge => Support == AwcCodecSupport.NeedsFfmpeg ? $"{Codec} ⚠FF" : Codec;
 
     /// <summary>"music" for a multichannel AWC, "bank" for a 0x76-based speech / score / SFX bank.</summary>
     public string Kind { get; init; } = "music";
@@ -299,6 +339,21 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _debugMeterRightText = "-96.0 dBFS";
     [ObservableProperty] private string _debugDeviceHeader = string.Empty;
     [ObservableProperty] private string _selectedAudioDevice = string.Empty;
+    [ObservableProperty] private bool _exportChapters;
+    [ObservableProperty] private bool _exportCoverArt;
+    [ObservableProperty] private bool _exportLoopChunks;
+    [ObservableProperty] private bool _exportReplayGain;
+    [ObservableProperty] private bool _exportJsonSidecar;
+    [ObservableProperty] private bool _applyHeadroom = true;
+    [ObservableProperty] private string _selectedCodecFilter = "All";
+    [ObservableProperty] private StreamInfoRow? _selectedStreamInfo;
+    [ObservableProperty] private bool _isInfoDrawerOpen;
+    [ObservableProperty] private double[] _waveformPeaks = [];
+    [ObservableProperty] private double[] _markerSeconds = [];
+    [ObservableProperty] private double[] _markerKinds = [];
+    [ObservableProperty] private double _loopRegionStart;
+    [ObservableProperty] private double _loopRegionEnd;
+    [ObservableProperty] private bool _hasLoopRegion;
     private int _timeDisplayMode;
     private string _activePlayingKey = string.Empty;
     private SequentialBranchDataProvider? _activeBranchProvider;
@@ -317,6 +372,16 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     }
     partial void OnSplitMixesAtMarkersChanged(bool value) { _settings.SplitMixesAtMarkers = value; SaveSettings(); }
     partial void OnWriteM3u8Changed(bool value) { _settings.WriteM3u8 = value; SaveSettings(); }
+    partial void OnExportChaptersChanged(bool value) { _settings.ExportChapters = value; SaveSettings(); }
+    partial void OnExportCoverArtChanged(bool value) { _settings.ExportCoverArt = value; SaveSettings(); }
+    partial void OnExportLoopChunksChanged(bool value) { _settings.ExportLoopChunks = value; SaveSettings(); }
+    partial void OnExportReplayGainChanged(bool value) { _settings.ExportReplayGain = value; SaveSettings(); }
+    partial void OnExportJsonSidecarChanged(bool value) { _settings.ExportJsonSidecar = value; SaveSettings(); }
+    partial void OnApplyHeadroomChanged(bool value) { _settings.ApplyHeadroom = value; SaveSettings(); }
+    partial void OnSelectedCodecFilterChanged(string value) => RefreshFilteredStreams();
+
+    /// <summary>Codec filter entries for the stream list (plan section 6).</summary>
+    public IReadOnlyList<string> CodecFilterOptions { get; } = ["All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
     public bool CanToggleScoreStems => ParseSelectedFormat() != ExportFormat.AudacityLof;
     partial void OnSelectedExportFormatChanged(string value)
     {
@@ -368,6 +433,12 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         _useScanCache = _settings.UseScanCache;
         _splitMixesAtMarkers = _settings.SplitMixesAtMarkers;
         _writeM3u8 = _settings.WriteM3u8;
+        _exportChapters = _settings.ExportChapters;
+        _exportCoverArt = _settings.ExportCoverArt;
+        _exportLoopChunks = _settings.ExportLoopChunks;
+        _exportReplayGain = _settings.ExportReplayGain;
+        _exportJsonSidecar = _settings.ExportJsonSidecar;
+        _applyHeadroom = _settings.ApplyHeadroom;
         if (!string.IsNullOrWhiteSpace(_settings.SelectedExportFormat) && ExportFormats.Contains(_settings.SelectedExportFormat))
         {
             _selectedExportFormat = _settings.SelectedExportFormat;
@@ -532,6 +603,15 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
     }
     partial void OnSelectedStreamNodeChanged(object? value) => SelectedStream = value as StreamRowItem;
+    partial void OnSelectedStreamChanged(StreamRowItem? value)
+    {
+        if (value is not null)
+        {
+            IsInfoDrawerOpen = true;
+        }
+
+        _ = LoadStreamInfoAsync(value);
+    }
     partial void OnSelectedScoreNodeChanged(object? value)
     {
         if (value is ScorePieceTreeRow row)
@@ -862,7 +942,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             Artist = artist,
                             HasKnownName = hasKnownName,
                             Cues = cueList,
-                            Codec = st.Codec == AwcConstants.OpusCodecId ? "Opus" : $"0x{st.Codec:X2}",
+                            Codec = st.Codec switch
+                            {
+                                AwcConstants.OpusCodecId => "Opus",
+                                0x00 or 0x01 => "PCM16",
+                                0x02 => "Float32",
+                                0x05 => "XMA2",
+                                _ => $"0x{st.Codec:X2}",
+                            },
                             ChannelsLabel = st.Channels == 1 ? "Mono" : "Stereo",
                             Kind = string.Equals(item.Kind, "bank", StringComparison.Ordinal) ? "bank" : "music",
                             Support = AwcCodecs.Support(st.Codec, ffmpeg),
@@ -986,6 +1073,185 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
 
         return data;
+    }
+
+    /// <summary>
+    /// Loads the info drawer for the selected stream (plan section 6): typed stream fields, the
+    /// full marker table (unknown hashes resolved through the name store), the chunk map and the
+    /// raw 0xB2/0x5C hex — plus the waveform peaks and the marker/loop overlay for the timeline.
+    /// </summary>
+    private async Task LoadStreamInfoAsync(StreamRowItem? stream)
+    {
+        SelectedStreamInfo = null;
+        WaveformPeaks = [];
+        MarkerSeconds = [];
+        MarkerKinds = [];
+        HasLoopRegion = false;
+        LoopRegionStart = LoopRegionEnd = 0;
+        if (stream is null)
+        {
+            return;
+        }
+
+        var ct = _workCts?.Token ?? CancellationToken.None;
+        try
+        {
+            var info = await Task.Run(() =>
+            {
+                long? len = stream.Length > 0 ? stream.Length : null;
+                AwcStream st;
+                AwcFile? awc = null;
+                AwcBankFile? bank = null;
+                if (string.Equals(stream.Kind, "bank", StringComparison.Ordinal))
+                {
+                    bank = new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len);
+                    st = bank.Streams[stream.StreamIndex];
+                }
+                else
+                {
+                    awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
+                    st = awc.Streams[stream.StreamIndex];
+                }
+
+                string HeadroomText(short hr) => hr == 0 ? "—" : $"{-hr / 100.0:0.00} dB ({hr})";
+                var markers = (awc?.Markers ?? bank?.Markers ?? new List<AwcMarker>())
+                    .Select(m =>
+                    {
+                        string name = m.Name ?? NameStoreMarkerLabel(m.NameHash);
+                        string value = m.Name == "trackid"
+                            ? (m.Value >= 0 && m.Value < 1e7f ? ((int)Math.Round(m.Value)).ToString() : m.Value.ToString("0.##"))
+                            : m.Name is "intro" or "outro" or "beat" or "dj"
+                                ? m.Value.ToString("0.###")
+                                : m.IsRegionStart ? "start" : m.IsRegionEnd ? "end" : m.Value.ToString("0.###");
+                        return new StreamMarkerRow(name, value, $"{m.SampleOffset / 48000.0:0.000} s");
+                    })
+                    .ToList();
+
+                return new
+                {
+                    Info = new StreamInfoRow
+                    {
+                        KindText = awc is not null ? "music" : "bank",
+                        CodecText = stream.Codec + (stream.Support == AwcCodecSupport.NeedsFfmpeg ? " (needs FFmpeg)" : string.Empty),
+                        ChannelsText = stream.ChannelsLabel,
+                        RateText = $"{st.SampleRate} Hz",
+                        SamplesText = st.HeaderSamples.ToString("N0"),
+                        DurationText = StreamRowItem.FormatClock(st.EstimatedSeconds),
+                        HeadroomText = HeadroomText(st.Headroom),
+                        PeakText = AwcLoudness.ReplayGainTrackPeak(st) ?? "—",
+                        LoopText = st.LoopEnd > st.LoopBegin
+                            ? $"{st.LoopBegin:N0} – {st.LoopEnd:N0}"
+                            : st.LoopPoint > 0 ? $"point {st.LoopPoint:N0}" : "—",
+                        PlayText = st.PlayEnd > 0 || st.PlayBegin > 0
+                            ? $"{st.PlayBegin} – {st.PlayEnd}"
+                            : "—",
+                        Markers = markers,
+                        Chunks = st.Chunks.Select(c => new StreamChunkRow($"0x{c.Type:X2}", $"0x{c.Offset:X}", $"{c.Size:N0}")).ToList(),
+                        RawChunks = st.RawChunks.Select(c => new StreamRawChunkRow(
+                            $"0x{c.Type:X2}",
+                            $"{c.Data.Length:N0} B",
+                            c.Data.Length == 0 ? string.Empty : Convert.ToHexString(c.Data.AsSpan(0, Math.Min(32, c.Data.Length))).ToLowerInvariant())).ToList(),
+                    },
+                    Stream = st,
+                    Awc = awc,
+                };
+            }, ct);
+
+            SelectedStreamInfo = info.Info;
+
+            // Marker overlay + loop region on the timeline.
+            var markers = info.Awc?.Markers ?? [];
+            var seconds = new List<double>();
+            var kinds = new List<double>();
+            foreach (var m in markers)
+            {
+                seconds.Add(m.SampleOffset / 48000.0);
+                kinds.Add(m.Name switch { "trackid" => 0, "beat" => 1, "intro" or "outro" => 2, "dj" => 3, _ => 4 });
+            }
+
+            MarkerSeconds = [.. seconds];
+            MarkerKinds = [.. kinds];
+
+            var st2 = info.Stream;
+            if (st2.LoopEnd > st2.LoopBegin)
+            {
+                HasLoopRegion = true;
+                LoopRegionStart = st2.LoopBegin / 48000.0;
+                LoopRegionEnd = st2.LoopEnd / 48000.0;
+            }
+            else if (st2.LoopPoint > 0)
+            {
+                HasLoopRegion = true;
+                LoopRegionStart = 0;
+                LoopRegionEnd = st2.LoopPoint / 48000.0;
+            }
+
+            // Waveform peaks (async decode, capped so hour-long mixes stay responsive).
+            double duration = Math.Max(stream.DurationSeconds, 0.1);
+            if (duration <= 35 * 60)
+            {
+                var peaks = await Task.Run(() =>
+                {
+                    using var provider = CreateStreamProvider(stream);
+                    const int bucketFrames = 4800; // 100 ms
+                    var list = new List<double>((int)Math.Min(36_000, duration * 10) + 1);
+                    var buf = new float[bucketFrames * 2];
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int got = provider.ReadBytes(buf);
+                        if (got <= 0) break;
+                        double peak = 0;
+                        for (int i = 0; i < got; i++)
+                        {
+                            double a = Math.Abs(buf[i]);
+                            if (a > peak) peak = a;
+                        }
+
+                        list.Add(Math.Min(1.0, peak));
+                    }
+
+                    return list.ToArray();
+                }, ct);
+                WaveformPeaks = peaks;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // superseded by another selection
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.LogError("LoadStreamInfo", ex);
+            SelectedStreamInfo = new StreamInfoRow
+            {
+                CodecText = stream.Codec,
+                KindText = stream.Kind,
+                DurationText = stream.DurationText,
+                HeadroomText = "—",
+                Markers = [],
+                Chunks = [],
+                RawChunks = [],
+            };
+        }
+    }
+
+    /// <summary>Unknown marker hashes: the name store's title for that hash, else the raw hex.</summary>
+    private string NameStoreMarkerLabel(uint nameHash)
+    {
+        var rec = _nameStore.Get(nameHash);
+        return rec is { Title.Length: > 0 } ? rec.Title : $"0x{nameHash:X8}";
+    }
+
+    /// <summary>Seeks the active playback to a marker's second (clicking a marker on the timeline).</summary>
+    public void SeekToMarker(double seconds)
+    {
+        if (!IsPlaying)
+        {
+            return;
+        }
+
+        SeekTo(Math.Max(0, seconds));
     }
 
     [RelayCommand]
@@ -2367,9 +2633,20 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                     else if (fmt == ExportFormat.Opus)
                     {
+                        var opusTags = tags;
+                        if (ExportCoverArt && !string.IsNullOrEmpty(cover))
+                        {
+                            // Station logo as METADATA_BLOCK_PICTURE (vorbis comment, base64).
+                            string? pic = AwcExportMetadata.BuildOpusPictureTag(cover);
+                            if (pic is not null)
+                            {
+                                opusTags = new Dictionary<string, string>(tags) { ["METADATA_BLOCK_PICTURE"] = pic };
+                            }
+                        }
+
                         awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
-                            tags: tags.Count > 0
-                                ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = tags }
+                            tags: opusTags.Count > 0
+                                ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = opusTags }
                                 : null,
                             applyHeadroom: _settings.ApplyHeadroom);
                     }
@@ -2377,7 +2654,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     {
                         using var pkt = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        WavWriter.WriteFloat32(prov, dst, tags, null, ct);
+                        byte[]? cueChunks = ExportChapters ? BuildWavCueChunks(awc) : null;
+                        WavWriter.WriteFloat32(prov, dst, tags, null, ct, cueChunks);
                     }
                     else if (fmt == ExportFormat.AudacityLof)
                     {
@@ -2396,6 +2674,35 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             lofLines.Add($"file \"{wavName}\" offset 0.000000");
                         }
                         File.WriteAllLines(dst, lofLines, System.Text.Encoding.UTF8);
+
+                        // Beat / track markers become an Audacity label track next to the .lof
+                        // (plan section 5: beat markers -> label track in .lof exports).
+                        var labels = new List<(double Seconds, string Text)>();
+                        foreach (var c in awc.Cues)
+                        {
+                            labels.Add((c.Seconds, I18n.Tr("cue_track", c.TrackId)));
+                        }
+
+                        foreach (var m in awc.Markers)
+                        {
+                            if (m.Name == "beat")
+                            {
+                                labels.Add((m.SampleOffset / 48000.0, "beat"));
+                            }
+                            else if (m.Name is "intro" or "outro" or "dj")
+                            {
+                                labels.Add((m.SampleOffset / 48000.0, m.Name));
+                            }
+                        }
+
+                        if (labels.Count > 0)
+                        {
+                            labels.Sort((a, b) => a.Seconds.CompareTo(b.Seconds));
+                            string labelPath = Path.Combine(projDir, $"{safe} labels.txt");
+                            File.WriteAllLines(labelPath, labels.Select(l =>
+                                $"{l.Seconds.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)}\t{l.Seconds.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)}\t{l.Text}"),
+                                System.Text.Encoding.UTF8);
+                        }
                     }
                     else
                     {
@@ -2408,14 +2715,28 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                                 applyHeadroom: _settings.ApplyHeadroom);
                             // Python names.ffmpeg_meta_args: keys are lowercased for -metadata.
                             var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
+                            var chapters = ExportChapters
+                                ? AwcExportMetadata.BuildChapters(awc.Markers, awc.Cues, awc.Regions,
+                                    stream.DurationSeconds, id => I18n.Tr("cue_track", id))
+                                : null;
                             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpOpus, dst, fmt, meta,
-                                coverArtPath: string.IsNullOrEmpty(cover) ? null : cover,
+                                coverArtPath: ExportCoverArt && !string.IsNullOrEmpty(cover) ? cover : null,
+                                chapters: chapters,
                                 cancellationToken: ct);
                         }
                         finally
                         {
                             if (File.Exists(tmpOpus)) File.Delete(tmpOpus);
                         }
+                    }
+
+                    if (ExportJsonSidecar && fmt != ExportFormat.AudacityLof)
+                    {
+                        // The *.awc.json sidecar: every parsed field of the container and stream.
+                        string sidecar = dst.EndsWith(".lof", StringComparison.OrdinalIgnoreCase)
+                            ? dst
+                            : Path.ChangeExtension(dst, ".awc.json");
+                        AwcExportMetadata.WriteSidecar(sidecar, awc, null, stream.StreamIndex, tags, Path.GetFileName(dst));
                     }
 
                     // Python awc_tool._extract_worker/_split_mix: cut the exported mix at its track
@@ -2469,6 +2790,50 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// WAV <c>cue </c> + <c>LIST</c>/<c>adtl</c> chunks for a music container's markers: the
+    /// trackid cues (labelled with the text table's track name when known), intro/outro, the
+    /// paired regions and the DJ windows (plan section 5).
+    /// </summary>
+    private static byte[]? BuildWavCueChunks(AwcFile awc)
+    {
+        var points = new List<(double Seconds, string Label)>();
+        foreach (var cue in awc.Cues)
+        {
+            points.Add((cue.Seconds, I18n.Tr("cue_track", cue.TrackId)));
+        }
+
+        foreach (var marker in awc.Markers)
+        {
+            switch (marker.Name)
+            {
+                case "intro":
+                case "outro":
+                case "dj":
+                    points.Add((marker.SampleOffset / 48000.0, marker.Name));
+                    break;
+                case "beat":
+                    break; // beats are shown on the timeline, not as cue points
+            }
+        }
+
+        int region = 1;
+        foreach (var (start, end) in awc.Regions)
+        {
+            points.Add((start / 48000.0, $"region {region}"));
+            points.Add((end / 48000.0, "region end"));
+            region++;
+        }
+
+        if (points.Count == 0 && awc.TrackId is { } tid)
+        {
+            points.Add((0.0, I18n.Tr("cue_track", tid)));
+        }
+
+        points.Sort((a, b) => a.Seconds.CompareTo(b.Seconds));
+        return points.Count == 0 ? null : AwcExportMetadata.BuildCueChunks(points, 48000);
+    }
+
+    /// <summary>
     /// Exports one bank stream (plan 3b): Opus packets pass through 1:1, PCM16 / Float32 go to
     /// WAV / FLAC / MP3 losslessly from the raw <c>0x55</c> bytes (no decode, no resample), XMA2
     /// decodes through the cached FFmpeg float pipeline. Missing FFmpeg is reported as the
@@ -2513,7 +2878,17 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
             var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
                 st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
-            pkt.WriteOggOpus(dst, tags);
+            var opusTags = tags;
+            if (ExportCoverArt && !string.IsNullOrEmpty(cover))
+            {
+                string? pic = AwcExportMetadata.BuildOpusPictureTag(cover);
+                if (pic is not null)
+                {
+                    opusTags = new Dictionary<string, string>(tags) { ["METADATA_BLOCK_PICTURE"] = pic };
+                }
+            }
+
+            pkt.WriteOggOpus(dst, opusTags);
             return;
         }
 
@@ -2548,15 +2923,19 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     pcmFormat = PcmSampleFormat.F32Le;
                 }
 
+                byte[]? smpl = ExportLoopChunks ? AwcExportMetadata.BuildSmplChunk(st, st.SampleRate) : null;
                 if (fmt == ExportFormat.Wav)
                 {
-                    AwcPcmExporter.WriteLosslessWav(dst, raw, pcmFormat, st.OpusChannels, st.SampleRate, tags);
+                    AwcPcmExporter.WriteLosslessWav(dst, raw, pcmFormat, st.OpusChannels, st.SampleRate, tags,
+                        cueChunks: ExportChapters ? BuildBankCueChunks(bank) : null,
+                        smplChunk: smpl);
                     return;
                 }
 
                 // FLAC / MP3 / Opus: convert from the exact WAV so nothing is lost on the way in.
                 exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.wav");
-                AwcPcmExporter.WriteLosslessWav(exactWav, raw, pcmFormat, st.OpusChannels, st.SampleRate, null);
+                AwcPcmExporter.WriteLosslessWav(exactWav, raw, pcmFormat, st.OpusChannels, st.SampleRate, null,
+                    cueChunks: null, smplChunk: smpl);
             }
 
             if (fmt == ExportFormat.Opus)
@@ -2581,8 +2960,12 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             string? ffmpeg = FfmpegLocator.FindFfmpeg()
                 ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
             var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
+            var chapters = ExportChapters
+                ? AwcExportMetadata.BuildChapters(bank.Markers, [], [], st.EstimatedSeconds, id => I18n.Tr("cue_track", id))
+                : null;
             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, exactWav!, dst, fmt, meta,
-                coverArtPath: string.IsNullOrEmpty(cover) ? null : cover,
+                coverArtPath: ExportCoverArt && !string.IsNullOrEmpty(cover) ? cover : null,
+                chapters: chapters,
                 cancellationToken: ct);
         }
         finally
@@ -2592,6 +2975,28 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 try { if (File.Exists(exactWav)) File.Delete(exactWav); } catch { /* best effort */ }
             }
         }
+    }
+
+    /// <summary>WAV cue chunks for a bank container's intro/outro/region/dj markers.</summary>
+    private static byte[]? BuildBankCueChunks(AwcBankFile bank)
+    {
+        var points = new List<(double Seconds, string Label)>();
+        foreach (var m in bank.Markers)
+        {
+            if (m.Name is "intro" or "outro" or "dj")
+            {
+                points.Add((m.SampleOffset / 48000.0, m.Name));
+            }
+        }
+
+        foreach (var (start, end) in bank.Regions)
+        {
+            points.Add((start / 48000.0, "region start"));
+            points.Add((end / 48000.0, "region end"));
+        }
+
+        points.Sort((a, b) => a.Seconds.CompareTo(b.Seconds));
+        return points.Count == 0 ? null : AwcExportMetadata.BuildCueChunks(points, 48000);
     }
 
     private async Task ExtractSelectedScorePieceAsync(ScorePiece piece, ExportFormat fmt)
@@ -3151,6 +3556,18 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             {
                 continue;
             }
+
+            // Codec filter (plan section 6): Opus / PCM16 / Float32 / XMA2, or the bank kind.
+            switch (SelectedCodecFilter)
+            {
+                case "Banks" when !string.Equals(s.Kind, "bank", StringComparison.Ordinal):
+                case "Opus" when !s.Codec.Equals("Opus", StringComparison.Ordinal):
+                case "PCM16" when !s.Codec.Equals("PCM", StringComparison.OrdinalIgnoreCase) && !s.Codec.Equals("PCM16", StringComparison.OrdinalIgnoreCase):
+                case "Float32" when !s.Codec.Equals("Float32", StringComparison.OrdinalIgnoreCase):
+                case "XMA2" when !s.Codec.Equals("XMA2", StringComparison.OrdinalIgnoreCase):
+                    continue;
+            }
+
             matches.Add(s);
         }
 

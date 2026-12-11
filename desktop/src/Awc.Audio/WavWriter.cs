@@ -46,9 +46,10 @@ public static class WavWriter
         string outputPath,
         IReadOnlyDictionary<string, string>? tags = null,
         Action<double>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        byte[]? extraChunks = null)
     {
-        return Write(provider, outputPath, WriteFloat32: true, tags, progress, cancellationToken);
+        return Write(provider, outputPath, WriteFloat32: true, tags, progress, cancellationToken, extraChunks);
     }
 
     private static double Write(
@@ -57,7 +58,8 @@ public static class WavWriter
         bool WriteFloat32,
         IReadOnlyDictionary<string, string>? tags,
         Action<double>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        byte[]? extraChunks = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
         if (provider.CanSeek)
@@ -114,13 +116,19 @@ public static class WavWriter
 
         uint dataBytes = (uint)Math.Min(uint.MaxValue - 36, totalSamples * (bitsPerSample / 8));
         byte[]? infoChunk = BuildInfoChunk(tags);
+        int extraBytes = (infoChunk?.Length ?? 0) + (extraChunks?.Length ?? 0);
+        if (extraChunks is not null)
+        {
+            fs.Write(extraChunks); // cue  + LIST/adtl + smpl chunks (built by the caller)
+        }
+
         if (infoChunk is not null)
         {
             fs.Write(infoChunk);
         }
 
         WriteWavHeader(header, formatTag, channels, sampleRate, bitsPerSample, blockAlign, dataBytes,
-            infoChunk is null ? 0u : (uint)infoChunk.Length);
+            (uint)extraBytes);
         fs.Seek(0, SeekOrigin.Begin);
         fs.Write(header[..headerSize]);
 

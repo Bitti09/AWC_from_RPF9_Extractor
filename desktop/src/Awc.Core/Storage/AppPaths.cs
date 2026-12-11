@@ -129,6 +129,21 @@ public sealed class ToolSettingsDto
 
     /// <summary>Apply the AWC headroom (0x48/0x76 centibels) on playback and export (plan section 4).</summary>
     public bool ApplyHeadroom { get; set; } = true;
+
+    /// <summary>Write chapter markers (FFMETADATA for FLAC/Opus/MP3, cue chunks for WAV).</summary>
+    public bool ExportChapters { get; set; } = true;
+
+    /// <summary>Embed the station logo as cover art (FLAC/MP3 picture, Opus METADATA_BLOCK_PICTURE).</summary>
+    public bool ExportCoverArt { get; set; } = true;
+
+    /// <summary>Write the 0x76 loop points as a WAV smpl chunk / LOOPSTART-LOOPLENGTH tags.</summary>
+    public bool ExportLoopChunks { get; set; } = true;
+
+    /// <summary>Write REPLAYGAIN_* tags from the container's headroom and peak fields.</summary>
+    public bool ExportReplayGain { get; set; } = true;
+
+    /// <summary>Write an *.awc.json sidecar next to every export with the parsed fields.</summary>
+    public bool ExportJsonSidecar { get; set; }
 }
 
 public sealed class RadioSettingsDto

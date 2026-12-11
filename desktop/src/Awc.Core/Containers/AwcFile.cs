@@ -478,44 +478,11 @@ public sealed class AwcFile
         var buf = new byte[size];
         f.Seek(BaseOffset + offset, SeekOrigin.Begin);
         int got = ReadExact(f, buf);
-
-        var trackIds = new List<AwcCue>();
-        for (int i = 0; i <= got - 16; i += 16)
-        {
-            uint nameHash = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(i, 4));
-            float val = BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(i + 4, 4));
-            uint ts = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(i + 8, 4));
-            Markers.Add(new AwcMarker(nameHash, AwcMarker.KnownName(nameHash), val, ts));
-
-            if (nameHash == AwcConstants.TrackIdEventHash && !float.IsNaN(val) && val >= 0 && val < 1e7f)
-            {
-                trackIds.Add(new AwcCue(ts / 48000.0, (int)Math.Round(val)));
-            }
-        }
-
-        // Region pairing: a start marker opens a region, the next end marker closes it.
-        uint? openStart = null;
-        foreach (var marker in Markers)
-        {
-            if (marker.IsRegionStart)
-            {
-                openStart = marker.SampleOffset;
-            }
-            else if (marker.IsRegionEnd && openStart is { } start)
-            {
-                Regions.Add((start, marker.SampleOffset));
-                openStart = null;
-            }
-        }
-
-        if (trackIds.Count == 1)
-        {
-            TrackId = trackIds[0].TrackId;
-        }
-        else if (trackIds.Count >= 2)
-        {
-            Cues.AddRange(trackIds);
-        }
+        var (markers, regions, cues, trackId) = AwcMarkerTable.Parse(buf.AsSpan(0, got));
+        Markers.AddRange(markers);
+        Regions.AddRange(regions);
+        Cues.AddRange(cues);
+        TrackId = trackId;
     }
 
     private void Estimate(Stream f)

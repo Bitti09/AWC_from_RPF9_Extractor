@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Awc.Audio;
 using Awc.Tool.App.ViewModels;
 using Awc.UI.Common.Services;
@@ -19,7 +20,121 @@ public partial class MainWindow : Window
         SeekSlider.AddHandler(InputElement.PointerPressedEvent, OnSeekPointerPressed, RoutingStrategies.Tunnel);
         SeekSlider.AddHandler(InputElement.PointerReleasedEvent, OnSeekPointerReleased, RoutingStrategies.Tunnel);
         SeekSlider.AddHandler(InputElement.PointerCaptureLostEvent, OnSeekCaptureLost, RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
+        ViewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ToolMainViewModel.WaveformPeaks)
+                or nameof(ToolMainViewModel.MarkerSeconds)
+                or nameof(ToolMainViewModel.MarkerKinds)
+                or nameof(ToolMainViewModel.HasLoopRegion)
+                or nameof(ToolMainViewModel.LoopRegionStart)
+                or nameof(ToolMainViewModel.LoopRegionEnd))
+            {
+                Dispatcher.UIThread.Post(DrawWaveform);
+            }
+        };
+        WaveformCanvas.PointerPressed += OnWaveformPointerPressed;
         Closed += (_, _) => ViewModel.Dispose();
+    }
+
+    /// <summary>
+    /// Draws the timeline: waveform peak bars, the loop region, and the markers by type
+    /// (trackid / beat grid / intro-outro / DJ / other). Clicking a marker's line seeks there.
+    /// </summary>
+    private void DrawWaveform()
+    {
+        var canvas = WaveformCanvas;
+        if (canvas is null) return;
+        canvas.Children.Clear();
+        double width = canvas.Bounds.Width;
+        if (width <= 0 || ViewModel.WaveformPeaks.Length == 0) return;
+        double duration = Math.Max(0.1, ViewModel.SelectedStream?.DurationSeconds ?? 0);
+        if (duration <= 0.1) return;
+
+        double midY = canvas.Height / 2;
+        double barW = Math.Max(1.0, width / ViewModel.WaveformPeaks.Length);
+        var peakBrush = SeekSlider.Foreground ?? Avalonia.Media.Brushes.Gray;
+        for (int i = 0; i < ViewModel.WaveformPeaks.Length; i++)
+        {
+            double h = Math.Max(1.0, ViewModel.WaveformPeaks[i] * (canvas.Height * 0.45));
+            var bar = new Avalonia.Controls.Shapes.Rectangle
+            {
+                Width = Math.Max(1.0, barW - 0.4),
+                Height = h,
+                Fill = peakBrush,
+                Opacity = 0.55,
+            };
+            Avalonia.Controls.Canvas.SetLeft(bar, i * barW);
+            Avalonia.Controls.Canvas.SetTop(bar, midY - h / 2);
+            canvas.Children.Add(bar);
+        }
+
+        void Line(double seconds, Avalonia.Media.IBrush brush, double opacity)
+        {
+            double x = seconds / duration * width;
+            if (x < 0 || x > width) return;
+            canvas.Children.Add(new Avalonia.Controls.Shapes.Rectangle
+            {
+                Width = 1.6,
+                Height = canvas.Height,
+                Fill = brush,
+                Opacity = opacity,
+            });
+            var last = canvas.Children[^1];
+            Avalonia.Controls.Canvas.SetLeft(last, x);
+            Avalonia.Controls.Canvas.SetTop(last, 0);
+            ToolTip.SetTip(last, $"{seconds:0.000} s");
+        }
+
+        if (ViewModel.HasLoopRegion)
+        {
+            double x0 = ViewModel.LoopRegionStart / duration * width;
+            double x1 = Math.Max(x0 + 2, ViewModel.LoopRegionEnd / duration * width);
+            var region = new Avalonia.Controls.Shapes.Rectangle
+            {
+                Width = Math.Max(2, x1 - x0),
+                Height = canvas.Height,
+                Fill = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromArgb(40, 255, 138, 108)),
+            };
+            Avalonia.Controls.Canvas.SetLeft(region, x0);
+            Avalonia.Controls.Canvas.SetTop(region, 0);
+            canvas.Children.Add(region);
+        }
+
+        var brushes = new Avalonia.Media.IBrush[]
+        {
+            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.Gold),          // trackid
+            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.MediumSpringGreen), // beat
+            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.OrangeRed),     // intro/outro
+            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.MediumPurple),  // dj
+            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.Gray),          // other
+        };
+        var markers = ViewModel.MarkerSeconds;
+        var kinds = ViewModel.MarkerKinds;
+        for (int i = 0; i < markers.Length && i < kinds.Length; i++)
+        {
+            int kind = (int)Math.Clamp(kinds[i], 0, brushes.Length - 1);
+            Line(markers[i], brushes[kind], kind == 1 ? 0.5 : 0.9);
+        }
+    }
+
+    private void OnWaveformPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (ViewModel.SelectedStream is not { } stream || ViewModel.WaveformPeaks.Length == 0) return;
+        var point = e.GetCurrentPoint(WaveformCanvas);
+        double width = WaveformCanvas.Bounds.Width;
+        if (width <= 0) return;
+        double frac = Math.Clamp(point.Position.X / width, 0, 1);
+        ViewModel.SeekTo(frac * Math.Max(0.1, stream.DurationSeconds));
+    }
+
+    private void OnMarkerDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is ListBox lb && lb.SelectedItem is StreamMarkerRow marker
+            && double.TryParse(marker.Seconds.Replace(" s", string.Empty, StringComparison.Ordinal),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sec))
+        {
+            ViewModel.SeekToMarker(sec);
+        }
     }
 
     private async void OnOpenSettingsClick(object? sender, RoutedEventArgs e)

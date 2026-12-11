@@ -294,6 +294,51 @@ public sealed record AwcMarker(uint NameHash, string? Name, float Value, uint Sa
     public bool IsRegionEnd => BitConverter.SingleToUInt32Bits(Value) == RegionEndValue;
 }
 
+/// <summary>
+/// Shared parser for the <c>0xBD</c> marker table (16-byte records): all markers with their known
+/// names, the paired regions, and the trackid cues the container-level API exposes.
+/// </summary>
+public static class AwcMarkerTable
+{
+    public static (List<AwcMarker> Markers, List<(uint StartSample, uint EndSample)> Regions, List<AwcCue> Cues, int? TrackId) Parse(
+        ReadOnlySpan<byte> data)
+    {
+        var markers = new List<AwcMarker>();
+        var trackIds = new List<AwcCue>();
+        for (int i = 0; i <= data.Length - 16; i += 16)
+        {
+            uint nameHash = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i, 4));
+            float val = BitConverter.Int32BitsToSingle((int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i + 4, 4)));
+            uint ts = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i + 8, 4));
+            markers.Add(new AwcMarker(nameHash, AwcMarker.KnownName(nameHash), val, ts));
+
+            if (nameHash == AwcConstants.TrackIdEventHash && !float.IsNaN(val) && val >= 0 && val < 1e7f)
+            {
+                trackIds.Add(new AwcCue(ts / 48000.0, (int)Math.Round(val)));
+            }
+        }
+
+        // Region pairing: a start marker opens a region, the next end marker closes it.
+        var regions = new List<(uint, uint)>();
+        uint? openStart = null;
+        foreach (var marker in markers)
+        {
+            if (marker.IsRegionStart)
+            {
+                openStart = marker.SampleOffset;
+            }
+            else if (marker.IsRegionEnd && openStart is { } start)
+            {
+                regions.Add((start, marker.SampleOffset));
+                openStart = null;
+            }
+        }
+
+        int? trackId = trackIds.Count == 1 ? trackIds[0].TrackId : null;
+        return (markers, regions, trackIds.Count >= 2 ? trackIds : [], trackId);
+    }
+}
+
 /// <summary>Payload decoders for individual chunks.</summary>
 public static class AwcChunkData
 {

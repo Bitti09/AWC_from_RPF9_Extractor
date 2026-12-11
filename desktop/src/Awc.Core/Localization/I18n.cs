@@ -189,6 +189,27 @@ public static class I18n
         ["set_verbose"] = "Verbose diagnostic logging",
         ["set_playback_device"] = "Playback Device",
         ["theme_system"] = "System",
+
+        // Tool stream info drawer & export options (plan sections 5-6)
+        ["lbl_codec_filter"] = "Codec:",
+        ["tool_info_drawer"] = "Stream info",
+        ["info_kind"] = "Kind",
+        ["info_channels"] = "Channels",
+        ["info_rate"] = "Sample rate",
+        ["info_samples"] = "Samples",
+        ["info_duration"] = "Duration",
+        ["info_headroom"] = "Headroom",
+        ["info_peak"] = "Peak",
+        ["info_loop"] = "Loop",
+        ["info_play_range"] = "Play range",
+        ["info_markers"] = "Markers",
+        ["info_chunks"] = "Chunks & raw payloads",
+        ["opt_chapters"] = "Write chapters (FLAC/MP3) and WAV cue points",
+        ["opt_cover"] = "Embed station logo as cover art",
+        ["opt_loops"] = "Write loop points (WAV smpl, LOOPSTART/LOOPLENGTH)",
+        ["opt_replaygain"] = "Write REPLAYGAIN_* tags",
+        ["opt_sidecar"] = "Write a *.awc.json sidecar next to each export",
+        ["opt_headroom"] = "Apply AWC headroom",
     };
 
     private static readonly Dictionary<string, string> De = new(StringComparer.Ordinal)
@@ -321,5 +342,26 @@ public static class I18n
         ["set_verbose"] = "Ausführliche Diagnose-Protokollierung",
         ["set_playback_device"] = "Wiedergabegerät",
         ["theme_system"] = "System",
+
+        // Tool stream info drawer & export options (plan sections 5-6)
+        ["lbl_codec_filter"] = "Codec:",
+        ["tool_info_drawer"] = "Stream-Info",
+        ["info_kind"] = "Art",
+        ["info_channels"] = "Kanäle",
+        ["info_rate"] = "Abtastrate",
+        ["info_samples"] = "Samples",
+        ["info_duration"] = "Länge",
+        ["info_headroom"] = "Headroom",
+        ["info_peak"] = "Peak",
+        ["info_loop"] = "Loop",
+        ["info_play_range"] = "Wiedergabebereich",
+        ["info_markers"] = "Marker",
+        ["info_chunks"] = "Chunks & Rohdaten",
+        ["opt_chapters"] = "Kapitel schreiben (FLAC/MP3) und WAV-Cuepunkte",
+        ["opt_cover"] = "Senderlogo als Cover einbetten",
+        ["opt_loops"] = "Loop-Punkte schreiben (WAV smpl, LOOPSTART/LOOPLENGTH)",
+        ["opt_replaygain"] = "REPLAYGAIN_*-Tags schreiben",
+        ["opt_sidecar"] = "Zu jedem Export eine *.awc.json-Seitendatei schreiben",
+        ["opt_headroom"] = "AWC-Headroom anwenden",
     };
 }

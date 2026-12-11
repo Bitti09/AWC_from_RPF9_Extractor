@@ -18,6 +18,12 @@ public sealed class AwcBankFile
     public ushort Flags { get; private set; }
     public List<AwcStream> Streams { get; } = [];
 
+    /// <summary>All <c>0xBD</c> markers of the bank (bank-level chunk), with resolved known names.</summary>
+    public List<AwcMarker> Markers { get; } = [];
+
+    /// <summary>Paired region markers (start sample, end sample) in 48 kHz frames.</summary>
+    public List<(uint StartSample, uint EndSample)> Regions { get; } = [];
+
     /// <summary>Per-stream 0x55 data chunk (offset in the file, size).</summary>
     public List<(long Offset, long Size)> Data { get; } = [];
 
@@ -78,6 +84,21 @@ public sealed class AwcBankFile
 
         Header = header;
         long stop = headerLen;
+        var markersChunk = header.Streams
+            .SelectMany(c => c)
+            .FirstOrDefault(c => c.Type == 0xBD && c.Size is >= 16 and <= 0x100000 && c.Offset + (long)c.Size <= Size);
+        if (markersChunk.Size >= 16)
+        {
+            var buf = new byte[markersChunk.Size];
+            f.Seek(BaseOffset + markersChunk.Offset, SeekOrigin.Begin);
+            if (AwcFile.ReadExact(f, buf) == markersChunk.Size)
+            {
+                var (markers, regions, _, _) = AwcMarkerTable.Parse(buf);
+                Markers.AddRange(markers);
+                Regions.AddRange(regions);
+            }
+        }
+
         for (int n = 0; n < header.Streams.Length; n++)
         {
             (int Offset, int Size)? fmtChunk = null;
