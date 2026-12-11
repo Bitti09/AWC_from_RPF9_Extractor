@@ -209,7 +209,12 @@ public sealed class SpeechFile
                 var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
                 files.Add(fs);
                 createdPaths.Add(outPath);
-                writers[idx] = new OggOpusWriter(fs, streamInfo.Id, streamInfo.SampleRate, tags: tags, outputGain: gainQ78, leaveOpen: true);
+                var writer = new OggOpusWriter(fs, streamInfo.Id, streamInfo.SampleRate, tags: tags, outputGain: gainQ78, leaveOpen: true)
+                {
+                    // Speech 0x76 declares the exact length; the play range trims where present.
+                    FinalGranule = AwcFile.DeclaredFinalGranule(streamInfo, AwcConstants.OpusPreSkip),
+                };
+                writers[idx] = writer;
             }
 
             Feed(writers, progress, cancellationToken);

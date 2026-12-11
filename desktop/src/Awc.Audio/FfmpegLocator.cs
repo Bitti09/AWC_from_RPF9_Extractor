@@ -99,13 +99,14 @@ public static class FfmpegLocator
                 args.AddRange(["-c:a", "copy"]);
                 break;
             case ExportFormat.Flac:
-                args.AddRange(["-c:a", "flac"]);
+                // 24-bit FLAC from the float pipeline (FLAC itself has no float samples).
+                args.AddRange(["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"]);
                 break;
             case ExportFormat.Mp3:
-                args.AddRange(["-c:a", "libmp3lame", "-b:a", "320k"]);
+                args.AddRange(["-c:a", "libmp3lame", "-b:a", "320k", "-q:a", "0"]);
                 break;
-            default: // Wav / AudacityLof: PCM16 (same as the native writer)
-                args.AddRange(["-c:a", "pcm_s16le"]);
+            default: // Wav / AudacityLof: 32-bit float, matching the native writer
+                args.AddRange(["-c:a", "pcm_f32le"]);
                 break;
         }
 

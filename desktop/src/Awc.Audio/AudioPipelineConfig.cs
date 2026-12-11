@@ -14,7 +14,7 @@ public sealed record AudioPipelineConfig(
 {
     public const int DefaultSampleRate = 48_000;
     public const int DefaultChannels = 2;
-    public const int StandardOpusPreSkip = 312;
+    public const int StandardOpusPreSkip = Awc.Core.AwcConstants.OpusPreSkip;
 
     public AudioFormat ToAudioFormat() => new()
     {

@@ -213,6 +213,7 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
     private readonly OpusPacketInfo[] _index;
     private readonly int[] _offsets;
     private readonly int[] _lengths;
+    private readonly long _frameBudget;
 
     public int SampleRate => AudioPipelineConfig.DefaultSampleRate;
     public int SourceChannels { get; }
@@ -280,6 +281,7 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
 
         if (frameBudget is { } budget && budget >= 0 && indexList.Count > 0)
         {
+            _frameBudget = budget;
             // The shared budget rule: keep the packet that reaches or crosses the declared length
             // (pre-skip included), drop the packets behind it.
             var refs = new AwcPacketRef[indexList.Count];
@@ -298,6 +300,10 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
                 offList.RemoveRange(end, offList.Count - end);
                 lenList.RemoveRange(end, lenList.Count - end);
             }
+        }
+        else
+        {
+            _frameBudget = 0;
         }
 
         _index = indexList.ToArray();
@@ -324,7 +330,13 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
 
     public void WriteOggOpus(string outputPath, IReadOnlyDictionary<string, string>? tags)
     {
+        long frames = _frameBudget;
         using var writer = new OggOpusWriter(outputPath, 0x5343, SampleRate, tags, outputGain: OutputGainQ78);
+        if (frames > 0)
+        {
+            writer.FinalGranule = PreSkipSamples + frames; // trim to the declared stream length
+        }
+
         for (int i = 0; i < _index.Length; i++)
         {
             writer.Add(_data.AsSpan(_offsets[i], _lengths[i]).ToArray());

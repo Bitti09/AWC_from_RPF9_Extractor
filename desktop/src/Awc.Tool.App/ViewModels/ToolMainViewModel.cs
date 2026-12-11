@@ -233,7 +233,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     public ObservableCollection<DeviceSupportedFormatInfo> DebugSupportedFormats { get; } = [];
     public ObservableCollection<string> AudioDevices { get; } = [];
 
-    public IReadOnlyList<string> ExportFormats { get; } = ["Opus (lossless)", "WAV (native PCM)", "FLAC (ffmpeg)", "MP3 320k (ffmpeg)", "Audacity (.lof + stems)"];
+    public IReadOnlyList<string> ExportFormats { get; } = ["Opus (lossless)", "WAV 32-bit float (native)", "FLAC 24-bit (ffmpeg)", "MP3 320k (ffmpeg)", "Audacity (.lof + stems)"];
     public IReadOnlyList<string> Languages { get; } = ["en", "de"];
     public bool HasActiveStems => ActiveStems.Count > 0;
     public bool HasNowPlaying => !string.IsNullOrWhiteSpace(NowPlayingText);
@@ -927,7 +927,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 {
                     long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
                     var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
-                        st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                        st.OpusChannels, st.Headroom, applyHeadroom: _settings.ApplyHeadroom, frameBudget: frames);
                     return new AwcOpusDataProvider(pkt, ownsSource: true);
                 }
                 case 0x00 or 0x02:
@@ -963,7 +963,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
 
         var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
-        var pktSource = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
+        var pktSource = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
         return new AwcOpusDataProvider(pktSource, ownsSource: true);
     }
 
@@ -1191,7 +1191,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 {
                     using var pkt = CreateScoreStemPacketSource(archive, st);
                     using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                    WavWriter.WritePcm16(prov, dst, stemTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                    WavWriter.WriteFloat32(prov, dst, stemTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                 }
                 else
                 {
@@ -1202,7 +1202,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     {
                         using var pkt = CreateScoreStemPacketSource(archive, st);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        WavWriter.WritePcm16(prov, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
+                        WavWriter.WriteFloat32(prov, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
                         await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, dst, fmt,
                             stemTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                             cancellationToken: ct);
@@ -1519,7 +1519,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 using var seq = new SequentialBranchDataProvider(segments);
                 if (fmt == ExportFormat.Wav)
                 {
-                    WavWriter.WritePcm16(seq, dst, mixTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                    WavWriter.WriteFloat32(seq, dst, mixTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                 }
                 else
                 {
@@ -1528,7 +1528,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     string tmpWav = dst + ".tmp.wav";
                     try
                     {
-                        WavWriter.WritePcm16(seq, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
+                        WavWriter.WriteFloat32(seq, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
                         await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, dst, fmt, mixTags,
                             chapters: chapters,
                             cancellationToken: ct);
@@ -2349,6 +2349,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     Dictionary<string, string> tags = rec is not null
                         ? NameStore.MakeTags(rec, station, m3uEntries.Count)
                         : new Dictionary<string, string>();
+                    if (awc.Streams.Count > stream.StreamIndex)
+                    {
+                        // ReplayGain from the container's own fields (0x48 headroom, 0x36/0x76 peak).
+                        AwcLoudness.ApplyReplayGain(tags, awc.Streams[stream.StreamIndex], awc.FileRawChunks);
+                    }
 
                     // Python awc_tool: cover = icons.icon_path(station) for flac / mp3 (station logo as attached picture).
                     string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3
@@ -2365,13 +2370,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
                             tags: tags.Count > 0
                                 ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = tags }
-                                : null);
+                                : null,
+                            applyHeadroom: _settings.ApplyHeadroom);
                     }
                     else if (fmt == ExportFormat.Wav)
                     {
-                        using var pkt = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: true);
+                        using var pkt = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        WavWriter.WritePcm16(prov, dst, null, ct);
+                        WavWriter.WriteFloat32(prov, dst, tags, null, ct);
                     }
                     else if (fmt == ExportFormat.AudacityLof)
                     {
@@ -2385,7 +2391,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             string wavPath = Path.Combine(projDir, wavName);
                             using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: true);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                            WavWriter.WritePcm16(prov, wavPath, null, ct);
+                            WavWriter.WriteFloat32(prov, wavPath, null, ct);
                             File.Copy(wavPath, Path.Combine(rawDir, wavName), overwrite: true);
                             lofLines.Add($"file \"{wavName}\" offset 0.000000");
                         }
@@ -2398,7 +2404,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string tmpOpus = dst + ".tmp.opus";
                         try
                         {
-                            awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct);
+                            awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct,
+                                applyHeadroom: _settings.ApplyHeadroom);
                             // Python names.ffmpeg_meta_args: keys are lowercased for -metadata.
                             var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
                             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpOpus, dst, fmt, meta,
@@ -2475,6 +2482,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         string cover,
         CancellationToken ct)
     {
+        bool applyHeadroom = _settings.ApplyHeadroom;
         long? len = stream.Length > 0 ? stream.Length : null;
         var bank = new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len);
         if (stream.StreamIndex < 0 || stream.StreamIndex >= bank.Streams.Count)
@@ -2484,6 +2492,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         var st = bank.Streams[stream.StreamIndex];
         var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
+        // ReplayGain from the 0x76 headroom / peak.
+        var rgTags = new Dictionary<string, string>(tags);
+        AwcLoudness.ApplyReplayGain(rgTags, st);
+        tags = rgTags;
         var support = AwcCodecs.Support(st.Codec, FfmpegLocator.FindFfmpeg());
         if (support == AwcCodecSupport.NeedsFfmpeg)
         {
@@ -2500,7 +2512,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             // Bit-exact passthrough of the bank's Opus packets.
             long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
             var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
-                st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
             pkt.WriteOggOpus(dst, tags);
             return;
         }
@@ -2514,7 +2526,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.wav");
                 long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
                 var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
-                    st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                    st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
                 pkt.WriteOggOpus(exactWav);
             }
             else
@@ -2690,7 +2702,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string wavPath = Path.Combine(projDir, wavName);
                         using var pkt = CreateScoreStemPacketSource(archive, st);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        WavWriter.WritePcm16(prov, wavPath, null, ct);
+                        WavWriter.WriteFloat32(prov, wavPath, null, ct);
                         File.Copy(wavPath, Path.Combine(rawDir, wavName), overwrite: true);
                         lofLines.Add($"file \"{wavName}\" offset 0.000000");
                         Dispatcher.UIThread.Post(() => ProgressValue = (double)idx / uniqueStems.Count);
@@ -2741,7 +2753,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             };
                             using var pkt = CreateScoreStemPacketSource(archive, st);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                            WavWriter.WritePcm16(prov, outPath, stTags, null, ct);
+                            WavWriter.WriteFloat32(prov, outPath, stTags, null, ct);
                         }
                         else
                         {
@@ -2756,7 +2768,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                                 };
                                 using var pkt = CreateScoreStemPacketSource(archive, st);
                                 using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                                WavWriter.WritePcm16(prov, tmpWav, null, ct);
+                                WavWriter.WriteFloat32(prov, tmpWav, null, ct);
                                 await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, outPath, fmt,
                                     stTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                                     cancellationToken: ct);
@@ -2774,7 +2786,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     using var mixer = CreateScorePieceProvider(archive, piece);
                     if (fmt == ExportFormat.Wav)
                     {
-                        WavWriter.WritePcm16(mixer, finalTarget, pieceTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                        WavWriter.WriteFloat32(mixer, finalTarget, pieceTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
                     }
                     else
                     {
@@ -2783,7 +2795,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string tmpWav = finalTarget + ".tmp.wav";
                         try
                         {
-                            WavWriter.WritePcm16(mixer, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
+                            WavWriter.WriteFloat32(mixer, tmpWav, p => Dispatcher.UIThread.Post(() => ProgressValue = p * 0.7), ct);
                             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpWav, finalTarget, fmt,
                                 pieceTags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value),
                                 cancellationToken: ct);

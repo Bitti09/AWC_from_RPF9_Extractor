@@ -29,7 +29,7 @@ public sealed class AwcStream
     public double EstimatedSeconds { get; set; }
 
     /// <summary>Typed <c>0x76</c> format chunk of this stream, when its chunk map carries one.</summary>
-    public AwcFormatInfo? Format { get; internal set; }
+    public AwcFormatInfo? Format { get; set; }
 
     /// <summary>The stream's full chunk map (exact when the flag-driven header parse succeeded).</summary>
     public IReadOnlyList<AwcChunk> Chunks => _chunks;
@@ -38,6 +38,9 @@ public sealed class AwcStream
 
     /// <summary>Raw payloads of the non-audio chunks kept on this stream (0x36, 0xB2, 0x5C, …).</summary>
     public IReadOnlyList<AwcRawChunk> RawChunks => _rawChunks;
+
+    /// <summary>Adds a raw chunk payload (used by the readers and by tooling).</summary>
+    public void AddRawChunk(AwcRawChunk chunk) => _rawChunks.Add(chunk);
 
     internal readonly List<AwcRawChunk> _rawChunks = [];
 
@@ -738,7 +741,10 @@ public sealed class AwcFile
             IReadOnlyDictionary<string, string>? stTags = null;
             tags?.TryGetValue(idx, out stTags);
             short gain = applyHeadroom ? OggOpusWriter.HeadroomToOpusGain(st.Headroom) : (short)0;
-            writers[idx] = new OggOpusWriter(outPath, (uint)(0x4157 + idx), st.SampleRate, stTags, gain);
+            var writer = new OggOpusWriter(outPath, (uint)(0x4157 + idx), st.SampleRate, stTags, gain,
+                preSkip: AwcConstants.OpusPreSkip + st.PlayBegin);
+            writer.FinalGranule = DeclaredFinalGranule(st, AwcConstants.OpusPreSkip + st.PlayBegin);
+            writers[idx] = writer;
         }
 
         bool ok = false;
@@ -766,6 +772,22 @@ public sealed class AwcFile
         return writers.ToDictionary(kv => kv.Key, kv => kv.Value.Seconds);
     }
 
+    /// <summary>
+    /// The declared end of a stream as an absolute Ogg granule (pre-skip + declared sample count,
+    /// plan section 4), or null when the container declares no length. The 0x76 play range trims
+    /// the output where present.
+    /// </summary>
+    internal static long? DeclaredFinalGranule(AwcStream st, int preSkip)
+    {
+        long frames = st.HeaderSamples > 0 ? st.HeaderSamples / (uint)Math.Max(1, st.OpusChannels) : 0;
+        if (st.PlayEnd > 0)
+        {
+            frames = frames > 0 ? Math.Min(frames, st.PlayEnd) : st.PlayEnd;
+        }
+
+        return frames > 0 ? preSkip + frames : null;
+    }
+
     public static double JoinStreams(
         IReadOnlyList<(AwcFile Awc, int StreamIndex)> parts,
         string outputPath,
@@ -787,7 +809,10 @@ public sealed class AwcFile
 
         var first = parts[0].Awc.Streams[parts[0].StreamIndex];
         short gain = applyHeadroom ? OggOpusWriter.HeadroomToOpusGain(first.Headroom) : (short)0;
-        using var writer = new OggOpusWriter(outputPath, 0x4157, first.SampleRate, outputGain: gain);
+        using var writer = new OggOpusWriter(outputPath, 0x4157, first.SampleRate, outputGain: gain)
+        {
+            FinalGranule = DeclaredFinalGranule(first, AwcConstants.OpusPreSkip),
+        };
         bool ok = false;
         try
         {

@@ -26,13 +26,22 @@ public sealed class OggOpusWriter : IDisposable
     public int PacketCount { get; private set; }
     public double Seconds => _granule / (double)_sampleRate;
 
+    /// <summary>
+    /// Absolute granule the closing EOS page must carry (pre-skip + declared sample count), so
+    /// players trim the decoded audio to the exact declared length. When set, packet
+    /// contributions are clamped so no page granule exceeds it (the crossing packet of a budget
+    /// cut may decode slightly past the declared end; its surplus is trimmed by the player).
+    /// </summary>
+    public long? FinalGranule { get; set; }
+
     public OggOpusWriter(
         string path,
         uint serial,
         int sampleRate = AwcConstants.OpusSampleRate,
         IReadOnlyDictionary<string, string>? tags = null,
-        short outputGain = 0)
-        : this(File.Create(path), serial, sampleRate, tags, outputGain, leaveOpen: false)
+        short outputGain = 0,
+        int preSkip = AwcConstants.OpusPreSkip)
+        : this(File.Create(path), serial, sampleRate, tags, outputGain, leaveOpen: false, preSkip)
     {
     }
 
@@ -42,7 +51,8 @@ public sealed class OggOpusWriter : IDisposable
         int sampleRate = AwcConstants.OpusSampleRate,
         IReadOnlyDictionary<string, string>? tags = null,
         short outputGain = 0,
-        bool leaveOpen = false)
+        bool leaveOpen = false,
+        int preSkip = AwcConstants.OpusPreSkip)
     {
         _output = output;
         _leaveOpen = leaveOpen;
@@ -50,7 +60,10 @@ public sealed class OggOpusWriter : IDisposable
         _sampleRate = sampleRate > 0 ? sampleRate : AwcConstants.OpusSampleRate;
         _outputGain = outputGain;
         _tags = tags;
+        _preSkip = Math.Max(0, preSkip);
     }
+
+    private readonly int _preSkip;
 
     /// <summary>
     /// Converts RAGE AWC signed i16 headroom (centibels) to RFC 7845 OpusHead output_gain (Q7.8 dB).
@@ -112,7 +125,13 @@ public sealed class OggOpusWriter : IDisposable
 
         _pending.Add(packet.ToArray());
         PacketCount++;
-        _granule += OpusPacketSamples(packet);
+        long frames = OpusPacketSamples(packet);
+        if (FinalGranule is { } final && _granule + frames > final)
+        {
+            frames = Math.Max(0, final - _granule); // trim the overshoot of the crossing packet
+        }
+
+        _granule += frames;
         if (_pending.Count >= 40)
         {
             Flush();
@@ -138,7 +157,7 @@ public sealed class OggOpusWriter : IDisposable
         if (_started)
         {
             Flush();
-            WritePage([], _granule, 0x04);
+            WritePage([], FinalGranule ?? _granule, 0x04);
         }
 
         if (!_leaveOpen)
@@ -157,7 +176,7 @@ public sealed class OggOpusWriter : IDisposable
         "OpusHead"u8.CopyTo(head);
         head[8] = 1; // version
         head[9] = channels;
-        BinaryPrimitives.WriteUInt16LittleEndian(head.AsSpan(10), 312); // pre-skip
+        BinaryPrimitives.WriteUInt16LittleEndian(head.AsSpan(10), (ushort)_preSkip);
         BinaryPrimitives.WriteUInt32LittleEndian(head.AsSpan(12), (uint)_sampleRate);
         BinaryPrimitives.WriteInt16LittleEndian(head.AsSpan(16), _outputGain);
         head[18] = 0; // mapping family

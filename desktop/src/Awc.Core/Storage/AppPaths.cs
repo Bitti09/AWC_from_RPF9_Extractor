@@ -126,6 +126,9 @@ public sealed class ToolSettingsDto
     public bool VerboseLogging { get; set; } = true;
     public string ScoreArchivePath { get; set; } = string.Empty;
     public double ScoreMinSeconds { get; set; } = 30.0;
+
+    /// <summary>Apply the AWC headroom (0x48/0x76 centibels) on playback and export (plan section 4).</summary>
+    public bool ApplyHeadroom { get; set; } = true;
 }
 
 public sealed class RadioSettingsDto
