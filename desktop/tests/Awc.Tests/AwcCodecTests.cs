@@ -239,9 +239,9 @@ public sealed class AwcCodecTests
         Assert.Equal(Xma2Decoder.XmaBlockAlign, BinaryPrimitives.ReadUInt16LittleEndian(riff.AsSpan(32))); // 2048
         Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(riff.AsSpan(34)));     // wBitsPerSample
         Assert.Equal((ushort)34, BinaryPrimitives.ReadUInt16LittleEndian(riff.AsSpan(36)));    // cbSize
-        Assert.Equal(1, riff[38]);                                                             // NumStreams
-        Assert.Equal(0x4u, BinaryPrimitives.ReadUInt32LittleEndian(riff.AsSpan(39)));          // mono mask
-        Assert.Equal(160000u, BinaryPrimitives.ReadUInt32LittleEndian(riff.AsSpan(43)));       // SamplesEncoded
+        Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(riff.AsSpan(38)));             // wNumStreams (u16)
+        Assert.Equal(0x4u, BinaryPrimitives.ReadUInt32LittleEndian(riff.AsSpan(40)));          // mono mask at +2
+        Assert.Equal(160000u, BinaryPrimitives.ReadUInt32LittleEndian(riff.AsSpan(44)));       // SamplesEncoded
         Assert.Equal("data"u8, riff.AsSpan(12 + 8 + 52, 4).ToArray());
         Assert.Equal(payload.Length, (int)BinaryPrimitives.ReadUInt32LittleEndian(riff.AsSpan(12 + 8 + 52 + 4)));
     }

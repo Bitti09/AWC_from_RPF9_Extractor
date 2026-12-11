@@ -48,15 +48,19 @@ public static class Xma2Decoder
         BinaryPrimitives.WriteUInt16LittleEndian(fmt[24..], 34); // cbSize
 
         var ext = fmt[26..];
-        ext[0] = 1;                                        // NumStreams
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[1..], channelMask);
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[5..], sampleCount);  // SamplesEncoded
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[9..], XmaBlockAlign); // BytesPerBlock
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[13..], 0);           // BlockAlignment
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[17..], 0);           // LoopBegin
-        BinaryPrimitives.WriteUInt32LittleEndian(ext[21..], 0);           // LoopLength
-        ext[25] = 0;                                                      // LoopCount
-        // 8 zero bytes pad the extension to its documented 34-byte size.
+        // XMA2WAVEFORMAT (34 bytes, the "XMA2WAVEFORMATEX" FFmpeg's decoder expects):
+        // wNumStreams is a u16 and dwChannelMask sits at +2 — FFmpeg reads the mask from
+        // extradata+2, so the struct must not be shifted (verified against ffmpeg 9, plan 7b).
+        BinaryPrimitives.WriteUInt16LittleEndian(ext[0..], 1);            // wNumStreams
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[2..], channelMask);  // dwChannelMask
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[6..], sampleCount);  // dwSamplesEncoded
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[10..], XmaBlockAlign); // dwBytesPerBlock
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[14..], 0);           // dwBlockAlignment
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[18..], 0);           // dwLoopBegin
+        BinaryPrimitives.WriteUInt32LittleEndian(ext[22..], 0);           // dwLoopLength
+        ext[26] = 0;                                                      // bLoopCount
+        ext[27] = 0;                                                      // bEncoderVersion
+        // 6 zero bytes pad the extension to its documented 34-byte size.
 
         var data = riff.AsSpan(12 + 8 + fmtSize);
         "data"u8.CopyTo(data);

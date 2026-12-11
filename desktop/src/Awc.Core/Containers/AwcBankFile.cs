@@ -153,7 +153,11 @@ public sealed class AwcBankFile
 
             if (!fmtChunk.HasValue || !dataChunk.HasValue || fmtChunk.Value.Size < 20)
             {
-                throw new AwcError($"Missing bank format/data chunk on stream {n}.");
+                // Some banks carry placeholder streams whose only chunk is an unknown type
+                // (observed: a lone 0x68). Skipping them keeps the other streams readable
+                // instead of failing the whole container (live-archive finding, plan 7b).
+                AwcLog.Info($"{Name}: bank stream {n} has no usable 0x76/0x55 chunk pair; skipping it");
+                continue;
             }
 
             var form = new byte[fmtChunk.Value.Size];
@@ -226,6 +230,7 @@ public sealed class AwcBankFile
         }
 
         long stop = 0;
+        int good = 0;
         for (int k = 0; k < header.Streams.Length; k++)
         {
             bool hasFmt = false, hasData = false;
@@ -241,10 +246,14 @@ public sealed class AwcBankFile
                 stop = Math.Max(stop, chunk.Offset + (long)chunk.Size);
             }
 
-            if (!hasFmt || !hasData)
-            {
-                return false;
-            }
+            // Placeholder streams with only unknown chunks (a lone 0x68) are skipped by the
+            // parser; the container stays readable as long as one real stream exists.
+            if (hasFmt && hasData) good++;
+        }
+
+        if (good == 0)
+        {
+            return false;
         }
 
         length = Math.Max(stop, headerLen);

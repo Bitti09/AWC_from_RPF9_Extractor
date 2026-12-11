@@ -255,8 +255,10 @@ public sealed class AwcFile
     }
 
     /// <summary>
-    /// Reads the 0x48 chunk and cross-checks the header's per-stream ids against the entries —
-    /// the strongest guard against a misparsed header layout.
+    /// Reads the 0x48 chunk and validates its entries structurally. Real music headers attribute
+    /// the shared chunk table to stream 0 and carry id-only words (<c>id=0 | chunk_count</c>), so
+    /// the header's stream count and ids cannot cross-check the 0x48 entries (verified against the
+    /// live archive, plan 7b) — sanity-check the entries themselves instead.
     /// </summary>
     private bool TryValidateFormatChunk(Stream f, (int Offset, int Size) fmtChunk, (int Offset, int Size) dataChunk, AwcHeader header)
     {
@@ -265,7 +267,7 @@ public sealed class AwcFile
             return false;
         }
 
-        var fmt = new byte[Math.Min(fmtChunk.Size, 12 + 16 * Math.Max(header.Streams.Length, 1))];
+        var fmt = new byte[Math.Min(fmtChunk.Size, 12 + 16 * 64)];
         f.Seek(BaseOffset + fmtChunk.Offset, SeekOrigin.Begin);
         if (ReadExact(f, fmt) < 12)
         {
@@ -273,16 +275,27 @@ public sealed class AwcFile
         }
 
         int nch = (int)BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(8, 4));
-        if (nch != header.Streams.Length)
+        if (nch <= 0 || nch > 65535)
         {
             return false;
         }
 
-        for (int c = 0; c < nch; c++)
+        // Every entry must name a sane sample rate and codec; entry ids may repeat the header's
+        // ids when the header carries real ones (banks), and are 0-only on music containers.
+        uint mask = Joaat.StreamIdMask;
+        var headerIds = header.StreamIdWords.Select(w => w & mask).Where(id => id != 0).ToHashSet();
+        for (int c = 0; c < nch && 12 + 16 * c + 16 <= fmt.Length; c++)
         {
-            if (12 + 16 * c + 4 > fmt.Length) return false;
-            uint sid = BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(12 + 16 * c, 4));
-            if ((sid & Joaat.StreamIdMask) != (header.StreamId(c) & Joaat.StreamIdMask))
+            var entry = fmt.AsSpan(12 + 16 * c, 16);
+            ushort sps = BinaryPrimitives.ReadUInt16LittleEndian(entry[10..12]);
+            byte codec = entry[12];
+            if (sps < 4000 || sps > 96000 || codec > AwcConstants.OpusCodecId)
+            {
+                return false;
+            }
+
+            uint sid = BinaryPrimitives.ReadUInt32LittleEndian(entry) & mask;
+            if (headerIds.Count > 0 && !headerIds.Contains(sid))
             {
                 return false;
             }
@@ -339,7 +352,8 @@ public sealed class AwcFile
         BlockCount = BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(0, 4));
         BlockSize = (int)BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(4, 4));
         int nch = (int)BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(8, 4));
-        if (nch <= 0 || nch > 32 || BlockSize <= 0 || fmt.Length < 12 + 16 * nch)
+        // Long-form containers (menu music, score stems) carry hundreds of sub-streams.
+        if (nch <= 0 || nch > 65535 || BlockSize <= 0 || BlockSize > (8 << 20) || fmt.Length < 12 + 16 * nch)
         {
             throw new AwcError("Invalid AWC stream count or block size.");
         }
@@ -384,6 +398,8 @@ public sealed class AwcFile
     /// <summary>
     /// Reads the per-stream chunks the flag-driven header attributed: the typed <c>0x76</c>
     /// format info, the <c>0xA3</c> seek table, and the raw payloads of 0x36 / 0xB2 / 0x5C.
+    /// Music framing attributes the shared chunk table to stream 0 (verified against the live
+    /// archive), so its file-level chunks reach every sub-stream instead.
     /// </summary>
     private void ReadStreamChunks(Stream f, AwcHeader? header)
     {
@@ -392,57 +408,79 @@ public sealed class AwcFile
             return; // heuristic mode has no per-stream attribution
         }
 
+        if (header.MusicFraming)
+        {
+            var shared = header.Streams.SelectMany(s => s)
+                .Where(c => c.Type is not 0x48 and not 0x55)
+                .ToList();
+            if (shared.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var st in Streams)
+            {
+                ApplyStreamChunks(f, st, shared);
+            }
+
+            return;
+        }
+
         for (int c = 0; c < Streams.Count && c < header.Streams.Length; c++)
         {
-            var st = Streams[c];
-            foreach (var chunk in header.Streams[c])
+            ApplyStreamChunks(f, Streams[c], header.Streams[c]);
+        }
+    }
+
+    private void ApplyStreamChunks(Stream f, AwcStream st, IReadOnlyList<AwcChunk> chunks)
+    {
+        foreach (var chunk in chunks)
+        {
+            switch (chunk.Type)
             {
-                switch (chunk.Type)
-                {
-                    case 0x76:
-                        if (chunk.Size is >= 20 and <= 0x100 && chunk.Offset + chunk.Size <= Size)
+                case 0x76:
+                    if (chunk.Size is >= 20 and <= 0x100 && chunk.Offset + chunk.Size <= Size)
+                    {
+                        var data = new byte[chunk.Size];
+                        f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                        if (ReadExact(f, data) == chunk.Size)
                         {
-                            var data = new byte[chunk.Size];
-                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
-                            if (ReadExact(f, data) == chunk.Size)
+                            var format = AwcFormatInfo.Parse(data);
+                            st.Format = format;
+                            if (format.Channels is 1 or 2 && st.DeclaredChannels == 0)
                             {
-                                var format = AwcFormatInfo.Parse(data);
-                                st.Format = format;
-                                if (format.Channels is 1 or 2 && st.DeclaredChannels == 0)
-                                {
-                                    st.OpusChannels = format.Channels;
-                                    st.DeclaredChannels = format.Channels;
-                                }
+                                st.OpusChannels = format.Channels;
+                                st.DeclaredChannels = format.Channels;
                             }
                         }
+                    }
 
-                        break;
-                    case 0xA3:
-                        if (chunk.Size is >= 4 and <= 0x100000 && chunk.Offset + chunk.Size <= Size)
+                    break;
+                case 0xA3:
+                    if (chunk.Size is >= 4 and <= 0x100000 && chunk.Offset + chunk.Size <= Size)
+                    {
+                        var data = new byte[chunk.Size];
+                        f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                        if (ReadExact(f, data) == chunk.Size)
                         {
-                            var data = new byte[chunk.Size];
-                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
-                            if (ReadExact(f, data) == chunk.Size)
-                            {
-                                st.SeekTableChunk = AwcChunkData.ParseSeekTable(data);
-                            }
+                            st.SeekTableChunk = AwcChunkData.ParseSeekTable(data);
                         }
+                    }
 
-                        break;
-                    default:
-                        if (Array.IndexOf(KeptRawChunkTags, chunk.Type) >= 0
-                            && chunk.Size is > 0 and <= (1 << 20) && chunk.Offset + chunk.Size <= Size)
+                    break;
+                default:
+                    if (Array.IndexOf(KeptRawChunkTags, chunk.Type) >= 0
+                        && chunk.Size is > 0 and <= (1 << 20) && chunk.Offset + chunk.Size <= Size)
+                    {
+                        var data = new byte[chunk.Size];
+                        f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
+                        if (ReadExact(f, data) == chunk.Size)
                         {
-                            var data = new byte[chunk.Size];
-                            f.Seek(BaseOffset + chunk.Offset, SeekOrigin.Begin);
-                            if (ReadExact(f, data) == chunk.Size)
-                            {
-                                st._rawChunks.Add(new AwcRawChunk(chunk.Type, data));
-                            }
+                            st._rawChunks.Add(new AwcRawChunk(chunk.Type, data));
                         }
+                    }
 
-                        break;
-                }
+                    break;
             }
         }
     }

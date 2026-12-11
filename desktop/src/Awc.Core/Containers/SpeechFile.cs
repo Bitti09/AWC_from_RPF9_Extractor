@@ -131,6 +131,7 @@ public sealed class SpeechFile
             var st = new AwcStream(n, entry & Joaat.StreamIdMask, format.SampleRate, format.Codec)
             {
                 Headroom = format.Headroom,
+                HeaderSamples = format.SampleCount,
                 EstimatedSeconds = format.SampleCount / (double)format.SampleRate,
             };
             if (format.Channels is 1 or 2)
