@@ -129,10 +129,22 @@ public sealed record RadioPartRef(long BaseOffset, int StreamIndex, long Length)
 
 /// <summary>
 /// Metadata for a single radio track/clip (from archive scan + gamedata + credits/data.rpf + 0xBD cues).
+/// Supports multi-part shows/sets (<see cref="Parts"/>), multi-layer stems (<see cref="Stems"/>),
+/// and mix cuts (<see cref="Cut"/>).
 /// </summary>
 public sealed class RadioTrackEntry
 {
-    public string Key => $"{BaseOffset}_{StreamIndex}";
+    public string Key
+    {
+        get
+        {
+            string k = $"{BaseOffset}_{StreamIndex}";
+            if (Parts.Count > 1) k += $"x{Parts.Count}";
+            if (Cut.Count >= 2 && Cut[1] > Cut[0]) k += $"c{(int)Math.Round(Cut[0])}";
+            if (Stems.Count > 1) k += $"s{Stems.Count}";
+            return k;
+        }
+    }
     public long BaseOffset { get; set; }
     public long Length { get; set; }
     public int StreamIndex { get; set; }

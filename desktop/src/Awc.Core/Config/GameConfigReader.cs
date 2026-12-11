@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using Awc.Core.Hashing;
+using Awc.Core.Rpf;
 
 namespace Awc.Core.Config;
 
@@ -25,6 +26,9 @@ public static partial class GameConfigReader
 
     [GeneratedRegex(@"[^a-z0-9]+", RegexOptions.Compiled)]
     private static partial Regex NonAlnumRegex();
+
+    [GeneratedRegex(@"core\.radiostation\.([a-z0-9_]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex StationSlugRegex();
 
     public static List<byte[]> InflateConfigStreams(string rpfPath)
     {
@@ -75,24 +79,12 @@ public static partial class GameConfigReader
         {
             if (backing[pos] == 0x78 && backing[pos + 1] is 0x01 or 0x5E or 0x9C or 0xDA)
             {
-                try
+                var inflated = ZlibHelper.TryInflateExact(backing, pos, MaxZlibSliceBytes);
+                if (inflated is { Content.Length: >= 16 } res)
                 {
-                    int maxSlice = Math.Min(backing.Length - pos, MaxZlibSliceBytes);
-                    using var ms = new MemoryStream(backing, pos, maxSlice, writable: false);
-                    using var zs = new ZLibStream(ms, CompressionMode.Decompress);
-                    outMs.SetLength(0);
-                    zs.CopyTo(outMs);
-                    if (outMs.Length >= 16)
-                    {
-                        results.Add(outMs.ToArray());
-                        // Do not jump by ms.Position because ZLibStream buffers input ahead and would skip adjacent streams.
-                        pos += 2;
-                        continue;
-                    }
-                }
-                catch
-                {
-                    // Not a valid zlib stream at this offset
+                    results.Add(res.Content);
+                    pos = Math.Max(pos + 2, res.ExactEnd);
+                    continue;
                 }
             }
 
@@ -117,6 +109,16 @@ public static partial class GameConfigReader
     }
 
     public static Dictionary<uint, string> ResolveStreamIds(
+        IEnumerable<string> configStrings,
+        IReadOnlySet<uint> wantedStreamIds)
+    {
+        var raw = ResolveStreamIdsRaw(configStrings, wantedStreamIds);
+        var pretty = new Dictionary<uint, string>(raw.Count);
+        foreach (var (k, v) in raw) pretty[k] = PrettySlug(v);
+        return pretty;
+    }
+
+    public static Dictionary<uint, string> ResolveStreamIdsRaw(
         IEnumerable<string> configStrings,
         IReadOnlySet<uint> wantedStreamIds)
     {
@@ -158,11 +160,37 @@ public static partial class GameConfigReader
                 uint h = Joaat.Hash(v) & AwcConstants.StreamIdMask;
                 if (wantByMasked.TryGetValue(h, out uint fullId) && !resolved.ContainsKey(fullId))
                 {
-                    resolved[fullId] = PrettySlug(v);
+                    resolved[fullId] = v;
                 }
             }
         }
         return resolved;
+    }
+
+    public static List<string> ExtractStationSlugs(IEnumerable<string> configStrings)
+    {
+        var stations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string s in configStrings)
+        {
+            foreach (Match m in StationSlugRegex().Matches(s))
+            {
+                string slug = m.Groups[1].Value;
+                if (!string.IsNullOrWhiteSpace(slug))
+                {
+                    stations.Add(PrettySlug(slug));
+                }
+            }
+        }
+        return stations.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static (Dictionary<uint, string> RawNames, List<string> Stations) ReadNames(
+        string rpfPath,
+        IReadOnlySet<uint> wantedStreamIds)
+    {
+        var blobs = InflateConfigStreams(rpfPath);
+        var strings = ExtractConfigStrings(blobs);
+        return (ResolveStreamIdsRaw(strings, wantedStreamIds), ExtractStationSlugs(strings));
     }
 
     public static string NormalizeName(string s)

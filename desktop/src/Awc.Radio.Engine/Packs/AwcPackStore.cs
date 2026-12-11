@@ -23,9 +23,12 @@ public sealed record PackEntryInfo(string Name, long Offset, long Length);
 /// </summary>
 public sealed class AwcPackWriter : IDisposable
 {
+    private readonly string _finalPath;
+    private readonly string _partPath;
     private readonly FileStream _stream;
     private readonly Dictionary<string, (long Offset, long Length)> _entries = new(StringComparer.Ordinal);
     private bool _finalized;
+    private bool _disposed;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -35,8 +38,12 @@ public sealed class AwcPackWriter : IDisposable
 
     public AwcPackWriter(string outputPath)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
-        _stream = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        // Python PackWriter: write "<pack>.part" and os.replace() it on finish, so a cancelled or
+        // crashed export never leaves a truncated pack that the Android app would try to read.
+        _finalPath = Path.GetFullPath(outputPath);
+        _partPath = _finalPath + ".part";
+        Directory.CreateDirectory(Path.GetDirectoryName(_finalPath)!);
+        _stream = new FileStream(_partPath, FileMode.Create, FileAccess.Write, FileShare.None);
         Span<byte> placeholder = stackalloc byte[AwcPackFormat.HeaderSize];
         _stream.Write(placeholder);
     }
@@ -103,10 +110,25 @@ public sealed class AwcPackWriter : IDisposable
         _stream.Seek(0, SeekOrigin.Begin);
         _stream.Write(header);
         _stream.Flush();
+        _stream.Dispose();
+        _disposed = true;
+        File.Move(_partPath, _finalPath, overwrite: true);
         _finalized = true;
     }
 
-    public void Dispose() => _stream.Dispose();
+    public void Dispose()
+    {
+        if (!_disposed)
+        {
+            _stream.Dispose();
+            _disposed = true;
+        }
+
+        if (!_finalized)
+        {
+            try { File.Delete(_partPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
 }
 
 /// <summary>

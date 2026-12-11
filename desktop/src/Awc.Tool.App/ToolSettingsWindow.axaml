@@ -20,7 +20,7 @@
 
     <TabControl>
       <!-- Tab 1: General -->
-      <TabItem Header="General">
+      <TabItem Header="{Binding Loc[set_tab_general]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
             <Border Classes="card">
@@ -28,11 +28,11 @@
                 <TextBlock Text="SCANNING &amp; EXPORT" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
                 <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" />
                 <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" />
-                <CheckBox Content="Verbose diagnostic logging" IsChecked="{Binding VerboseLogging}" />
+                <CheckBox Content="{Binding Loc[set_verbose]}" IsChecked="{Binding VerboseLogging}" />
 
                 <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                   <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
-                  <Button Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
+                  <Button Content="{Binding Loc[set_open_data]}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
                 </WrapPanel>
                 <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
               </StackPanel>
@@ -42,7 +42,7 @@
               <StackPanel Spacing="10">
                 <TextBlock Text="AUDIO OUTPUT (SOUNDFLOW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
                 <Grid ColumnDefinitions="130,*">
-                  <TextBlock Text="Playback Device" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="{Binding Loc[set_playback_device]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
                   <ComboBox Grid.Column="1" ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" HorizontalAlignment="Stretch" />
                 </Grid>
               </StackPanel>
@@ -63,12 +63,12 @@
       </TabItem>
 
       <!-- Tab 2: Live Diagnostic Log -->
-      <TabItem Header="Log">
+      <TabItem Header="{Binding Loc[set_tab_log]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
-              <Button Content="Open Log File" Command="{Binding OpenLogFileCommand}" />
-              <Button Content="Clear Log" Command="{Binding ClearLogCommand}" />
+              <Button Content="{Binding Loc[set_open_log]}" Command="{Binding OpenLogFileCommand}" />
+              <Button Content="{Binding Loc[set_clear_log]}" Command="{Binding ClearLogCommand}" />
               <CheckBox Content="Verbose" IsChecked="{Binding VerboseLogging}" VerticalAlignment="Center" Margin="8,0,0,0" />
             </StackPanel>
             <TextBox Text="{Binding LogText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
@@ -79,7 +79,7 @@
       </TabItem>
 
       <!-- Tab 3: Audio Debug -->
-      <TabItem Header="Audio Debug">
+      <TabItem Header="{Binding Loc[set_tab_audio_debug]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
             <Border Classes="card">

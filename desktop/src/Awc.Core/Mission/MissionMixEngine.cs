@@ -118,7 +118,14 @@ public static partial class MissionMixEngine
         if (Directory.Exists(path))
         {
             files = Directory.EnumerateFiles(path, "*.*", SearchOption.AllDirectories)
-                .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".txt" or ".tsv" or ".csv");
+                .Where(f =>
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    string fn = Path.GetFileName(f).ToLowerInvariant();
+                    return ext is ".txt" or ".tsv" or ".csv"
+                           && !fn.StartsWith("readme", StringComparison.Ordinal)
+                           && !fn.StartsWith("license", StringComparison.Ordinal);
+                });
         }
         else if (File.Exists(path))
         {
@@ -129,46 +136,119 @@ public static partial class MissionMixEngine
             return result;
         }
 
+        static string CleanName(string raw)
+        {
+            string s = raw.Trim().Trim('"');
+            while (s.EndsWith(" ?", StringComparison.Ordinal) || s.EndsWith(" ??", StringComparison.Ordinal))
+            {
+                s = s[..s.LastIndexOf(' ')].TrimEnd();
+            }
+            if (s.StartsWith('$')) s = s[1..].Trim();
+            return s;
+        }
+
+        void TryAddCandidate(string rawName, uint? explicitHash)
+        {
+            if (string.IsNullOrWhiteSpace(rawName)) return;
+            foreach (string alias in rawName.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string clean = CleanName(alias);
+                if (string.IsNullOrWhiteSpace(clean)) continue;
+                uint h = explicitHash ?? Joaat.Hash(clean);
+                if (neededHashes is null || neededHashes.Contains(h))
+                {
+                    result.TryAdd(h, clean);
+                }
+                string noExt = Path.GetFileNameWithoutExtension(clean);
+                if (!string.IsNullOrEmpty(noExt) && !noExt.Equals(clean, StringComparison.Ordinal))
+                {
+                    uint h2 = Joaat.Hash(noExt);
+                    if (neededHashes is null || neededHashes.Contains(h2))
+                    {
+                        result.TryAdd(h2, noExt);
+                    }
+                }
+            }
+        }
+
         foreach (string file in files)
         {
             try
             {
+                int nameCol = -1;
+                int hashCol = -1;
+                char? headerDelim = null;
+                bool checkedHeader = false;
+
                 foreach (string rawLine in File.ReadLines(file))
                 {
                     string line = rawLine.Trim();
-                    if (line.Length == 0 || line.StartsWith('#'))
+                    if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
                     {
                         continue;
                     }
 
-                    string? name = null;
-                    uint? hash = null;
+                    // "@HASH Name" syntax
+                    if (line.StartsWith('@'))
+                    {
+                        var sp = line[1..].Split([' ', '\t'], 2, StringSplitOptions.RemoveEmptyEntries);
+                        if (sp.Length == 2 && TryParseHexHash(sp[0], out uint ah))
+                        {
+                            TryAddCandidate(sp[1], ah);
+                        }
+                        continue;
+                    }
+
+                    if (!checkedHeader)
+                    {
+                        checkedHeader = true;
+                        char candDelim = new[] { '\t', ';', ',' }.MaxBy(c => line.Count(ch => ch == c));
+                        if (line.Contains(candDelim))
+                        {
+                            var cols = line.Split(candDelim).Select(c => c.Trim().Trim('"').ToLowerInvariant()).ToArray();
+                            for (int ci = 0; ci < cols.Length; ci++)
+                            {
+                                if (cols[ci] is "name" or "text" or "title" or "event" or "string") nameCol = ci;
+                                else if (cols[ci] is "hash" or "hash32" or "id" or "joaat") hashCol = ci;
+                            }
+                            if (nameCol >= 0 || hashCol >= 0)
+                            {
+                                headerDelim = candDelim;
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (headerDelim.HasValue)
+                    {
+                        var cols = line.Split(headerDelim.Value);
+                        uint? explicitHash = hashCol >= 0 && hashCol < cols.Length && TryParseHexHash(cols[hashCol], out uint hh) ? hh : null;
+                        string colName = nameCol >= 0 && nameCol < cols.Length ? cols[nameCol] : string.Empty;
+                        if (!string.IsNullOrWhiteSpace(colName))
+                        {
+                            TryAddCandidate(colName, explicitHash);
+                        }
+                        continue;
+                    }
 
                     var parts = line.Split(['\t', ',', ';', '='], StringSplitOptions.TrimEntries);
                     if (parts.Length >= 2)
                     {
                         if (TryParseHexHash(parts[0], out uint h0))
                         {
-                            hash = h0;
-                            name = parts[1];
+                            // For 3+ column headerless TSVs like "hash32 \t hash29 \t text", prefer last non-hash column
+                            string picked = parts.Length >= 3 && TryParseHexHash(parts[1], out _) ? parts[2] : parts[1];
+                            TryAddCandidate(picked, h0);
+                            continue;
                         }
-                        else if (TryParseHexHash(parts[1], out uint h1))
+                        if (TryParseHexHash(parts[1], out uint h1))
                         {
-                            hash = h1;
-                            name = parts[0];
+                            TryAddCandidate(parts[0], h1);
+                            continue;
                         }
                     }
 
-                    if (hash is null)
-                    {
-                        name = parts[0];
-                        hash = Joaat.Hash(name);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(name) && (neededHashes is null || neededHashes.Contains(hash.Value)))
-                    {
-                        result.TryAdd(hash.Value, name);
-                    }
+                    TryAddCandidate(parts[0], null);
                 }
             }
             catch
@@ -692,6 +772,7 @@ public static partial class MissionMixEngine
             try { text = File.ReadAllText(file); } catch { continue; }
 
             string fmt = DetectFormat(text, Path.GetExtension(file));
+            if (fmt == "unknown") continue;
             var (callSites, hashes) = ParseScriptText(text, fmt);
             if (callSites == 0 && hashes.Count == 0)
             {
@@ -707,7 +788,10 @@ public static partial class MissionMixEngine
                     matched.Add(new MatchedMusicEvent(h, ev.EventName, ev.Subgroup));
                     if (!string.IsNullOrEmpty(ev.Subgroup) && ev.Subgroup != "Global")
                     {
-                        subVotes[ev.Subgroup] = subVotes.GetValueOrDefault(ev.Subgroup) + 1;
+                        foreach (string singleSub in ev.Subgroup.Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            subVotes[singleSub] = subVotes.GetValueOrDefault(singleSub) + 1;
+                        }
                     }
                 }
             }
@@ -736,6 +820,11 @@ public static partial class MissionMixEngine
             });
         }
 
+        result.Missions.Sort((a, b) =>
+        {
+            int c = b.MatchedEvents.Count.CompareTo(a.MatchedEvents.Count);
+            return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+        });
         result.MatchedCount = result.Missions.Count(m => m.MatchedEvents.Count > 0);
         result.SubgroupCount = result.Missions.Count(m => !string.IsNullOrEmpty(m.ScoreSubgroup));
         onProgress?.Invoke(1.0, "Done");
@@ -753,21 +842,32 @@ public static partial class MissionMixEngine
         sb.AppendLine($"- **Linked to Score subgroup:** `{scanResult.SubgroupCount}`");
         sb.AppendLine();
 
-        foreach (var m in scanResult.Missions.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        var withMatches = scanResult.Missions.Where(m => m.MatchedEvents.Count > 0).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var withoutMatches = scanResult.Missions.Where(m => m.MatchedEvents.Count == 0).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+        sb.AppendLine("## Matched Scripts");
+        sb.AppendLine();
+        sb.AppendLine("| Script | Format | Subgroup | Matched / Total | Events | Unmatched Hashes |");
+        sb.AppendLine("|---|---|---|---|---|---|");
+        foreach (var m in withMatches)
         {
-            sb.AppendLine($"## {m.Name} (`{m.Format}`)");
-            if (!string.IsNullOrEmpty(m.ScoreSubgroup))
+            var matchedHashes = m.MatchedEvents.Select(e => e.Hash).ToHashSet();
+            string evStr = string.Join(", ", m.MatchedEvents.Select(e => $"`{e.EventName}`"));
+            string unmStr = string.Join(", ", m.Hashes.Where(h => !matchedHashes.Contains(h)).Select(h => $"`0x{h:X8}`"));
+            sb.AppendLine($"| `{m.Name}` | `{m.Format}` | {m.ScoreSubgroup} | {m.MatchedEvents.Count}/{m.Hashes.Count} | {evStr} | {unmStr} |");
+        }
+        sb.AppendLine();
+
+        if (withoutMatches.Count > 0)
+        {
+            sb.AppendLine("## Unmatched Scripts Calling `TRIGGER_MUSIC_EVENT`");
+            sb.AppendLine();
+            sb.AppendLine("| Script | Format | Call Sites | Hashes |");
+            sb.AppendLine("|---|---|---|---|");
+            foreach (var m in withoutMatches)
             {
-                sb.AppendLine($"- **Score subgroup:** `{m.ScoreSubgroup}`");
-            }
-            sb.AppendLine($"- **Matched events:** {m.MatchedEvents.Count}/{m.Hashes.Count}");
-            foreach (var ev in m.MatchedEvents)
-            {
-                sb.AppendLine($"  - `0x{ev.Hash:X8}` — `{ev.EventName}` ({ev.Subgroup})");
-            }
-            foreach (var br in m.Branches)
-            {
-                sb.AppendLine($"- **Branch `{br.Label}`:** {string.Join(" → ", br.Items)}");
+                string hStr = string.Join(", ", m.Hashes.Select(h => $"`0x{h:X8}`"));
+                sb.AppendLine($"| `{m.Name}` | `{m.Format}` | {m.CallSites} | {hStr} |");
             }
             sb.AppendLine();
         }
@@ -796,7 +896,9 @@ public static partial class MissionMixEngine
             // Parse legacy Python missions.json (v=1, snake_case)
             var res = new MissionScanResult
             {
-                ScriptsDir = root.TryGetProperty("folder", out var fld) && fld.ValueKind == System.Text.Json.JsonValueKind.String ? (fld.GetString() ?? string.Empty) : string.Empty,
+                ScriptsDir = root.TryGetProperty("scripts_dir", out var sdir) && sdir.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? (sdir.GetString() ?? string.Empty)
+                    : (root.TryGetProperty("folder", out var fld) && fld.ValueKind == System.Text.Json.JsonValueKind.String ? (fld.GetString() ?? string.Empty) : string.Empty),
                 NamesPath = root.TryGetProperty("names_path", out var np) && np.ValueKind == System.Text.Json.JsonValueKind.String ? (np.GetString() ?? string.Empty) : string.Empty,
                 MatchedCount = root.TryGetProperty("matched_count", out var mc) && mc.ValueKind == System.Text.Json.JsonValueKind.Number ? mc.GetInt32() : 0,
                 SubgroupCount = root.TryGetProperty("subgroup_count", out var sc) && sc.ValueKind == System.Text.Json.JsonValueKind.Number ? sc.GetInt32() : 0,

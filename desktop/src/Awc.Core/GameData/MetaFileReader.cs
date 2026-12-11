@@ -113,6 +113,18 @@ public sealed class MetaFile
         return h.HasValue ? Get(h.Value) : ReadOnlySpan<byte>.Empty;
     }
 
+    public byte[]? GetBytes(uint nameHash)
+    {
+        var s = Get(nameHash);
+        return s.IsEmpty ? null : s.ToArray();
+    }
+
+    public byte[]? FollowBytes(uint refIndex)
+    {
+        var s = Follow(refIndex);
+        return s.IsEmpty ? null : s.ToArray();
+    }
+
     public (uint BankHash, uint StreamHash)? ResolveWave(uint nameHash)
     {
         var d = Get(nameHash);

@@ -20,17 +20,19 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Classes="accent" Content="{Binding Loc[btn_scan_folder]}" Click="OnScanFolderClick" />
           <Button Content="{Binding Loc[btn_open_files]}" Click="OnOpenFilesClick" />
-          <Button Content="Names &amp; Credits">
+          <Button Content="{Binding Loc[btn_clear]}" Command="{Binding ClearListCommand}" />
+          <Button Content="{Binding Loc[btn_logos]}" Command="{Binding ExtractStationLogosCommand}" />
+          <Button Content="{Binding Loc[btn_names_menu]}">
             <Button.Flyout>
               <Flyout Placement="BottomEdgeAlignedLeft">
                 <StackPanel Spacing="6" Width="240" Margin="4">
                   <Button Content="{Binding Loc[btn_names_game]}" Command="{Binding ReadNamesFromGameFilesCommand}" HorizontalAlignment="Stretch" />
                   <Button Content="{Binding Loc[btn_names_credits]}" Click="OnImportCreditsClick" HorizontalAlignment="Stretch" />
                   <Button Content="{Binding Loc[btn_names_import]}" Click="OnImportNamesClick" HorizontalAlignment="Stretch" />
-                  <Button Content="Export name list…" Click="OnExportStreamNamesClick" HorizontalAlignment="Stretch" />
+                  <Button Content="{Binding Loc[btn_names_export]}" Click="OnExportStreamNamesClick" HorizontalAlignment="Stretch" />
                   <Separator />
                   <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" HorizontalAlignment="Stretch" />
-                  <Button Content="Clear saved names" Command="{Binding ClearAllNamesCommand}" HorizontalAlignment="Stretch" />
+                  <Button Content="{Binding Loc[btn_clear_names]}" Command="{Binding ClearAllNamesCommand}" HorizontalAlignment="Stretch" />
                 </StackPanel>
               </Flyout>
             </Button.Flyout>
@@ -38,7 +40,7 @@
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Content="⚙ Settings" Click="OnOpenSettingsClick" />
+          <Button Content="{Binding Loc[btn_settings]}" Click="OnOpenSettingsClick" />
         </StackPanel>
       </Grid>
     </Border>
@@ -48,7 +50,7 @@
       <StackPanel Spacing="8">
         <!-- Now Playing + Live Multi-Stem Mixer Row (visible when playing / multi-stem active) -->
         <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasNowPlaying}">
-          <TextBlock Text="Now Playing:" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <TextBlock Text="{Binding Loc[lbl_now_playing]}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
           <TextBlock Grid.Column="1" Text="{Binding NowPlayingText}" FontSize="13" FontWeight="SemiBold"
                      Foreground="{StaticResource VcSunBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         </Grid>
@@ -91,16 +93,17 @@
         </Grid>
 
         <!-- Export Controls Row -->
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
           <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
           <TextBox Grid.Column="1" Text="{Binding OutputFolder}" Margin="0,0,6,0" />
-          <Button Grid.Column="2" Content="…" Click="OnPickOutputFolderClick" Width="36" Margin="0,0,10,0" />
-          <CheckBox Grid.Column="3" Content="M3U8" IsChecked="{Binding WriteM3u8}" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip.Tip="Write playlist.m3u8 per folder" />
-          <ComboBox Grid.Column="4" ItemsSource="{Binding ExportFormats}" SelectedItem="{Binding SelectedExportFormat}" Width="185" Margin="0,0,8,0" />
-          <Button Grid.Column="5" Content="{Binding Loc[btn_extract_sel]}" Click="OnExtractSelectedClick" Margin="0,0,6,0" />
-          <Button Grid.Column="6" Content="Extract all" Command="{Binding ExtractAllFilteredStreamsCommand}" Margin="0,0,6,0" />
-          <Button Grid.Column="7" Content="{Binding Loc[btn_sel_wav]}" Click="OnExtractWavClick" Margin="0,0,6,0" />
-          <Button Grid.Column="8" Content="{Binding Loc[btn_sel_flac]}" Click="OnExtractFlacClick" />
+          <Button Grid.Column="2" Content="…" Click="OnPickOutputFolderClick" Width="36" Margin="0,0,6,0" />
+          <Button Grid.Column="3" Content="{Binding Loc[btn_open]}" Command="{Binding OpenOutputFolderCommand}" Margin="0,0,10,0" ToolTip.Tip="Open output folder" />
+          <CheckBox Grid.Column="4" Content="M3U8" IsChecked="{Binding WriteM3u8}" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip.Tip="Write playlist.m3u8 per folder" />
+          <ComboBox Grid.Column="5" ItemsSource="{Binding ExportFormats}" SelectedItem="{Binding SelectedExportFormat}" Width="185" Margin="0,0,8,0" />
+          <Button Grid.Column="6" Content="{Binding Loc[btn_extract_sel]}" Click="OnExtractSelectedClick" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
+          <Button Grid.Column="7" Content="{Binding Loc[btn_extract_all]}" Command="{Binding ExtractAllFilteredStreamsCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
+          <Button Grid.Column="8" Content="{Binding Loc[btn_sel_wav]}" Click="OnExtractWavClick" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
+          <Button Grid.Column="9" Content="{Binding Loc[btn_sel_flac]}" Click="OnExtractFlacClick" IsEnabled="{Binding !IsBusy}" />
         </Grid>
 
         <!-- Progress & Status Row -->
@@ -116,17 +119,19 @@
     <!-- Main 4-Tab Workspace -->
     <TabControl SelectedIndex="{Binding SelectedTabIndex}">
       <!-- Tab 1: Archives & Streams -->
-      <TabItem Header="Streams &amp; Stations">
+      <TabItem Header="{Binding Loc[tab_streams]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
               <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" Margin="0,0,14,0" />
               <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" Margin="0,0,14,0" />
+              <CheckBox Content="{Binding Loc[chk_split_mixes]}" IsChecked="{Binding SplitMixesAtMarkers}" Margin="0,0,14,0" />
               <TextBlock Text="{Binding Loc[lbl_min_dur]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource VcMutedBrush}" />
               <NumericUpDown Value="{Binding MinDurationSeconds}" Minimum="0" Maximum="3600" Increment="10" Width="110" Margin="0,0,14,0" />
-              <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding StreamSearch}" Width="240" Margin="0,0,10,0" />
-              <Button Content="Expand all" Command="{Binding ExpandAllStreamsCommand}" Padding="10,5" Margin="0,0,6,0" />
-              <Button Content="Collapse all" Command="{Binding CollapseAllStreamsCommand}" Padding="10,5" />
+              <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding StreamSearch}" Width="220" Margin="0,0,10,0" />
+              <Button Content="{Binding Loc[btn_expand_all]}" Command="{Binding ExpandAllStreamsCommand}" Padding="10,5" Margin="0,0,6,0" />
+              <Button Content="{Binding Loc[btn_collapse_all]}" Command="{Binding CollapseAllStreamsCommand}" Padding="10,5" Margin="0,0,10,0" />
+              <TextBlock Text="{Binding StreamSummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
             </WrapPanel>
 
             <!-- Column header bar for the hierarchical stream tree -->
@@ -145,6 +150,14 @@
             <TreeView ItemsSource="{Binding StreamTreeNodes}"
                       SelectedItem="{Binding SelectedStreamNode}"
                       DoubleTapped="OnStreamDoubleTapped">
+              <TreeView.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="{Binding Loc[ctx_set_title_artist]}" Click="OnContextSetTitleArtistClick" />
+                  <MenuItem Header="{Binding Loc[ctx_remove_name]}" Click="OnContextRemoveNameClick" />
+                  <Separator />
+                  <MenuItem Header="{Binding Loc[ctx_rename_group]}" Click="OnContextRenameGroupClick" />
+                </ContextMenu>
+              </TreeView.ContextMenu>
               <TreeView.Styles>
                 <Style Selector="TreeViewItem" x:CompileBindings="False">
                   <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay, FallbackValue=False}" />
@@ -180,25 +193,34 @@
       <TabItem Header="{Binding Loc[score_title]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
-            <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
-              <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding ScoreSearch}" Width="210" Margin="0,0,8,0" />
-              <NumericUpDown Value="{Binding ScoreMinSeconds}" Minimum="0" Maximum="600" Increment="10" Width="105" Margin="0,0,8,0" />
-              <CheckBox Content="{Binding Loc[score_chk_stems]}" IsChecked="{Binding ScoreStemsOnly}" Margin="0,0,10,0" />
-              <Button Content="{Binding Loc[score_btn_export_names]}" Click="OnExportScoreNamesClick" Margin="0,0,8,0" />
-              <Button Content="Expand all" Command="{Binding ExpandAllScoreCommand}" Padding="9,5" Margin="0,0,5,0" />
-              <Button Content="Collapse all" Command="{Binding CollapseAllScoreCommand}" Padding="9,5" Margin="0,0,10,0" />
-              <TextBlock Text="{Binding Loc[score_lbl_branch]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource VcMutedBrush}" />
-              <ComboBox ItemsSource="{Binding ActiveBranches}" SelectedItem="{Binding SelectedBranch}" Width="195" Margin="0,0,6,0">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate>
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Classes="accent" Content="Play branch" Command="{Binding PlayBranchSequenceCommand}" Padding="9,5" Margin="0,0,5,0" />
-              <Button Content="Export Branch Mix…" Command="{Binding ExportBranchMixCommand}" Padding="9,5" Margin="0,0,10,0" />
-              <TextBlock Text="{Binding ScoreCountText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
-            </WrapPanel>
+            <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
+                <TextBlock Text="audio.rpf:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
+                <TextBox Grid.Column="1" Text="{Binding ScoreArchivePath}" Margin="0,0,6,0" />
+                <Button Grid.Column="2" Content="…" Click="OnPickScoreArchiveClick" Width="36" Margin="0,0,6,0" />
+                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[score_read]}" Command="{Binding ScanScoreArchiveCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
+                <Button Grid.Column="4" Content="{Binding Loc[score_packs]}" Click="OnExportScorePacksClick" IsEnabled="{Binding !IsBusy}" />
+              </Grid>
+              <WrapPanel Orientation="Horizontal">
+                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding ScoreSearch}" Width="210" Margin="0,0,8,0" />
+                <NumericUpDown Value="{Binding ScoreMinSeconds}" Minimum="0" Maximum="600" Increment="10" Width="105" Margin="0,0,8,0" />
+                <CheckBox Content="{Binding Loc[score_chk_stems]}" IsChecked="{Binding ScoreStemsOnly}" IsEnabled="{Binding CanToggleScoreStems}" Margin="0,0,10,0" />
+                <Button Content="{Binding Loc[score_btn_export_names]}" Click="OnExportScoreNamesClick" Margin="0,0,8,0" />
+                <Button Content="Expand all" Command="{Binding ExpandAllScoreCommand}" Padding="9,5" Margin="0,0,5,0" />
+                <Button Content="Collapse all" Command="{Binding CollapseAllScoreCommand}" Padding="9,5" Margin="0,0,10,0" />
+                <TextBlock Text="{Binding Loc[score_lbl_branch]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource VcMutedBrush}" />
+                <ComboBox ItemsSource="{Binding ActiveBranches}" SelectedItem="{Binding SelectedBranch}" Width="195" Margin="0,0,6,0">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding Label}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Classes="accent" Content="{Binding Loc[score_btn_play_branch]}" Command="{Binding PlayBranchSequenceCommand}" Padding="9,5" Margin="0,0,5,0" />
+                <Button Content="{Binding Loc[score_btn_branch_mix]}" Command="{Binding ExportBranchMixCommand}" Padding="9,5" Margin="0,0,10,0" />
+                <TextBlock Text="{Binding ScoreCountText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+              </WrapPanel>
+            </StackPanel>
 
             <!-- 3-Way Split: Top-Left = 6 Score Categories, Top-Right = Selected Category Subgroups/Pieces, Bottom Full-Width = Stems -->
             <Grid RowDefinitions="3*,8,1.5*">
@@ -311,13 +333,15 @@
                 <TextBox Grid.Column="1" Text="{Binding ScriptsFolder}" Margin="0,0,6,0" />
                 <Button Grid.Column="2" Content="…" Click="OnPickScriptsFolderClick" Width="36" Margin="0,0,6,0" />
                 <Button Grid.Column="3" Content="{Binding Loc[mm_scan]}" Command="{Binding ScanMissionScriptsCommand}" Margin="0,0,6,0" />
-                <Button Grid.Column="4" Content="{Binding Loc[mm_export_md]}" Click="OnExportMissionMarkdownClick" />
+                <Button Grid.Column="4" Content="{Binding Loc[mm_export_md]}" Click="OnExportMissionMarkdownClick" IsEnabled="{Binding HasMissionScan}" />
               </Grid>
-              <Grid ColumnDefinitions="120,*,Auto,Auto">
+              <Grid ColumnDefinitions="120,*,Auto,Auto,Auto,Auto">
                 <TextBlock Text="{Binding Loc[mm_names_file]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
                 <TextBox Grid.Column="1" Text="{Binding ExtraNamesPath}" Margin="0,0,6,0" />
-                <Button Grid.Column="2" Content="…" Click="OnPickExtraNamesClick" Width="36" Margin="0,0,10,0" />
-                <CheckBox Grid.Column="3" Content="{Binding Loc[mm_only_matched]}" IsChecked="{Binding OnlyMatchedMissions}" />
+                <Button Grid.Column="2" Content="…" Click="OnPickExtraNamesClick" Width="36" Margin="0,0,6,0" ToolTip.Tip="Pick name file" />
+                <Button Grid.Column="3" Content="Folder…" Click="OnPickExtraNamesFolderClick" Margin="0,0,10,0" ToolTip.Tip="Pick folder of name lists" />
+                <TextBox Grid.Column="4" PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding MissionSearch}" Width="180" Margin="0,0,10,0" />
+                <CheckBox Grid.Column="5" Content="{Binding Loc[mm_only_matched]}" IsChecked="{Binding OnlyMatchedMissions}" />
               </Grid>
             </StackPanel>
 
@@ -334,6 +358,7 @@
                     <DataGrid.Columns>
                       <DataGridTextColumn Header="Script / Mission" Binding="{Binding Name}" Width="1.5*" MinWidth="150" />
                       <DataGridTextColumn Header="Subgroup" Binding="{Binding ScoreSubgroup}" Width="1*" MinWidth="110" />
+                      <DataGridTextColumn Header="Events" Binding="{Binding MatchedEvents.Count}" Width="Auto" MinWidth="65" />
                       <DataGridTextColumn Header="Format" Binding="{Binding Format}" Width="Auto" MinWidth="75" />
                     </DataGrid.Columns>
                   </DataGrid>
@@ -382,8 +407,8 @@
                     </Grid>
 
                     <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-                      <Button Classes="accent" Content="Play branch" Command="{Binding PlayBranchSequenceCommand}" Margin="0,0,6,4" />
-                      <Button Content="Export Branch Mix…" Command="{Binding ExportBranchMixCommand}" Margin="0,0,10,4" />
+                      <Button Classes="accent" Content="{Binding Loc[score_btn_play_branch]}" Command="{Binding PlayBranchSequenceCommand}" Margin="0,0,6,4" />
+                      <Button Content="{Binding Loc[mm_btn_export_mix]}" Command="{Binding ExportBranchMixCommand}" Margin="0,0,10,4" />
                       <Button Content="{Binding Loc[mm_btn_up]}" Command="{Binding MoveSequenceUpCommand}" Margin="0,0,6,4" />
                       <Button Content="{Binding Loc[mm_btn_down]}" Command="{Binding MoveSequenceDownCommand}" Margin="0,0,6,4" />
                       <Button Content="{Binding Loc[mm_btn_pause]}" Command="{Binding AddSilencePauseCommand}" Margin="0,0,6,4" />
@@ -426,14 +451,21 @@
       <TabItem Header="{Binding Loc[rpf_title]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
-            <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="0,0,0,10">
-              <TextBlock Text="RPF9:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
-              <TextBox Grid.Column="1" Text="{Binding RpfArchivePath}" Margin="0,0,6,0" />
-              <Button Grid.Column="2" Content="…" Click="OnPickRpfClick" Width="36" Margin="0,0,6,0" />
-              <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[rpf_read]}" Command="{Binding ScanRpfArchiveCommand}" Margin="0,0,6,0" />
-              <Button Grid.Column="4" Content="Extract selected" Command="{Binding ExtractSelectedRpfEntryCommand}" Margin="0,0,6,0" />
-              <Button Grid.Column="5" Content="Extract all" Command="{Binding ExtractAllRpfEntriesCommand}" />
-            </Grid>
+            <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
+                <TextBlock Text="RPF9:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
+                <TextBox Grid.Column="1" Text="{Binding RpfArchivePath}" Margin="0,0,6,0" />
+                <Button Grid.Column="2" Content="…" Click="OnPickRpfClick" Width="36" Margin="0,0,6,0" />
+                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[rpf_read]}" Command="{Binding ScanRpfArchiveCommand}" Margin="0,0,6,0" />
+                <Button Grid.Column="4" Content="{Binding Loc[rpf_extract_sel]}" Command="{Binding ExtractSelectedRpfEntryCommand}" Margin="0,0,6,0" />
+                <Button Grid.Column="5" Content="{Binding Loc[rpf_save_all]}" Command="{Binding ExtractAllRpfEntriesCommand}" />
+              </Grid>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="Type:" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                <ComboBox ItemsSource="{Binding RpfTypeOptions}" SelectedItem="{Binding SelectedRpfType}" Width="200" />
+                <TextBlock Text="{Binding RpfSummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+              </StackPanel>
+            </StackPanel>
 
             <DataGrid ItemsSource="{Binding RpfEntries}"
                       SelectedItem="{Binding SelectedRpfEntry}"
@@ -442,7 +474,7 @@
                       GridLinesVisibility="Horizontal">
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Archive #" Binding="{Binding ArchiveIndex}" Width="Auto" MinWidth="90" />
-                <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="Auto" MinWidth="80" />
+                <DataGridTextColumn Header="Type" Binding="{Binding DetectedType}" Width="Auto" MinWidth="80" />
                 <DataGridTextColumn Header="Parts" Binding="{Binding Parts}" Width="Auto" MinWidth="70" />
                 <DataGridTextColumn Header="Offset" Binding="{Binding Offset, StringFormat=0x{0:X}}" Width="1*" MinWidth="120" />
                 <DataGridTextColumn Header="Stored" Binding="{Binding Stored}" Width="1*" MinWidth="100" />

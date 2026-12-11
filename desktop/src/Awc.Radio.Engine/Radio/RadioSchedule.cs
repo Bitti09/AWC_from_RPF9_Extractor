@@ -232,7 +232,7 @@ public sealed class RadioStationSchedule
 
             if (!_hostedNightTracks.Contains(tr.Key))
             {
-                var nextTwo = GetItemsFrom(DateTimeOffset.FromUnixTimeSeconds((long)Math.Floor(item.UnixStartSeconds)).AddMilliseconds(10), 2);
+                var nextTwo = GetItemsFrom(DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Floor((item.UnixStartSeconds + 0.01) * 1000.0)), 2);
                 if (nextTwo.Count >= 2)
                 {
                     string followingKind = nextTwo[1].Kind;
@@ -568,14 +568,9 @@ public sealed class RadioStationSchedule
         double localHalfHour,
         HashSet<string>? allowed)
     {
-        if (!rules.Table.TryGetValue(current, out var rows) || rows.Count == 0)
+        void EvaluateRows(List<RuleRow>? rows, List<(string Category, double Weight)> target)
         {
-            rules.Table.TryGetValue(string.Empty, out rows);
-        }
-
-        var weighted = new List<(string Category, double Weight)>();
-        if (rows is not null)
-        {
+            if (rows is null) return;
             foreach (var row in rows)
             {
                 if (!_pools.ContainsKey(row.FollowerCategory)) continue;
@@ -597,9 +592,19 @@ public sealed class RadioStationSchedule
 
                 if (w > 0.0)
                 {
-                    weighted.Add((row.FollowerCategory, w));
+                    target.Add((row.FollowerCategory, w));
                 }
             }
+        }
+
+        var weighted = new List<(string Category, double Weight)>();
+        if (rules.Table.TryGetValue(current, out var primaryRows) && primaryRows.Count > 0)
+        {
+            EvaluateRows(primaryRows, weighted);
+        }
+        if (weighted.Count == 0 && !string.IsNullOrEmpty(current) && rules.Table.TryGetValue(string.Empty, out var fallbackRows))
+        {
+            EvaluateRows(fallbackRows, weighted);
         }
 
         if (weighted.Count == 0)
@@ -630,9 +635,9 @@ public sealed class RadioStationSchedule
     private List<ScheduledRadioItem> BuildPlainDaySchedule(long day)
     {
         var items = new List<ScheduledRadioItem>();
-        var songs = _station.Songs.ToList();
+        var songs = _station.Songs.OrderBy(s => s.Key, StringComparer.Ordinal).ToList();
         if (songs.Count == 0) return items;
-        var jingles = _station.Jingles.ToList();
+        var jingles = _station.Jingles.OrderBy(j => j.Key, StringComparer.Ordinal).ToList();
 
         int passNum = 0;
         int jingleNum = 0;
@@ -643,14 +648,15 @@ public sealed class RadioStationSchedule
 
         while (true)
         {
+            passNum++;
+            // Match Python's sort(key=..., reverse=True) + deck.pop() == ascending hash order
             var deck = songs
-                .OrderByDescending(s => Crc32Hash(_station.Name, day, passNum, s.Key))
+                .OrderBy(s => Crc32Hash(_station.Name, day, passNum, s.Key))
                 .ToList();
             if (deck.Count > 1 && deck[0].Key == lastSongKey)
             {
-                (deck[0], deck[1]) = (deck[1], deck[0]);
+                (deck[0], deck[^1]) = (deck[^1], deck[0]);
             }
-            passNum++;
 
             foreach (var song in deck)
             {
@@ -667,8 +673,8 @@ public sealed class RadioStationSchedule
                     var jPool = jingles.Count > 1 && lastJingleKey is not null
                         ? jingles.Where(x => x.Key != lastJingleKey).ToList()
                         : jingles;
-                    var j = jPool[(int)(Crc32Hash(_station.Name, day, "jingle", jingleNum) % (uint)jPool.Count)];
                     jingleNum++;
+                    var j = jPool[(int)(Crc32Hash(_station.Name, day, "jingle", jingleNum) % (uint)jPool.Count)];
                     if (!TryAppendItem(items, day, "jingle", j, items.Count, "music", "jingle"))
                     {
                         return items;

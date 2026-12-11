@@ -20,7 +20,7 @@
 
     <TabControl>
       <!-- Tab 1: General Settings -->
-      <TabItem Header="General">
+      <TabItem Header="{Binding Loc[set_tab_general]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
             <!-- 1. Game Files & Cache -->
@@ -35,7 +35,7 @@
                 </Grid>
 
                 <Grid ColumnDefinitions="105,*,Auto">
-                  <TextBlock Text="ttdb__ui.ttpf" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="ttdb_ui.ttpf" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
                   <TextBox Grid.Column="1" Text="{Binding TtpfPath}" Margin="0,0,8,0" />
                   <Button Grid.Column="2" Content="…" Click="OnPickTtpfClick" Width="38" />
                 </Grid>
@@ -44,7 +44,7 @@
                   <Button Classes="accent" Content="Load / Rebuild Index" Command="{Binding LoadOrBuildIndexCommand}" Margin="0,0,8,6" />
                   <Button Content="Extract Missing Logos" Command="{Binding ExtractMissingLogosCommand}" Margin="0,0,8,6" />
                   <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
-                  <Button Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
+                  <Button Content="{Binding Loc[set_open_data]}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
                 </WrapPanel>
               </StackPanel>
             </Border>
@@ -80,7 +80,7 @@
                 <TextBlock Text="AUDIO OUTPUT (SOUNDFLOW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
 
                 <Grid ColumnDefinitions="130,*">
-                  <TextBlock Text="Playback Device" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="{Binding Loc[set_playback_device]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
                   <ComboBox Grid.Column="1" ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" HorizontalAlignment="Stretch" />
                 </Grid>
 
@@ -105,7 +105,7 @@
       </TabItem>
 
       <!-- Tab 2: Live Audio Debug & Device Capabilities -->
-      <TabItem Header="Audio Debug">
+      <TabItem Header="{Binding Loc[set_tab_audio_debug]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
             <!-- Live Output Meters -->

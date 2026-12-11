@@ -17,6 +17,7 @@ public sealed class AppPaths
 
     public string NamesDir => Path.Combine(NextRoot, "names");
     public string TrackNamesFile => Path.Combine(NamesDir, "tracks.json");
+    public string StationsFile => Path.Combine(NamesDir, "stations.json");
     public string GroupNamesFile => Path.Combine(NamesDir, "groups.json");
     public string AdvertNamesFile => Path.Combine(NamesDir, "adverts.json");
 
@@ -120,6 +121,11 @@ public sealed class ToolSettingsDto
     public string LastNamesPath { get; set; } = string.Empty;
     public string AudioDeviceName { get; set; } = string.Empty;
     public double Volume { get; set; } = 0.8;
+    public bool WriteM3u8 { get; set; } = true;
+    public string SelectedExportFormat { get; set; } = "Opus (lossless)";
+    public bool VerboseLogging { get; set; } = true;
+    public string ScoreArchivePath { get; set; } = string.Empty;
+    public double ScoreMinSeconds { get; set; } = 30.0;
 }
 
 public sealed class RadioSettingsDto
@@ -140,10 +146,19 @@ public sealed class RadioSettingsDto
     public int LastTabIndex { get; set; }
     public bool ShuffleEnabled { get; set; }
     public bool RepeatEnabled { get; set; }
+    public string RepeatMode { get; set; } = "off"; // "off" | "all" | "one"
     public bool ApplyHeadroom { get; set; } = true;
     public string AudioDeviceName { get; set; } = string.Empty;
     public double Volume { get; set; } = 0.8;
+    public string PackOutputFolder { get; set; } = string.Empty;
+    public bool VerboseLogging { get; set; } = true;
+    public string TimeDisplayMode { get; set; } = "elapsed";
+    public string OnDemandSortField { get; set; } = "Artist";
+    public bool OnDemandSortDescending { get; set; }
+    public bool CompactStationList { get; set; }
     public Dictionary<string, double> PodcastPositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> PodcastHeard { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PodcastLastEpisode { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class MigrationRecordDto

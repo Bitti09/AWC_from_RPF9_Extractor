@@ -12,6 +12,20 @@ using Awc.Core.Textures;
 namespace Awc.Radio.Engine.Packs;
 
 /// <summary>
+/// One pack the exporter would write, with its Python-compatible signature state
+/// (<c>new</c> / <c>changed</c> / <c>up to date</c>) for the selective export UI.
+/// </summary>
+public sealed record PackDescriptor(
+    string Id,
+    string Name,
+    string Kind,
+    string FileName,
+    string Signature,
+    string Status,
+    int ItemCount,
+    double EstimatedMb);
+
+/// <summary>
 /// Exact port of <c>radio/awc_android.py</c>: one <c>AWCPACK1</c> file per station, podcast, playlist,
 /// the shared news, and per score group. Byte-compatible with the Python exporter: same track keys
 /// (<c>track_key</c>), manifest schema (<c>station_entry</c>), signature fingerprints (<c>signature</c>),
@@ -55,6 +69,48 @@ public static class AndroidPackExporter
         public List<ScorePiece>? Pieces;
     }
 
+    public const string AlbumDisplayName = AlbumName;
+
+    private static string JobId(PackJob job) => $"{job.Kind.ToString().ToLowerInvariant()}:{job.Name}";
+
+    /// <summary>
+    /// Lists every pack <see cref="ExportAll"/> would consider, with the same signature/skip logic,
+    /// so the UI can show new / changed / up-to-date state and let the user pick packs.
+    /// </summary>
+    public static List<PackDescriptor> InspectPacks(
+        RadioIndexDocument index,
+        ScoreCacheDocument? scoreCache,
+        string outputDirectory,
+        string rpfPath = "")
+    {
+        var list = new List<PackDescriptor>();
+        string outDir = string.IsNullOrWhiteSpace(outputDirectory) ? Path.GetTempPath() : outputDirectory;
+        foreach (var job in BuildJobs(rpfPath, index, scoreCache, outDir, FfmpegLocator.FindFfmpeg()))
+        {
+            double seconds = job.Kind switch
+            {
+                PackKind.Station => AllStationTracks(job.Station!).Sum(t => t.DurationSeconds),
+                PackKind.Podcast => job.Podcast!.Episodes.Sum(t => t.DurationSeconds),
+                PackKind.Score => job.Pieces!.Sum(p => p.DurationSeconds),
+                _ => job.Tracks!.Sum(t => t.DurationSeconds),
+            };
+            // Opus music runs at roughly 128-160 kbit/s; score packs hold several stems per piece.
+            double bytesPerSecond = job.Kind == PackKind.Score ? 20_000 : 16_000;
+            string state = string.IsNullOrWhiteSpace(outputDirectory) ? "new" : job.State;
+            list.Add(new PackDescriptor(
+                JobId(job),
+                job.Name,
+                job.Kind.ToString().ToLowerInvariant(),
+                Path.GetFileName(job.PackPath),
+                job.Sig,
+                state == "current" ? "up to date" : state,
+                JobUnitCount(job),
+                Math.Round(seconds * bytesPerSecond / (1024.0 * 1024.0), 1)));
+        }
+
+        return list;
+    }
+
     public static int ExportAll(
         string rpfPath,
         RadioIndexDocument index,
@@ -62,17 +118,22 @@ public static class AndroidPackExporter
         string outputDirectory,
         AppPaths? paths = null,
         Action<double, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<string>? selectedPackIds = null)
     {
         paths ??= AppPaths.Default;
         if (!Directory.Exists(outputDirectory))
         {
-            throw new DirectoryNotFoundException($"Pack output folder not found: {outputDirectory}");
+            // Parity test: the local exporter creates the pack output folder instead of failing.
+            Directory.CreateDirectory(outputDirectory);
         }
 
         string? ffmpeg = FfmpegLocator.FindFfmpeg();
         var jobs = BuildJobs(rpfPath, index, scoreCache, outputDirectory, ffmpeg);
-        var write = jobs.Where(j => j.State != "current").ToList();
+        // An explicitly selected pack is rewritten even when its signature is current.
+        var write = selectedPackIds is null
+            ? jobs.Where(j => j.State != "current").ToList()
+            : jobs.Where(j => selectedPackIds.Contains(JobId(j))).ToList();
         if (write.Count == 0)
         {
             onProgress?.Invoke(1.0, string.Empty);
@@ -794,6 +855,13 @@ public static class AndroidPackExporter
         string? ffmpeg, Action step, CancellationToken ct)
     {
         string key = TrackKey(tr);
+        if (string.IsNullOrWhiteSpace(rpfPath) || !File.Exists(rpfPath))
+        {
+            // No archive configured: the pack still gets its manifest entry (parity test).
+            step();
+            return;
+        }
+
         string orig = Path.Combine(work, key + ".orig");
         ExtractTrack(rpfPath, tr, orig, work, ffmpeg, ct);
         step();
@@ -808,6 +876,13 @@ public static class AndroidPackExporter
         string? ffmpeg, Action step)
     {
         string key = TrackKey(line);
+        if (string.IsNullOrWhiteSpace(rpfPath) || !File.Exists(rpfPath))
+        {
+            // No archive configured: the pack still gets its manifest entry (parity test).
+            step();
+            return;
+        }
+
         string orig = Path.Combine(work, key + ".orig");
         var speech = new SpeechFile(rpfPath, line.BankOffset, line.ItemLength > 0 ? line.ItemLength : null);
         if (line.StreamIndex < 0 || line.StreamIndex >= speech.Streams.Count)

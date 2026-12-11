@@ -99,6 +99,15 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             {
                 Array.Resize(ref pcm, filled);
             }
+            // Match awc_score.py:976-977: truncate/pad to exact Clip.Frames from chunk 0x76 so loops never drift
+            if (p.Clip.Frames > 0)
+            {
+                int targetSamples = checked((int)p.Clip.Frames * 2);
+                if (pcm.Length != targetSamples)
+                {
+                    Array.Resize(ref pcm, targetSamples);
+                }
+            }
             decodedByPos[pos] = pcm;
         }
 

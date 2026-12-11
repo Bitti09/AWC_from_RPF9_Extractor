@@ -1,64 +1,98 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Styles.Resources>
-    <!-- Vice City Evening Palette (matching Android Ui.kt & modern Python Radio UI) -->
-    <Color x:Key="VcNightColor">#15122A</Color>
-    <Color x:Key="VcSurfaceColor">#211D3C</Color>
-    <Color x:Key="VcRaisedColor">#2E2951</Color>
-    <Color x:Key="VcRaisedHoverColor">#393364</Color>
-    <Color x:Key="VcBorderColor">#352F5C</Color>
-    <Color x:Key="VcTextColor">#F5F2FF</Color>
-    <Color x:Key="VcMutedColor">#ABA4CC</Color>
-    <Color x:Key="VcSunColor">#FF8A6C</Color>
-    <Color x:Key="VcSunHoverColor">#FFA088</Color>
-    <Color x:Key="VcWarnColor">#FFC46B</Color>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <!-- Vice City Evening Palette (matching Android Ui.kt & Python Radio UI) -->
+          <Color x:Key="VcNightColor">#15122A</Color>
+          <Color x:Key="VcSurfaceColor">#211D3C</Color>
+          <Color x:Key="VcElevatedColor">#262245</Color>
+          <Color x:Key="VcRaisedColor">#2E2951</Color>
+          <Color x:Key="VcRaisedHoverColor">#393364</Color>
+          <Color x:Key="VcBorderColor">#352F5C</Color>
+          <Color x:Key="VcTextColor">#F5F2FF</Color>
+          <Color x:Key="VcMutedColor">#ABA4CC</Color>
+          <Color x:Key="VcSunColor">#FF8A6C</Color>
+          <Color x:Key="VcSunHoverColor">#FFA088</Color>
+          <Color x:Key="VcWarnColor">#FFC46B</Color>
 
-    <!-- Override FluentTheme purple/default accent with Vice City Coral Sun -->
-    <Color x:Key="SystemAccentColor">#FF8A6C</Color>
-    <Color x:Key="SystemAccentColorLight1">#FFA088</Color>
-    <Color x:Key="SystemAccentColorLight2">#FFB6A3</Color>
-    <Color x:Key="SystemAccentColorDark1">#E67355</Color>
-    <Color x:Key="SystemAccentColorDark2">#CC5E42</Color>
+          <SolidColorBrush x:Key="VcNightBrush" Color="#15122A" />
+          <SolidColorBrush x:Key="VcSurfaceBrush" Color="#211D3C" />
+          <SolidColorBrush x:Key="VcElevatedBrush" Color="#262245" />
+          <SolidColorBrush x:Key="VcRaisedBrush" Color="#2E2951" />
+          <SolidColorBrush x:Key="VcRaisedHoverBrush" Color="#393364" />
+          <SolidColorBrush x:Key="VcBorderBrush" Color="#352F5C" />
+          <SolidColorBrush x:Key="VcTextBrush" Color="#F5F2FF" />
+          <SolidColorBrush x:Key="VcMutedBrush" Color="#ABA4CC" />
+          <SolidColorBrush x:Key="VcSunBrush" Color="#FF8A6C" />
+          <SolidColorBrush x:Key="VcSunHoverBrush" Color="#FFA088" />
+        </ResourceDictionary>
 
-    <SolidColorBrush x:Key="VcNightBrush" Color="{StaticResource VcNightColor}" />
-    <SolidColorBrush x:Key="VcSurfaceBrush" Color="{StaticResource VcSurfaceColor}" />
-    <SolidColorBrush x:Key="VcRaisedBrush" Color="{StaticResource VcRaisedColor}" />
-    <SolidColorBrush x:Key="VcRaisedHoverBrush" Color="{StaticResource VcRaisedHoverColor}" />
-    <SolidColorBrush x:Key="VcBorderBrush" Color="{StaticResource VcBorderColor}" />
-    <SolidColorBrush x:Key="VcTextBrush" Color="{StaticResource VcTextColor}" />
-    <SolidColorBrush x:Key="VcMutedBrush" Color="{StaticResource VcMutedColor}" />
-    <SolidColorBrush x:Key="VcSunBrush" Color="{StaticResource VcSunColor}" />
-    <SolidColorBrush x:Key="VcSunHoverBrush" Color="{StaticResource VcSunHoverColor}" />
+        <ResourceDictionary x:Key="Light">
+          <!-- Vice City Daylight Palette -->
+          <Color x:Key="VcNightColor">#F6F4FA</Color>
+          <Color x:Key="VcSurfaceColor">#FFFFFF</Color>
+          <Color x:Key="VcElevatedColor">#EFEBF7</Color>
+          <Color x:Key="VcRaisedColor">#E7E2F3</Color>
+          <Color x:Key="VcRaisedHoverColor">#DBD4EC</Color>
+          <Color x:Key="VcBorderColor">#D4CDE4</Color>
+          <Color x:Key="VcTextColor">#1B1733</Color>
+          <Color x:Key="VcMutedColor">#5E577A</Color>
+          <Color x:Key="VcSunColor">#E05A3D</Color>
+          <Color x:Key="VcSunHoverColor">#C8492E</Color>
+          <Color x:Key="VcWarnColor">#C97A10</Color>
+
+          <SolidColorBrush x:Key="VcNightBrush" Color="#F6F4FA" />
+          <SolidColorBrush x:Key="VcSurfaceBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="VcElevatedBrush" Color="#EFEBF7" />
+          <SolidColorBrush x:Key="VcRaisedBrush" Color="#E7E2F3" />
+          <SolidColorBrush x:Key="VcRaisedHoverBrush" Color="#DBD4EC" />
+          <SolidColorBrush x:Key="VcBorderBrush" Color="#D4CDE4" />
+          <SolidColorBrush x:Key="VcTextBrush" Color="#1B1733" />
+          <SolidColorBrush x:Key="VcMutedBrush" Color="#5E577A" />
+          <SolidColorBrush x:Key="VcSunBrush" Color="#E05A3D" />
+          <SolidColorBrush x:Key="VcSunHoverBrush" Color="#C8492E" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+
+      <!-- Override FluentTheme purple/default accent with Vice City Coral Sun -->
+      <Color x:Key="SystemAccentColor">#FF8A6C</Color>
+      <Color x:Key="SystemAccentColorLight1">#FFA088</Color>
+      <Color x:Key="SystemAccentColorLight2">#FFB6A3</Color>
+      <Color x:Key="SystemAccentColorDark1">#E67355</Color>
+      <Color x:Key="SystemAccentColorDark2">#CC5E42</Color>
+    </ResourceDictionary>
   </Styles.Resources>
 
   <Style Selector="Window">
-    <Setter Property="Background" Value="{StaticResource VcNightBrush}" />
-    <Setter Property="Foreground" Value="{StaticResource VcTextBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcNightBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcTextBrush}" />
     <Setter Property="FontSize" Value="13" />
   </Style>
 
   <Style Selector="Border.card">
-    <Setter Property="Background" Value="{StaticResource VcSurfaceBrush}" />
-    <Setter Property="BorderBrush" Value="{StaticResource VcBorderBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VcBorderBrush}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="12" />
     <Setter Property="Padding" Value="12" />
   </Style>
 
   <Style Selector="Button">
-    <Setter Property="Background" Value="{StaticResource VcRaisedBrush}" />
-    <Setter Property="Foreground" Value="{StaticResource VcTextBrush}" />
-    <Setter Property="BorderBrush" Value="{StaticResource VcBorderBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcRaisedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcTextBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VcBorderBrush}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="8" />
     <Setter Property="Padding" Value="12,6" />
   </Style>
   <Style Selector="Button:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource VcRaisedHoverBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcRaisedHoverBrush}" />
   </Style>
 
   <Style Selector="Button.accent">
-    <Setter Property="Background" Value="{StaticResource VcSunBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcSunBrush}" />
     <Setter Property="Foreground" Value="#15122A" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="BorderThickness" Value="0" />
@@ -66,20 +100,20 @@
     <Setter Property="Padding" Value="18,8" />
   </Style>
   <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource VcSunHoverBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcSunHoverBrush}" />
   </Style>
 
   <Style Selector="TextBox">
-    <Setter Property="Background" Value="{StaticResource VcNightBrush}" />
-    <Setter Property="Foreground" Value="{StaticResource VcTextBrush}" />
-    <Setter Property="BorderBrush" Value="{StaticResource VcBorderBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcNightBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcTextBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VcBorderBrush}" />
     <Setter Property="CornerRadius" Value="8" />
   </Style>
 
   <Style Selector="ComboBox">
-    <Setter Property="Background" Value="{StaticResource VcRaisedBrush}" />
-    <Setter Property="Foreground" Value="{StaticResource VcTextBrush}" />
-    <Setter Property="BorderBrush" Value="{StaticResource VcBorderBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcRaisedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcTextBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VcBorderBrush}" />
     <Setter Property="CornerRadius" Value="8" />
   </Style>
 
@@ -93,7 +127,7 @@
     <Setter Property="Padding" Value="8,6" />
   </Style>
   <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
-    <Setter Property="Background" Value="{StaticResource VcRaisedBrush}" />
+    <Setter Property="Background" Value="{DynamicResource VcRaisedBrush}" />
   </Style>
 
   <Style Selector="DataGrid">
@@ -108,9 +142,9 @@
     <Setter Property="FontSize" Value="14" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Padding" Value="14,8" />
-    <Setter Property="Foreground" Value="{StaticResource VcMutedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcMutedBrush}" />
   </Style>
   <Style Selector="TabItem:selected">
-    <Setter Property="Foreground" Value="{StaticResource VcSunBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VcSunBrush}" />
   </Style>
 </Styles>

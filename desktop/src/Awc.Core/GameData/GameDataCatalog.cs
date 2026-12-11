@@ -1,284 +1,263 @@
 using System.Buffers.Binary;
 using System.Text;
+using Awc.Core.Config;
+using Awc.Core.Containers;
 using Awc.Core.Hashing;
+using Awc.Core.Metadata;
+using Awc.Core.Storage;
+using Awc.Core.Textures;
 
 namespace Awc.Core.GameData;
 
-/// <summary>
-/// One track of the game config (<c>awc_gamedata.Track</c> namedtuple):
-/// <c>wave = (bank hash, stream hash)</c>, title, artists, is-music flag and list category kind.
-/// </summary>
-public sealed record GameTrack(
+public sealed record GameDataTrack(
     (uint BankHash, uint StreamHash) Wave,
     string Title,
     List<string> Artists,
-    bool Music,
-    string Kind = "");
+    bool IsMusic,
+    string Kind);
+
+public sealed record MenuMusicEntry(string Where, string Title, string Artist, uint[] StreamIds);
 
 /// <summary>
-/// 1:1 ports of the <c>extractor/awc_gamedata.py</c> catalog helpers the score builder needs:
-/// <c>parse_places</c>, <c>parse_news</c>, <c>catalog</c>, <c>parse_podcasts</c>, <c>_wave</c>,
-/// plus the <c>PLACE_NAMES</c> / <c>MENU_MUSIC</c> tables.
+/// Full 1:1 port of <c>extractor/awc_gamedata.py</c>: parses stations, clubs, venues, podcasts,
+/// jukeboxes, news, places, programme transition rules, and builds complete <see cref="RadioIndexDocument"/>
+/// components directly from <c>audio.rpf</c> with zero external dependencies.
 /// </summary>
 public static class GameDataCatalog
 {
-    /// <summary>Python <c>TYPE_TITLE</c> etc. (already on <see cref="MetaFile"/>); local aliases for readability.</summary>
-    private const byte TypeListOfLists = MetaFile.TypeListOfLists;
-    private const byte TypeTrack = MetaFile.TypeTrack;
-    private const byte TypeStation = MetaFile.TypeStation;
-    private const byte TypeTrackList = MetaFile.TypeTrackList;
-    private const byte SoundWrapper = MetaFile.SoundWrapper;
-    private const byte SoundSimple = MetaFile.SoundSimple;
+    public const uint NoneRef = 0xFFFFFFFF;
+    public const byte TypeListOfLists = 2;
+    public const byte TypeWeighted = 3;
+    public const byte TypeArtist = 7;
+    public const byte TypeTitle = 12;
+    public const byte TypeTrack = 15;
+    public const byte TypeStation = 16;
+    public const byte TypeTrackList = 17;
+    public const byte TypeMix = 22;
+    public const byte TypeMixByNext = 23;
+    public const byte TypeRoot = 30;
+    public const byte TypeRules = 31;
+    public const byte FactorBranch = 5;
+    public const byte FactorConst = 33;
+    public const byte FactorCount = 35;
+    public const byte FactorSince = 36;
+    public const byte FactorConst2 = 38;
+    public const byte FactorHour = 39;
+    public const byte FactorChoice = 49;
+    public const byte FactorVariable = 197;
+    public const byte CurvePoints = 4;
+    public const byte CurveTable = 6;
 
-    private const uint MusicCategory = 0x2BE42A81;
+    public const uint MusicCategoryHash = 0x2BE42A81;
+    public static readonly uint NewsCategoryHash = Joaat.Hash("radio_track_category_news");
+    public const double AdMinSeconds = 3.0;
+    public const double SongMinSeconds = 45.0;
+    public const double JingleMinSeconds = 2.0;
+    public const double JingleMaxSeconds = 25.0;
 
-    private static readonly Dictionary<uint, string> Categories = BuildCategories();
-
-    private static Dictionary<uint, string> BuildCategories()
-    {
-        var map = new Dictionary<uint, string>();
-        foreach (var k in new[]
-        {
-            "music", "advert", "ident", "dj_banter", "dj_banter_night", "dj_banter_to_ads", "dj_banter_from_ads",
-            "dj_banter_from_news", "dj_banter_story", "music_bed", "music_night", "music_dj2", "music_b",
-            "showintro", "showintro_night", "showintro_dj2", "showoutro", "showoutro_night", "showoutro_dj2",
-            "ident_night", "ident_b", "talk", "talk_night", "news",
-        })
-        {
-            map[Joaat.Hash("radio_track_category_" + k)] = k;
-        }
-
-        map[0xF8BF94E8] = "segment";
-        map[0x20E2BCB0] = "segment";
-        map[0x35224942] = "music_night2";
-        return map;
-    }
-
-    private static readonly uint NewsCategory = Joaat.Hash("radio_track_category_news");
-
-    public static readonly IReadOnlyDictionary<uint, string> MusicStations = BuildMusicStations();
-    public static readonly IReadOnlyDictionary<uint, (string Name, string Prefix, Dictionary<string, string> Shows)> TalkStations = BuildTalkStations();
-
-    private static Dictionary<uint, string> BuildMusicStations()
-    {
-        var map = new Dictionary<uint, string>();
-        foreach (var (key, name) in new (string, string)[]
-        {
-            ("radio_circoloco", "Circoloco Records Radio"), ("radio_cocoteo_fm", "Cocoteo FM"),
-            ("radio_dirty_south_classics", "Dirty South Classics"), ("radio_emotion", "Emotion 98.3"),
-            ("radio_flash_fm", "Flash FM"), ("radio_honey_fm", "Honey FM"),
-            ("radio_kaleidoscope_fm", "Kaleidoscope FM"), ("radio_la_ola", "Radio La Ola"),
-            ("radio_leonida_jazz_radio", "Leonida Jazz Radio"), ("radio_stockyard_fm", "Stockyard FM"),
-            ("radio_symphony_fm", "Symphony FM"), ("radio_the_chamber", "The Chamber 106.6"),
-            ("radio_v_rock", "V-Rock"), ("radio_vcrr", "Vice City Rap Radio"), ("radio_vice_city_fm", "Vice City FM"),
-        })
-        {
-            map[Joaat.Hash(key)] = name;
-        }
-
-        map[0xF3992334] = "Afrobank FM";
-        map[0xF2082835] = "Back Country Radio";
-        map[0xBD3EE99F] = "Gloriana Blues Radio";
-        map[0xD62AB46E] = "Worldwide FM";
-        return map;
-    }
-
-    private static Dictionary<uint, (string, string, Dictionary<string, string>)> BuildTalkStations()
-    {
-        return new()
-        {
-            [Joaat.Hash("radio_wktt")] = ("WKTT Talk Radio", "wktt", new() { ["bastion"] = "The Richard Bastion Show", ["hitthebricks"] = "Hit the Bricks" }),
-            [Joaat.Hash("radio_the_wipe")] = ("The Wipe Talk Radio", "thewipe", new()
-            {
-                ["askdrnita"] = "Ask Dr. Nita", ["elotrolado"] = "El Otro Lado", ["shegotassets"] = "She Got Assets",
-            }),
-        };
-    }
-
-    /// <summary>Python <c>VIEW_OBJECTS</c>: station objects and track lists the extractor assigns to stations/clubs.</summary>
-    public static readonly (string Key, string Name)[] ViewObjects =
+    private static readonly HashSet<uint> EqualPowerHashes =
     [
-        ("radio_on_u", "Radio On-U"), ("radio_wwfm", "Worldwide FM"), ("radio_the_vault", "The Vault Radio"),
-        ("radio_mudclub", "Thrillbilly Mud Club"),
+        Joaat.Hash("equal_power_rise"),
+        Joaat.Hash("equal_power_fall"),
     ];
 
-    public static readonly (string Key, string Name)[] ViewLists =
+    public static readonly Dictionary<uint, string> Categories = BuildCategories();
+    public static readonly Dictionary<uint, string> MusicStations = BuildMusicStations();
+    public static readonly Dictionary<uint, (string Name, string Prefix, Dictionary<string, string> Shows)> TalkStations = BuildTalkStations();
+    public static readonly Dictionary<uint, string> PlaceNames = BuildPlaceNames();
+
+    public static readonly (string Key, string Name, string Dj)[] ClubSets =
     [
-        ("club_joh_bodega", "Jack of Hearts"), ("club_joh_tracks", "Jack of Hearts"), ("club_vyb_stevie_j", "VYB"),
-        ("dj_mixes_the_vault", "The Vault (Club)"), ("haitian_mixtape", "The Sniper Of La Perle"),
+        ("club_joh_bodega", "Jack of Hearts", "Bodega The DJ"),
+        ("club_vyb_stevie_j", "VYB", "DJ Stevie J"),
+        ("dj_mixes_the_vault", "The Vault (Club)", ""),
     ];
 
-    public static readonly (string Key, string Name)[] Podcasts =
-    [
-        ("drunk_kings", "Drunk Kings"), ("final_act", "Final Act"), ("fmm", "Fuck Marry Murder"),
-        ("safetrap", "The Safe Trap"), ("vice_city_true_stories", "Vice City True Stories"),
-    ];
-
-    /// <summary>Python <c>VENUE_PLAYLISTS</c>: (object name, venue name).</summary>
     public static readonly (string Key, string Name)[] VenuePlaylists =
     [
         ("radio_mudclub", "Thrillbilly Mud Club"),
     ];
 
-    /// <summary>Python <c>MENU_MUSIC</c>: (where, title, artist, stream IDs - several are layers).</summary>
-    public static readonly (string Where, string Title, string Artist, uint[] Ids)[] MenuMusic =
+    public static readonly HashSet<uint> ClubMainLayers =
     [
-        ("Main menu", "Welcome to Leonida", "Overmono",
-        [
-            0x0424C938, 0x0CC8DA81, 0x1A96F61D, 0x1FC6007C, 0x1F093F02, 0x1D5BDD88, 0x0C0A652D, 0x07D97F8C,
-        ]),
-        ("Loading screens", "Banshee", "Overmono", [0x1F43EB8A]),
-        ("Loading screens", "Eighty Eight Comet", "Overmono", [0x0CE4A454]),
-        ("Loading screens", "Granforma", "Overmono", [0x1F314691]),
-        ("Loading screens", "Windsor Drop", "Overmono", [0x0F89E4A7]),
+        0x0582DFAC, 0x0DBFCE2A, 0x16B32680, 0x01AE6157, 0x1D7CA6CC,
     ];
 
-    /// <summary>Python <c>PLACE_NAMES</c>.</summary>
-    public static readonly Dictionary<uint, string> PlaceNames = BuildPlaceNames();
+    public static readonly (string Key, string Name)[] Jukeboxes =
+    [
+        ("rusty_anchor_jukebox", "Rusty Anchor Jukebox"),
+    ];
+
+    public static readonly MenuMusicEntry[] MenuMusic =
+    [
+        new("Main menu", "Welcome to Leonida", "Overmono", [0x0424C938, 0x0CC8DA81, 0x1A96F61D, 0x1FC6007C, 0x1F093F02, 0x1D5BDD88, 0x0C0A652D, 0x07D97F8C]),
+        new("Loading screens", "Banshee", "Overmono", [0x1F43EB8A]),
+        new("Loading screens", "Eighty Eight Comet", "Overmono", [0x0CE4A454]),
+        new("Loading screens", "Granforma", "Overmono", [0x1F314691]),
+        new("Loading screens", "Windsor Drop", "Overmono", [0x0F89E4A7]),
+    ];
+
+    public static readonly (string Key, string Name)[] Podcasts =
+    [
+        ("drunk_kings", "Drunk Kings"),
+        ("final_act", "Final Act"),
+        ("fmm", "Fuck Marry Murder"),
+        ("safetrap", "The Safe Trap"),
+        ("vice_city_true_stories", "Vice City True Stories"),
+    ];
+
+    public static readonly (string Key, string Name)[] ViewObjects =
+    [
+        ("radio_on_u", "Radio On-U"),
+        ("radio_wwfm", "Worldwide FM"),
+        ("radio_the_vault", "The Vault Radio"),
+        ("radio_mudclub", "Thrillbilly Mud Club"),
+    ];
+
+    public static readonly (string Key, string Name)[] ViewLists =
+    [
+        ("club_joh_bodega", "Jack of Hearts"),
+        ("club_joh_tracks", "Jack of Hearts"),
+        ("club_vyb_stevie_j", "VYB"),
+        ("dj_mixes_the_vault", "The Vault (Club)"),
+        ("haitian_mixtape", "The Sniper Of La Perle"),
+    ];
+
+    private static readonly HashSet<string> CoreSongCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "music", "music_night", "music_night2", "music_dj2",
+    };
+
+    private static readonly HashSet<string> CoreTalkCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "talk", "talk_night", "showintro", "showintro_night", "showoutro_night", "segment",
+    };
+
+    private static Dictionary<uint, string> BuildCategories()
+    {
+        string[] names =
+        [
+            "music", "advert", "ident", "dj_banter", "dj_banter_night", "dj_banter_to_ads",
+            "dj_banter_from_ads", "dj_banter_from_news", "dj_banter_story", "music_bed",
+            "music_night", "music_dj2", "music_b", "showintro", "showintro_night", "showintro_dj2",
+            "showoutro", "showoutro_night", "showoutro_dj2", "ident_night", "ident_b",
+            "talk", "talk_night", "news",
+        ];
+        var d = new Dictionary<uint, string>();
+        foreach (string n in names) d[Joaat.Hash("radio_track_category_" + n)] = n;
+        d[0xF8BF94E8] = "segment";
+        d[0x20E2BCB0] = "segment";
+        d[0x35224942] = "music_night2";
+        return d;
+    }
+
+    private static Dictionary<uint, string> BuildMusicStations()
+    {
+        (string Key, string Name)[] list =
+        [
+            ("radio_circoloco", "Circoloco Records Radio"),
+            ("radio_cocoteo_fm", "Cocoteo FM"),
+            ("radio_dirty_south_classics", "Dirty South Classics"),
+            ("radio_emotion", "Emotion 98.3"),
+            ("radio_flash_fm", "Flash FM"),
+            ("radio_honey_fm", "Honey FM"),
+            ("radio_kaleidoscope_fm", "Kaleidoscope FM"),
+            ("radio_la_ola", "Radio La Ola"),
+            ("radio_leonida_jazz_radio", "Leonida Jazz Radio"),
+            ("radio_stockyard_fm", "Stockyard FM"),
+            ("radio_symphony_fm", "Symphony FM"),
+            ("radio_the_chamber", "The Chamber 106.6"),
+            ("radio_v_rock", "V-Rock"),
+            ("radio_vcrr", "Vice City Rap Radio"),
+            ("radio_vice_city_fm", "Vice City FM"),
+        ];
+        var d = new Dictionary<uint, string>();
+        foreach (var (k, v) in list) d[Joaat.Hash(k)] = v;
+        d[0xF3992334] = "Afrobank FM";
+        d[0xF2082835] = "Back Country Radio";
+        d[0xBD3EE99F] = "Gloriana Blues Radio";
+        d[0xD62AB46E] = "Worldwide FM";
+        return d;
+    }
+
+    private static Dictionary<uint, (string Name, string Prefix, Dictionary<string, string> Shows)> BuildTalkStations() => new()
+    {
+        [Joaat.Hash("radio_wktt")] = ("WKTT Talk Radio", "wktt", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["bastion"] = "The Richard Bastion Show",
+            ["hitthebricks"] = "Hit the Bricks",
+        }),
+        [Joaat.Hash("radio_the_wipe")] = ("The Wipe Talk Radio", "thewipe", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["askdrnita"] = "Ask Dr. Nita",
+            ["elotrolado"] = "El Otro Lado",
+            ["shegotassets"] = "She Got Assets",
+        }),
+    };
 
     private static Dictionary<uint, string> BuildPlaceNames()
     {
-        var map = new Dictionary<uint, string>();
-        foreach (var (key, name) in new (string, string)[]
-        {
+        (string Key, string Name)[] list =
+        [
             ("muzak", "Muzak"), ("muzak_backbeat", "Muzak Backbeat"), ("muzak_country", "Muzak Country"),
             ("muzak_latin_classic", "Muzak Latin Classic"), ("muzak_latin_modern", "Muzak Latin Modern"),
             ("muzak_soft_rock", "Muzak Soft Rock"), ("hotel_lobby_generic", "Hotel Lobby"), ("minigolf", "Minigolf"),
             ("cellerica", "Cellerica"), ("clb_evi_dungeon", "Club EVI Dungeon"), ("kolt", "Kolt"), ("vcrr", "VCRR"),
-        })
-        {
-            map[Joaat.Hash("hidden_radio_" + key)] = name;
-        }
-
-        map[0xC74B75F4] = "Bear Collector";
-        return map;
+        ];
+        var d = new Dictionary<uint, string>();
+        foreach (var (k, v) in list) d[Joaat.Hash("hidden_radio_" + k)] = v;
+        d[0xC74B75F4] = "Bear Collector";
+        return d;
     }
 
-    // ------------------------------------------------------------------ shared parse helpers
     private static uint U32(ReadOnlySpan<byte> d, int o) => BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(o, 4));
+    private static int I32(ReadOnlySpan<byte> d, int o) => BinaryPrimitives.ReadInt32LittleEndian(d.Slice(o, 4));
+    private static float F32(ReadOnlySpan<byte> d, int o) => BinaryPrimitives.ReadSingleLittleEndian(d.Slice(o, 4));
 
-    private static (MetaFile Game, List<MetaFile> Metas) GameFile(IEnumerable<byte[]> files)
+    private static (List<MetaFile> Metas, MetaFile? Game) GetGameFile(IReadOnlyList<byte[]> configFiles)
     {
         var metas = new List<MetaFile>();
-        foreach (var data in files)
+        foreach (var data in configFiles)
         {
             try { metas.Add(new MetaFile(data)); }
-            catch { /* not a metadata file */ }
+            catch { /* non-meta config block */ }
         }
-
-        MetaFile? game = null;
-        foreach (var m in metas)
+        uint flashHash = Joaat.Hash("radio_flash_fm");
+        var game = metas.FirstOrDefault(m =>
         {
-            var d = m.Get(Joaat.Hash("radio_flash_fm"));
-            if (!d.IsEmpty && d[0] == TypeStation) { game = m; break; }
-        }
-
-        return (game!, metas);
+            var obj = m.GetBytes(flashHash);
+            return obj is { Length: > 0 } && obj[0] == TypeStation;
+        });
+        return (metas, game);
     }
 
-    /// <summary>Python <c>_wave(sounds, name_hash)</c>: (bank hash, stream hash) of a track sound, or null.</summary>
-    public static (uint BankHash, uint StreamHash)? Wave(MetaFile sounds, uint nameHash)
+    private static MetaFile? PickSoundFile(IReadOnlyList<MetaFile> metas, IEnumerable<uint?> probeHashes)
     {
-        var d = sounds.Get(nameHash);
-        if (d.Length < 5 || d[0] != SoundWrapper || d[^5] != 1) return null;
-        d = sounds.Follow(U32(d, d.Length - 4));
-        if (d.IsEmpty || d[0] != SoundSimple) return null;
-
-        for (int count = 8; count >= 0; count--)
-        {
-            int p = d.Length - 1 - 4 * count;
-            if (p < 10 || d[p] != count) continue;
-            bool ok = true;
-            for (int i = 0; i < count; i++)
-            {
-                if (U32(d, p + 1 + 4 * i) >= (uint)sounds.Refs.Count) { ok = false; break; }
-            }
-            if (ok) return (U32(d, p - 10), U32(d, p - 6));
-        }
-        return null;
+        var probe = probeHashes.Where(h => h.HasValue).Select(h => h!.Value).Distinct().ToList();
+        if (probe.Count == 0 || metas.Count == 0) return null;
+        return metas.MaxBy(m => probe.Count(h => m.Index.ContainsKey(h)));
     }
 
-    private static (string Title, List<string> Artists) Title(MetaFile game, uint refIndex)
+    private static List<(uint Bank, uint Stream)> ResolveLayers(MetaFile sounds, uint nameHash)
     {
-        var d = refIndex == MetaFile.NoneRef ? ReadOnlySpan<byte>.Empty : game.Follow(refIndex);
-        if (d.IsEmpty || d[0] != MetaFile.TypeTitle) return (string.Empty, []);
-        var artists = new List<string>();
-        if (d.Length >= 100)
-        {
-            for (int k = 0; k < Math.Min(U32(d, 96), 16u); k++)
-            {
-                if (104 + 8 * k > d.Length) break;
-                var a = game.Follow(U32(d, 100 + 8 * k));
-                if (!a.IsEmpty && a[0] == MetaFile.TypeArtist) artists.Add(CStr(a[5..]));
-            }
-        }
-        return (CStr(d.Slice(12, Math.Min(96, d.Length) - 12)), artists);
-    }
-
-    private static string CStr(ReadOnlySpan<byte> s)
-    {
-        int nul = s.IndexOf((byte)0);
-        return Encoding.Latin1.GetString(nul >= 0 ? s[..nul] : s);
-    }
-
-    private static void Tracks(MetaFile game, MetaFile sounds, uint refIndex, bool music, HashSet<uint> seen, List<GameTrack> outp, string kind = "")
-    {
-        uint? h = game.HashAt(refIndex);
-        if (h is null) return;
-        var d = game.Get(h.Value);
-        if (d.IsEmpty || seen.Contains(h.Value)) return;
-        seen.Add(h.Value);
-        if (d[0] == TypeTrack && d.Length >= 16)
-        {
-            uint? soundHash = game.HashAt(U32(d, 12));
-            var wave = soundHash is null ? null : Wave(sounds, soundHash.Value);
-            if (wave is null) return;
-            var (title, artists) = Title(game, d.Length >= 20 ? U32(d, 16) : MetaFile.NoneRef);
-            outp.Add(new GameTrack(wave.Value, title, artists, music, kind));
-        }
-        else if (d[0] == TypeListOfLists)
-        {
-            for (int k = 0; k < U32(d, 8); k++)
-            {
-                Tracks(game, sounds, U32(d, 12 + 4 * k), music, seen, outp, kind);
-            }
-        }
-        else if (d[0] == TypeTrackList)
-        {
-            var category = game.HashAt(U32(d, 8));
-            if (category is not null)
-            {
-                kind = Categories.TryGetValue(category.Value, out var cat) ? cat : $"{category.Value:X8}";
-            }
-            if (U32(d, 68) != MetaFile.NoneRef) Tracks(game, sounds, U32(d, 68), music, seen, outp, kind);
-            for (int k = 0; k < U32(d, 72); k++)
-            {
-                Tracks(game, sounds, U32(d, 76 + 4 * k), music, seen, outp, kind);
-            }
-        }
-    }
-
-    private static List<(uint BankHash, uint StreamHash)> Layers(MetaFile sounds, uint? nameHash)
-    {
-        if (nameHash is null) return [];
-        var d = sounds.Get(nameHash.Value);
-        if (d.IsEmpty || d[0] != SoundWrapper) return [];
+        var d = sounds.GetBytes(nameHash);
+        if (d is null || d.Length < 2 || d[0] != MetaFile.SoundWrapper) return [];
         for (int count = 8; count >= 1; count--)
         {
             int p = d.Length - 1 - 4 * count;
             if (p < 1 || d[p] != count) continue;
-            bool bad = false;
+            bool refsValid = true;
             for (int i = 0; i < count; i++)
             {
-                if (U32(d, p + 1 + 4 * i) >= (uint)sounds.Refs.Count) { bad = true; break; }
+                if (U32(d, p + 1 + 4 * i) >= sounds.Refs.Count) { refsValid = false; break; }
             }
-            if (bad) continue;
-            var outp = new List<(uint, uint)>();
+            if (!refsValid) continue;
+
+            var layers = new List<(uint, uint)>(count);
             for (int i = 0; i < count; i++)
             {
-                var s = sounds.Follow(U32(d, p + 1 + 4 * i));
-                if (s.IsEmpty || s[0] != SoundSimple) { outp.Clear(); break; }
-                bool found = false;
+                var s = sounds.FollowBytes(U32(d, p + 1 + 4 * i));
+                if (s is null || s.Length < 11 || s[0] != MetaFile.SoundSimple) break;
                 for (int n = 8; n >= 0; n--)
                 {
                     int q = s.Length - 1 - 4 * n;
@@ -287,295 +266,982 @@ public static class GameDataCatalog
                         bool ok = true;
                         for (int k = 0; k < n; k++)
                         {
-                            if (U32(s, q + 1 + 4 * k) >= (uint)sounds.Refs.Count) { ok = false; break; }
+                            if (U32(s, q + 1 + 4 * k) >= sounds.Refs.Count) { ok = false; break; }
                         }
-                        if (ok) { outp.Add((U32(s, q - 10), U32(s, q - 6))); found = true; break; }
+                        if (ok)
+                        {
+                            layers.Add((U32(s, q - 10), U32(s, q - 6)));
+                            break;
+                        }
                     }
                 }
-                if (!found) { outp.Clear(); break; }
             }
-            if (outp.Count == count) return outp;
+            if (layers.Count == count) return layers;
         }
         return [];
     }
 
-    private static void ClubTracks(MetaFile game, MetaFile sounds, uint? nameHash, HashSet<uint> seen, List<List<(uint BankHash, uint StreamHash)>> outp)
+    private static void WalkTracks(
+        MetaFile game,
+        MetaFile sounds,
+        uint refIdx,
+        bool isMusic,
+        HashSet<uint> seen,
+        List<GameDataTrack> output,
+        string kind = "")
     {
-        if (nameHash is null) return;
-        var d = game.Get(nameHash.Value);
-        if (d.IsEmpty || seen.Contains(nameHash.Value)) return;
-        seen.Add(nameHash.Value);
+        uint? h = game.HashAt(refIdx);
+        var d = h.HasValue ? game.GetBytes(h.Value) : null;
+        if (d is null || d.Length == 0 || !seen.Add(h!.Value)) return;
+
         if (d[0] == TypeTrack && d.Length >= 16)
         {
-            var layers = Layers(sounds, game.HashAt(U32(d, 12)));
-            if (layers.Count > 0) outp.Add(layers);
-        }
-        else if (d[0] == TypeListOfLists)
-        {
-            for (int k = 0; k < U32(d, 8); k++)
+            uint? soundHash = game.HashAt(U32(d, 12));
+            if (soundHash.HasValue)
             {
-                ClubTracks(game, sounds, game.HashAt(U32(d, 12 + 4 * k)), seen, outp);
+                var wave = sounds.ResolveWave(soundHash.Value);
+                if (wave.HasValue)
+                {
+                    var (title, artists) = game.ResolveTitle(d.Length >= 20 ? U32(d, 16) : NoneRef);
+                    output.Add(new GameDataTrack(wave.Value, title, artists, isMusic, kind));
+                }
             }
         }
-        else if (d[0] == TypeTrackList)
+        else if (d[0] == TypeListOfLists && d.Length >= 12)
         {
-            if (U32(d, 68) != MetaFile.NoneRef) ClubTracks(game, sounds, game.HashAt(U32(d, 68)), seen, outp);
-            for (int k = 0; k < U32(d, 72); k++)
-            {
-                ClubTracks(game, sounds, game.HashAt(U32(d, 76 + 4 * k)), seen, outp);
-            }
+            int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
+            for (int k = 0; k < n; k++)
+                WalkTracks(game, sounds, U32(d, 12 + 4 * k), isMusic, seen, output, kind);
+        }
+        else if (d[0] == TypeTrackList && d.Length >= 76)
+        {
+            uint? catHash = game.HashAt(U32(d, 8));
+            if (catHash.HasValue)
+                kind = Categories.TryGetValue(catHash.Value, out string? catName) ? catName : $"{catHash.Value:X8}";
+            uint subRef = U32(d, 68);
+            if (subRef != NoneRef)
+                WalkTracks(game, sounds, subRef, isMusic, seen, output, kind);
+            int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
+            for (int k = 0; k < n; k++)
+                WalkTracks(game, sounds, U32(d, 76 + 4 * k), isMusic, seen, output, kind);
         }
     }
 
-    private static Dictionary<string, List<(uint BankHash, uint StreamHash)>> ListWaves(List<byte[]> files, (string ListName, string Name)[] lists)
+    private static void WalkClubTracks(
+        MetaFile game,
+        MetaFile sounds,
+        uint? nameHash,
+        HashSet<uint> seen,
+        List<List<(uint Bank, uint Stream)>> output)
     {
-        var (game, metas) = GameFile(files);
-        if (game is null) return [];
-        var found = new Dictionary<string, List<uint?>>();
-        foreach (var (listName, name) in lists)
+        if (!nameHash.HasValue) return;
+        var d = game.GetBytes(nameHash.Value);
+        if (d is null || d.Length == 0 || !seen.Add(nameHash.Value)) return;
+
+        if (d[0] == TypeTrack && d.Length >= 16)
         {
-            if (!found.TryGetValue(name, out var outp)) { outp = []; found[name] = outp; }
-            WalkWaves(game, Joaat.Hash(listName), new HashSet<uint>(), outp);
+            uint? sh = game.HashAt(U32(d, 12));
+            if (sh.HasValue)
+            {
+                var layers = ResolveLayers(sounds, sh.Value);
+                if (layers.Count > 0) output.Add(layers);
+            }
+        }
+        else if (d[0] == TypeListOfLists && d.Length >= 12)
+        {
+            int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
+            for (int k = 0; k < n; k++)
+                WalkClubTracks(game, sounds, game.HashAt(U32(d, 12 + 4 * k)), seen, output);
+        }
+        else if (d[0] == TypeTrackList && d.Length >= 76)
+        {
+            uint subRef = U32(d, 68);
+            if (subRef != NoneRef)
+                WalkClubTracks(game, sounds, game.HashAt(subRef), seen, output);
+            int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
+            for (int k = 0; k < n; k++)
+                WalkClubTracks(game, sounds, game.HashAt(U32(d, 76 + 4 * k)), seen, output);
+        }
+    }
+
+    public static Dictionary<uint, List<List<GameDataTrack>>> ParseStations(IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var allHashes = MusicStations.Keys.Concat(TalkStations.Keys).ToList();
+        var probe = new List<uint?>();
+        foreach (uint h in allHashes)
+        {
+            var d = game.GetBytes(h);
+            if (d is null || d.Length < 64) continue;
+            int count = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12));
+            for (int k = 0; k < count; k++)
+            {
+                var lst = game.FollowBytes(U32(d, 64 + 12 * k));
+                if (lst is { Length: >= 76 } && lst[0] == TypeTrackList)
+                {
+                    int tc = (int)Math.Min(U32(lst, 72), (uint)((lst.Length - 76) / 4));
+                    for (int i = 0; i < tc; i++)
+                    {
+                        var tr = game.FollowBytes(U32(lst, 76 + 4 * i));
+                        if (tr is { Length: >= 16 } && tr[0] == TypeTrack)
+                            probe.Add(game.HashAt(U32(tr, 12)));
+                    }
+                }
+            }
+            if (probe.Count > 200) break;
         }
 
-        var probe = found.Values.SelectMany(x => x).ToList();
-        if (probe.Count == 0) return [];
-        var sounds = metas.MaxBy(m => probe.Count(h => h is not null && m.Index.ContainsKey(h.Value)))!;
-        var res = new Dictionary<string, List<(uint, uint)>>();
-        foreach (var (name, hs) in found)
+        var sounds = PickSoundFile(metas, probe);
+        if (sounds is null) return [];
+
+        var result = new Dictionary<uint, List<List<GameDataTrack>>>();
+        foreach (uint h in allHashes)
+        {
+            var d = game.GetBytes(h);
+            if (d is null || d.Length < 64 || d[0] != TypeStation) continue;
+            var lists = new List<List<GameDataTrack>>();
+            int count = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12));
+            for (int k = 0; k < count; k++)
+            {
+                uint refIdx = U32(d, 64 + 12 * k);
+                var lst = game.FollowBytes(refIdx);
+                if (lst is null || lst.Length < 12 || lst[0] != TypeTrackList) continue;
+                var found = new List<GameDataTrack>();
+                bool isMusic = game.HashAt(U32(lst, 8)) == MusicCategoryHash;
+                WalkTracks(game, sounds, refIdx, isMusic, [], found);
+                lists.Add(found);
+            }
+            result[h] = lists;
+        }
+        return result;
+    }
+
+    public static Dictionary<string, List<(uint Bank, uint Stream)>> ParseListWaves(
+        IReadOnlyList<byte[]> configFiles,
+        IEnumerable<(string ListName, string DisplayName)> lists)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        void Walk(uint? nameHash, HashSet<uint> seen, List<uint?> outHashes)
+        {
+            if (!nameHash.HasValue) return;
+            var d = game.GetBytes(nameHash.Value);
+            if (d is null || d.Length == 0 || !seen.Add(nameHash.Value)) return;
+            if (d[0] == TypeTrack && d.Length >= 16)
+                outHashes.Add(game.HashAt(U32(d, 12)));
+            else if (d[0] == TypeListOfLists && d.Length >= 12)
+            {
+                int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
+                for (int k = 0; k < n; k++) Walk(game.HashAt(U32(d, 12 + 4 * k)), seen, outHashes);
+            }
+            else if (d[0] == TypeTrackList && d.Length >= 76)
+            {
+                if (U32(d, 68) != NoneRef) Walk(game.HashAt(U32(d, 68)), seen, outHashes);
+                int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
+                for (int k = 0; k < n; k++) Walk(game.HashAt(U32(d, 76 + 4 * k)), seen, outHashes);
+            }
+        }
+
+        var found = new Dictionary<string, List<uint?>>(StringComparer.Ordinal);
+        foreach (var (listName, displayName) in lists)
+        {
+            if (!found.TryGetValue(displayName, out var bucket)) found[displayName] = bucket = [];
+            Walk(Joaat.Hash(listName), [], bucket);
+        }
+
+        var sounds = PickSoundFile(metas, found.Values.SelectMany(x => x));
+        if (sounds is null) return [];
+
+        var result = new Dictionary<string, List<(uint, uint)>>(StringComparer.Ordinal);
+        foreach (var (name, hashes) in found)
         {
             var waves = new List<(uint, uint)>();
-            foreach (var h in hs)
+            foreach (var h in hashes)
             {
-                var w = h is null ? null : Wave(sounds, h.Value);
-                if (w is not null) waves.Add(w.Value);
+                if (h.HasValue && sounds.ResolveWave(h.Value) is { } w)
+                    waves.Add(w);
             }
-            if (waves.Count > 0) res[name] = waves;
+            if (waves.Count > 0) result[name] = waves;
         }
-        return res;
+        return result;
     }
 
-    private static void WalkWaves(MetaFile game, uint? nameHash, HashSet<uint> seen, List<uint?> outp)
-    {
-        if (nameHash is null) return;
-        var d = game.Get(nameHash.Value);
-        if (d.IsEmpty || seen.Contains(nameHash.Value)) return;
-        seen.Add(nameHash.Value);
-        if (d[0] == TypeTrack && d.Length >= 16)
-        {
-            var h = game.HashAt(U32(d, 12));
-            if (h is not null) outp.Add(h.Value);
-        }
-        else if (d[0] == TypeListOfLists)
-        {
-            for (int k = 0; k < U32(d, 8); k++)
-            {
-                WalkWaves(game, game.HashAt(U32(d, 12 + 4 * k)), seen, outp);
-            }
-        }
-        else if (d[0] == TypeTrackList)
-        {
-            if (U32(d, 68) != MetaFile.NoneRef) WalkWaves(game, game.HashAt(U32(d, 68)), seen, outp);
-            for (int k = 0; k < U32(d, 72); k++)
-            {
-                WalkWaves(game, game.HashAt(U32(d, 76 + 4 * k)), seen, outp);
-            }
-        }
-    }
+    public static Dictionary<string, List<(uint Bank, uint Stream)>> ParsePodcasts(IReadOnlyList<byte[]> configFiles) =>
+        ParseListWaves(configFiles, Podcasts.Select(p => ($"core.radiostation.podcast_{p.Key}_talk", p.Name)));
 
-    /// <summary>Python <c>parse_podcasts(files)</c>: podcast name -> (bank, stream) per episode, in order.</summary>
-    public static Dictionary<string, List<(uint BankHash, uint StreamHash)>> ParsePodcasts(IEnumerable<byte[]> files) =>
-        ListWaves([.. files], [.. Podcasts.Select(p => ($"core.radiostation.podcast_{p.Key}_talk", p.Name))]);
+    public static Dictionary<string, List<(uint Bank, uint Stream)>> ParseJukeboxes(IReadOnlyList<byte[]> configFiles) =>
+        ParseListWaves(configFiles, Jukeboxes.Select(j => ($"core.radiostation.{j.Key}_music", j.Name)));
 
-    /// <summary>
-    /// Python <c>catalog(files)</c>: station name -> tracks of everything the config assigns to a station or club.
-    /// <see cref="GameTrack.Kind"/> is the category of its list.
-    /// </summary>
-    public static Dictionary<string, List<GameTrack>> Catalog(IEnumerable<byte[]> files)
+    public static List<(uint Bank, uint Stream)> ParseNews(IReadOnlyList<byte[]> configFiles)
     {
-        var fileBlobs = files as List<byte[]> ?? [.. files];
-        var (game, metas) = GameFile(fileBlobs);
+        var (metas, game) = GetGameFile(configFiles);
         if (game is null) return [];
-        var stations = new Dictionary<uint, string>();
-        foreach (var (h, n) in MusicStations) stations[h] = n;
+
+        var newsLists = new List<uint>();
+        foreach (uint h in game.Index.Keys)
+        {
+            var d = game.GetBytes(h);
+            if (d is { Length: >= 76 } && d[0] == TypeTrackList && game.HashAt(U32(d, 8)) == NewsCategoryHash)
+                newsLists.Add(h);
+        }
+        newsLists.Sort();
+
+        var heard = new List<uint?>();
+        var seen = new HashSet<uint>();
+        void Walk(uint? nh)
+        {
+            if (!nh.HasValue) return;
+            var d = game.GetBytes(nh.Value);
+            if (d is null || d.Length == 0 || !seen.Add(nh.Value)) return;
+            if (d[0] == TypeTrack && d.Length >= 16) heard.Add(game.HashAt(U32(d, 12)));
+            else if (d[0] == TypeListOfLists && d.Length >= 12)
+            {
+                int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
+                for (int k = 0; k < n; k++) Walk(game.HashAt(U32(d, 12 + 4 * k)));
+            }
+            else if (d[0] == TypeTrackList && d.Length >= 76)
+            {
+                if (U32(d, 68) != NoneRef) Walk(game.HashAt(U32(d, 68)));
+                int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
+                for (int k = 0; k < n; k++) Walk(game.HashAt(U32(d, 76 + 4 * k)));
+            }
+        }
+        foreach (uint h in newsLists) Walk(h);
+
+        var sounds = PickSoundFile(metas, heard);
+        if (sounds is null) return [];
+        var unique = new HashSet<(uint, uint)>();
+        var waves = new List<(uint, uint)>();
+        foreach (var h in heard)
+        {
+            if (h.HasValue && sounds.ResolveWave(h.Value) is { } w && unique.Add(w))
+                waves.Add(w);
+        }
+        return waves;
+    }
+
+    public static List<(uint ObjectHash, string Name, List<(uint Bank, uint Stream)> Waves)> ParsePlaces(IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var radio = new HashSet<uint>(MusicStations.Keys);
+        foreach (uint h in TalkStations.Keys) radio.Add(h);
+        foreach (var (k, _) in ViewObjects) radio.Add(Joaat.Hash(k));
+        foreach (var (k, _) in VenuePlaylists) radio.Add(Joaat.Hash(k));
+
+        var objects = new Dictionary<uint, List<uint?>>();
+        var allHeard = new List<uint?>();
+        foreach (uint h in game.Index.Keys)
+        {
+            var d = game.GetBytes(h);
+            if (d is null || d.Length < 64 || d[0] != TypeStation) continue;
+            var soundHashes = new List<uint?>();
+            var seen = new HashSet<uint>();
+            var todo = new Stack<uint?>();
+            int sc = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12));
+            for (int k = sc - 1; k >= 0; k--) todo.Push(game.HashAt(U32(d, 64 + 12 * k)));
+            while (todo.Count > 0)
+            {
+                uint? x = todo.Pop();
+                if (!x.HasValue || !seen.Add(x.Value)) continue;
+                var o = game.GetBytes(x.Value);
+                if (o is null || o.Length == 0) continue;
+                if (o[0] == TypeTrack && o.Length >= 16) soundHashes.Add(game.HashAt(U32(o, 12)));
+                else if (o[0] == TypeListOfLists && o.Length >= 12)
+                {
+                    int n = (int)Math.Min(U32(o, 8), (uint)((o.Length - 12) / 4));
+                    for (int k = n - 1; k >= 0; k--) todo.Push(game.HashAt(U32(o, 12 + 4 * k)));
+                }
+                else if (o[0] == TypeTrackList && o.Length >= 76)
+                {
+                    int n = (int)Math.Min(U32(o, 72), (uint)((o.Length - 76) / 4));
+                    for (int k = n - 1; k >= 0; k--) todo.Push(game.HashAt(U32(o, 76 + 4 * k)));
+                    if (U32(o, 68) != NoneRef) todo.Push(game.HashAt(U32(o, 68)));
+                }
+            }
+            objects[h] = soundHashes;
+            allHeard.AddRange(soundHashes);
+        }
+
+        var sounds = PickSoundFile(metas, allHeard);
+        if (sounds is null) return [];
+
+        var wavesByObj = new Dictionary<uint, List<(uint, uint)>>();
+        foreach (var (h, xs) in objects)
+        {
+            var wl = new List<(uint, uint)>();
+            foreach (var x in xs)
+            {
+                if (x.HasValue && sounds.ResolveWave(x.Value) is { } w) wl.Add(w);
+            }
+            wavesByObj[h] = wl;
+        }
+
+        var played = new HashSet<(uint, uint)>();
+        foreach (uint rh in radio)
+        {
+            if (wavesByObj.TryGetValue(rh, out var wl))
+                foreach (var w in wl) played.Add(w);
+        }
+        foreach (var w in ParseNews(configFiles)) played.Add(w);
+        foreach (var tracks in BuildCatalog(configFiles).Values)
+            foreach (var t in tracks) played.Add(t.Wave);
+
+        var result = new List<(uint, string, List<(uint, uint)>)>();
+        foreach (uint h in wavesByObj.Keys.Where(h => !radio.Contains(h)).OrderBy(h => !PlaceNames.ContainsKey(h)).ThenBy(h => h))
+        {
+            var own = wavesByObj[h].Distinct().Where(w => !played.Contains(w)).ToList();
+            if (own.Count > 0)
+            {
+                result.Add((h, PlaceNames.GetValueOrDefault(h, string.Empty), own));
+            }
+        }
+        return result;
+    }
+
+    public static Dictionary<string, List<GameDataTrack>> BuildCatalog(IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var stations = new Dictionary<uint, string>(MusicStations);
         foreach (var (h, v) in TalkStations) stations[h] = v.Name;
         foreach (var (k, n) in ViewObjects) stations[Joaat.Hash(k)] = n;
 
-        var probe = new List<uint>();
-        var d = game.Get(Joaat.Hash("radio_flash_fm"));
-        if (!d.IsEmpty)
+        var probe = new List<uint?>();
+        var flash = game.GetBytes(Joaat.Hash("radio_flash_fm"));
+        if (flash is { Length: >= 64 })
         {
-            for (int k = 0; k < U32(d, 60); k++)
+            int count = (int)Math.Min(U32(flash, 60), (uint)((flash.Length - 64) / 12));
+            for (int k = 0; k < count; k++)
             {
-                var lst = game.Follow(U32(d, 64 + 12 * k));
-                if (lst.IsEmpty || lst[0] != TypeTrackList) continue;
-                for (int i = 0; i < U32(lst, 72); i++)
+                var lst = game.FollowBytes(U32(flash, 64 + 12 * k));
+                if (lst is { Length: >= 76 } && lst[0] == TypeTrackList)
                 {
-                    var tr = game.Follow(U32(lst, 76 + 4 * i));
-                    if (!tr.IsEmpty && tr[0] == TypeTrack)
+                    int tc = (int)Math.Min(U32(lst, 72), (uint)((lst.Length - 76) / 4));
+                    for (int i = 0; i < tc; i++)
                     {
-                        var h = game.HashAt(U32(tr, 12));
-                        if (h is not null) probe.Add(h.Value);
+                        var tr = game.FollowBytes(U32(lst, 76 + 4 * i));
+                        if (tr is { Length: >= 16 } && tr[0] == TypeTrack)
+                            probe.Add(game.HashAt(U32(tr, 12)));
                     }
                 }
             }
         }
 
-        var sounds = metas.MaxBy(m => probe.Count(h => m.Index.ContainsKey(h)))!;
-        var outp = new Dictionary<string, List<GameTrack>>();
+        var sounds = PickSoundFile(metas, probe);
+        if (sounds is null) return [];
+
+        var result = new Dictionary<string, List<GameDataTrack>>(StringComparer.Ordinal);
         foreach (var (h, name) in stations)
         {
-            var sd = game.Get(h);
-            if (sd.IsEmpty || sd[0] != TypeStation) continue;
+            var d = game.GetBytes(h);
+            if (d is null || d.Length < 64 || d[0] != TypeStation) continue;
             var seen = new HashSet<uint>();
-            for (int k = 0; k < U32(sd, 60); k++)
-            {
-                var found = new List<GameTrack>();
-                Tracks(game, sounds, U32(sd, 64 + 12 * k), false, seen, found);
-                if (!outp.TryGetValue(name, out var lst)) { lst = []; outp[name] = lst; }
-                lst.AddRange(found);
-            }
+            int sc = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12));
+            if (!result.TryGetValue(name, out var bucket)) result[name] = bucket = [];
+            for (int k = 0; k < sc; k++)
+                WalkTracks(game, sounds, U32(d, 64 + 12 * k), false, seen, bucket);
         }
 
-        foreach (var (name, waves) in ParsePodcasts(fileBlobs))
+        foreach (var (name, waves) in ParsePodcasts(configFiles))
         {
-            outp[name] = waves.Select((w, i) => new GameTrack(w, name, [(i + 1).ToString()], false, "podcast")).ToList();
+            result[name] = waves.Select((w, i) => new GameDataTrack(w, name, [(i + 1).ToString()], false, "podcast")).ToList();
         }
 
         foreach (var (key, name) in ViewLists)
         {
             var tracks = new List<List<(uint, uint)>>();
-            ClubTracks(game, sounds, Joaat.Hash($"core.radiostation.{key}_music"), new HashSet<uint>(), tracks);
+            WalkClubTracks(game, sounds, Joaat.Hash($"core.radiostation.{key}_music"), [], tracks);
+            if (!result.TryGetValue(name, out var bucket)) result[name] = bucket = [];
+            string kind = key != "haitian_mixtape" ? "set" : "music";
             foreach (var layers in tracks)
+                foreach (var w in layers)
+                    bucket.Add(new GameDataTrack(w, string.Empty, [], true, kind));
+        }
+
+        return result;
+    }
+
+    public static Dictionary<uint, StationProgrammeRules> ParseRules(IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var wantedCurves = new HashSet<uint>();
+        foreach (uint h in game.Index.Keys)
+        {
+            var d = game.GetBytes(h);
+            if (d is null) continue;
+            if (d.Length == 16 && (d[0] == FactorCount || d[0] == FactorSince))
             {
-                foreach (var wave in layers)
-                {
-                    if (!outp.TryGetValue(name, out var lst)) { lst = []; outp[name] = lst; }
-                    lst.Add(new GameTrack(wave, string.Empty, [], true, key != "haitian_mixtape" ? "set" : "music"));
-                }
+                if (game.HashAt(U32(d, 12)) is { } ch) wantedCurves.Add(ch);
+            }
+            else if (d.Length == 12 && d[0] == FactorHour)
+            {
+                if (game.HashAt(U32(d, 8)) is { } ch) wantedCurves.Add(ch);
             }
         }
-        return outp;
+
+        Dictionary<uint, byte[]> curves = [];
+        int bestHits = 0;
+        foreach (var raw in configFiles)
+        {
+            try
+            {
+                if (raw.Length < 12 || U32(raw, 8) != MetaFile.Magic) continue;
+                var objs = ReadIndexObjectsOnly(raw);
+                int hits = wantedCurves.Count(objs.ContainsKey);
+                if (hits > bestHits) { bestHits = hits; curves = objs; }
+            }
+            catch { }
+        }
+
+        string CatName(uint refIdx)
+        {
+            uint? h = game.HashAt(refIdx);
+            if (!h.HasValue) return "00000000";
+            return Categories.TryGetValue(h.Value, out string? n) ? n : $"{h.Value:X8}";
+        }
+
+        RuleCurve? ParseCurve(byte[]? d)
+        {
+            if (d is null || d.Length < 20 || (d[0] != CurvePoints && d[0] != CurveTable)) return null;
+            int n = (int)U32(d, 16);
+            int width = d[0] == CurvePoints ? 2 : 1;
+            if (n < 1 || n > 256 || 20 + 4 * width * n > d.Length) return null;
+            if (width == 2)
+            {
+                var pts = new List<double[]>(n);
+                for (int k = 0; k < n; k++)
+                    pts.Add([F32(d, 20 + 8 * k), F32(d, 24 + 8 * k)]);
+                return new RuleCurve { Points = pts };
+            }
+            else
+            {
+                var tbl = new List<double>(n);
+                for (int k = 0; k < n; k++) tbl.Add(F32(d, 20 + 4 * k));
+                return new RuleCurve { Table = tbl };
+            }
+        }
+
+        RuleFactor ParseFactor(uint refIdx, int depth = 0)
+        {
+            var d = refIdx != NoneRef ? game.FollowBytes(refIdx) : null;
+            if (d is null || d.Length == 0 || depth > 8) return new RuleFactor { Kind = "const", ConstantValue = 1.0 };
+            byte t = d[0];
+            if ((t == FactorCount || t == FactorSince) && d.Length >= 16)
+            {
+                uint? ch = game.HashAt(U32(d, 12));
+                var curve = ch.HasValue && curves.TryGetValue(ch.Value, out var cd) ? ParseCurve(cd) : null;
+                return curve is null
+                    ? new RuleFactor { Kind = "const", ConstantValue = 1.0 }
+                    : new RuleFactor { Kind = t == FactorCount ? "c" : "s", Category = CatName(U32(d, 8)), Curve = curve };
+            }
+            if (t == FactorHour && d.Length >= 12)
+            {
+                uint? ch = game.HashAt(U32(d, 8));
+                var curve = ch.HasValue && curves.TryGetValue(ch.Value, out var cd) ? ParseCurve(cd) : null;
+                return curve is null
+                    ? new RuleFactor { Kind = "const", ConstantValue = 1.0 }
+                    : new RuleFactor { Kind = "h", Category = string.Empty, Curve = curve };
+            }
+            if ((t == FactorConst || t == FactorConst2) && d.Length >= 12)
+                return new RuleFactor { Kind = "const", ConstantValue = F32(d, 8) };
+            if (t == FactorBranch && d.Length >= 20)
+                return ParseFactor(U32(d, 16), depth + 1);
+            if (t == FactorChoice && d.Length >= 20)
+                return new RuleFactor { Kind = "const", ConstantValue = 0.5 * (F32(d, 12) + F32(d, 16)) };
+            return new RuleFactor { Kind = "const", ConstantValue = 1.0 };
+        }
+
+        List<RuleRow> ParseRows(uint refIdx)
+        {
+            var d = refIdx != NoneRef ? game.FollowBytes(refIdx) : null;
+            var rows = new List<RuleRow>();
+            int o = 8;
+            while (d is not null && d.Length > 0 && d[0] == TypeRules && o + 8 <= d.Length)
+            {
+                string follower = CatName(U32(d, o));
+                int n = (int)U32(d, o + 4);
+                if (n > 16 || o + 8 + 4 * n > d.Length) break;
+                var factors = new List<RuleFactor>(n);
+                for (int k = 0; k < n; k++) factors.Add(ParseFactor(U32(d, o + 8 + 4 * k)));
+                rows.Add(new RuleRow { FollowerCategory = follower, Factors = factors });
+                o += 8 + 4 * n;
+            }
+            return rows;
+        }
+
+        List<(double Weight, byte[] Rule)> ParseVariants(uint refIdx, int depth = 0)
+        {
+            var d = refIdx != NoneRef ? game.FollowBytes(refIdx) : null;
+            if (d is null || d.Length == 0 || depth > 4) return [];
+            if (d[0] == TypeMix && d.Length >= 40) return [(1.0, d)];
+            if (d[0] == TypeWeighted && d.Length >= 8)
+            {
+                int count = d[7] == 0xFF && d.Length >= 16 ? (int)U32(d, 12) : d[7];
+                int baseOff = d[7] == 0xFF ? 16 : 8;
+                var found = new List<(double, byte[])>();
+                int lim = Math.Min(count, Math.Max(0, (d.Length - baseOff) / 8));
+                for (int k = 0; k < lim; k++)
+                {
+                    uint x = U32(d, baseOff + 8 * k);
+                    float w = F32(d, baseOff + 8 * k + 4);
+                    foreach (var (vw, vr) in ParseVariants(x, depth + 1)) found.Add((w * vw, vr));
+                }
+                return found;
+            }
+            if (d[0] == TypeRules)
+            {
+                var found = new List<(double, byte[])>();
+                int o = 8;
+                while (o + 8 <= d.Length)
+                {
+                    uint x = U32(d, o);
+                    int n = (int)U32(d, o + 4);
+                    if (n > 16 || o + 8 + 4 * n > d.Length) break;
+                    double weight = 1.0;
+                    for (int k = 0; k < n; k++)
+                    {
+                        uint cref = U32(d, o + 8 + 4 * k);
+                        var c = game.FollowBytes(cref);
+                        if (c is { Length: >= 12 } && c[0] == FactorVariable)
+                            weight *= F32(c, 8);
+                        else
+                        {
+                            var f = ParseFactor(cref);
+                            if (f.Kind == "const") weight *= f.ConstantValue;
+                        }
+                    }
+                    if (weight > 0)
+                    {
+                        foreach (var (vw, vr) in ParseVariants(x, depth + 1)) found.Add((weight * vw, vr));
+                    }
+                    o += 8 + 4 * n;
+                }
+                return found;
+            }
+            return [];
+        }
+
+        List<TransitionRule> ParseMixes(uint refIdx)
+        {
+            var acc = new Dictionary<(int, int, int, int, int, int), double>();
+            foreach (var (weight, d) in ParseVariants(refIdx))
+            {
+                int move = Math.Clamp(I32(d, 12), -60000, 0);
+                int fadeOut = Math.Clamp(I32(d, 20), 0, 60000);
+                int shapeOut = game.HashAt(U32(d, 24)) is { } so && EqualPowerHashes.Contains(so) ? 1 : 0;
+                int start = Math.Clamp(I32(d, 28), -60000, 60000);
+                int fadeIn = Math.Clamp(I32(d, 32), 0, 60000);
+                int shapeIn = game.HashAt(U32(d, 36)) is { } si && EqualPowerHashes.Contains(si) ? 1 : 0;
+                var key = (move, fadeOut, shapeOut, start, fadeIn, shapeIn);
+                acc[key] = acc.GetValueOrDefault(key) + weight;
+            }
+            return acc.Where(kv => kv.Value >= 0.0005)
+                .Select(kv => new TransitionRule((int)Math.Round(kv.Value * 1000.0), kv.Key.Item1, kv.Key.Item2, kv.Key.Item3, kv.Key.Item4, kv.Key.Item5, kv.Key.Item6))
+                .ToList();
+        }
+
+        var result = new Dictionary<uint, StationProgrammeRules>();
+        foreach (uint h in game.Index.Keys)
+        {
+            var d = game.GetBytes(h);
+            if (d is null || d.Length < 68 || d[0] != TypeStation) continue;
+            var root = game.FollowBytes(U32(d, 24));
+            if (root is null || root.Length < 16 || root[0] != TypeRoot) continue;
+
+            var sr = new StationProgrammeRules { IsTalkRadio = TalkStations.ContainsKey(h) };
+            sr.Table[string.Empty] = ParseRows(U32(root, 8));
+            int rc = Math.Min((int)U32(root, 12), (root.Length - 16) / 8);
+            for (int k = 0; k < rc; k++)
+                sr.Table[CatName(U32(root, 16 + 8 * k))] = ParseRows(U32(root, 20 + 8 * k));
+
+            int p = 64 + 12 * (int)U32(d, 60);
+            if (p + 4 <= d.Length)
+            {
+                int mc = Math.Min((int)U32(d, p), (d.Length - p - 4) / 8);
+                for (int k = 0; k < mc; k++)
+                {
+                    uint nameRef = U32(d, p + 4 + 8 * k);
+                    uint targetRef = U32(d, p + 8 + 8 * k);
+                    if (nameRef == NoneRef || targetRef == NoneRef) continue;
+                    var target = game.FollowBytes(targetRef);
+                    if (target is null || target.Length == 0) continue;
+                    var by = new Dictionary<string, List<TransitionRule>>(StringComparer.OrdinalIgnoreCase);
+                    if (target[0] == TypeMixByNext && target.Length >= 12)
+                    {
+                        int tc = Math.Min((int)U32(target, 8), (target.Length - 12) / 8);
+                        for (int i = 0; i < tc; i++)
+                        {
+                            var found = ParseMixes(U32(target, 16 + 8 * i));
+                            if (found.Count > 0) by[CatName(U32(target, 12 + 8 * i))] = found;
+                        }
+                    }
+                    else
+                    {
+                        var found = ParseMixes(targetRef);
+                        if (found.Count > 0) by[string.Empty] = found;
+                    }
+                    if (by.Count > 0) sr.Transitions[CatName(nameRef)] = by;
+                }
+                p += 4 + 8 * (int)U32(d, p);
+            }
+
+            if (p + 4 <= d.Length)
+            {
+                int hc = Math.Min((int)U32(d, p), (d.Length - p - 4) / 12);
+                for (int k = 0; k < hc; k++)
+                {
+                    uint rRef = U32(d, p + 4 + 12 * k);
+                    int n = (int)U32(d, p + 8 + 12 * k);
+                    uint mode = U32(d, p + 12 + 12 * k);
+                    if (mode == 2) sr.History[CatName(rRef)] = n;
+                    else if (mode == 1) sr.Sequence.Add(CatName(rRef));
+                }
+            }
+
+            result[h] = sr;
+        }
+        return result;
+    }
+
+    private static Dictionary<uint, byte[]> ReadIndexObjectsOnly(byte[] data)
+    {
+        int length = (int)U32(data, 4);
+        int p = 8 + length;
+        for (int i = 0; i < 2; i++) p += 4 + (int)U32(data, p);
+        int count = (int)U32(data, p);
+        p += 4;
+        var entries = new (uint Hash, int Off)[count];
+        var offsets = new SortedSet<int> { length };
+        for (int k = 0; k < count; k++)
+        {
+            uint h = U32(data, p + 8 * k);
+            int o = (int)U32(data, p + 8 * k + 4);
+            entries[k] = (h, o);
+            offsets.Add(o);
+        }
+        var sorted = offsets.ToList();
+        var endByOff = new Dictionary<int, int>(sorted.Count);
+        for (int i = 0; i + 1 < sorted.Count; i++) endByOff[sorted[i]] = sorted[i + 1];
+
+        var objs = new Dictionary<uint, byte[]>(count);
+        foreach (var (h, o) in entries)
+        {
+            int end = endByOff.GetValueOrDefault(o, o);
+            if (8 + o <= data.Length && 8 + end <= data.Length && end >= o)
+                objs[h] = data.AsSpan(8 + o, end - o).ToArray();
+        }
+        return objs;
+    }
+
+    public static bool HasProgramme(StationProgrammeRules? rules) =>
+        rules is not null && rules.Table.Values.SelectMany(r => r).Any(row => !CoreSongCategories.Contains(row.FollowerCategory));
+
+    public static Dictionary<uint, (string Show, int Episode, int Part)> BuildShowParts()
+    {
+        var map = new Dictionary<uint, (string, int, int)>();
+        foreach (var (_, prefix, shows) in TalkStations.Values)
+        {
+            foreach (var (key, title) in shows)
+            {
+                for (int e = 1; e <= 12; e++)
+                    for (int p = 1; p <= 15; p++)
+                        map[Joaat.Hash($"{prefix}_{key}_ep{e}_pt{p}") & AwcConstants.StreamIdMask] = (title, e, p);
+            }
+        }
+        return map;
     }
 
     /// <summary>
-    /// Python <c>parse_news(files)</c>: (bank hash, stream hash) of the news bulletins —
-    /// track lists that belong to no station.
+    /// Builds complete stations, podcasts, jukeboxes, and news directly from scanned AWC items + audio.rpf config.
     /// </summary>
-    public static List<(uint BankHash, uint StreamHash)> ParseNews(IEnumerable<byte[]> files)
+    public static RadioIndexDocument BuildFullRadioIndex(
+        string rpfPath,
+        IReadOnlyList<AwcItem> items,
+        IReadOnlyList<CreditsSong> creditSongs,
+        IReadOnlyDictionary<uint, (string Title, string Artist, string Station)> creditFound,
+        IReadOnlyDictionary<uint, string> cfgRawNames,
+        AppPaths? paths = null)
     {
-        var fileBlobs = files as List<byte[]> ?? [.. files];
-        var (game, metas) = GameFile(fileBlobs);
-        if (game is null) return [];
-        var lists = new List<uint>();
-        foreach (var h in game.Index.Keys)
+        paths ??= AppPaths.Default;
+        var configFiles = MetaFile.ReadConfigFiles(rpfPath);
+        var game = ParseStations(configFiles);
+        var rulesMap = ParseRules(configFiles);
+        var advertWaves = game.Values.SelectMany(l => l).SelectMany(l => l).Where(t => t.Kind == "advert").Select(t => t.Wave).ToHashSet();
+        var spelling = CreditsMatcher.ArtistNames(creditSongs);
+        var showParts = BuildShowParts();
+        var advertNames = NextJson.LoadOrDefault(paths.AdvertNamesFile, () => new AdvertNamesDto()).Adverts;
+
+        // Proximity bank resolver matching awc_gamedata._Banks
+        var byId = new Dictionary<uint, List<(AwcItem Item, AwcStreamInfo Stream)>>();
+        foreach (var it in items)
         {
-            var d = game.Get(h);
-            if (d.Length >= 76 && d[0] == TypeTrackList && game.HashAt(U32(d, 8)) == NewsCategory)
+            if (it.Cues is { Count: > 0 }) continue;
+            foreach (var s in it.Streams)
             {
-                lists.Add(h);
+                uint m = s.Id & AwcConstants.StreamIdMask;
+                if (!byId.TryGetValue(m, out var list)) byId[m] = list = [];
+                list.Add((it, s));
             }
         }
 
-        var heard = new List<uint?>();
-        var seen = new HashSet<uint>();
-        foreach (var h in lists.OrderBy(x => x))
-        {
-            WalkWaves(game, h, seen, heard);
-        }
-        if (heard.Count == 0) return [];
-        var sounds = metas.MaxBy(m => heard.Count(h => h is not null && m.Index.ContainsKey(h.Value)))!;
-        var waves = new List<(uint, uint)>();
-        var added = new HashSet<(uint, uint)>();
-        foreach (var h in heard)
-        {
-            var w = h is null ? null : Wave(sounds, h.Value);
-            if (w is not null && added.Add(w.Value)) waves.Add(w.Value);
-        }
-        return waves;
-    }
-
-    /// <summary>
-    /// Python <c>parse_places(files)</c>: station objects that are no radio station —
-    /// (object hash, name or "", (bank hash, stream hash) of the recordings the radio never plays).
-    /// Named objects come first.
-    /// </summary>
-    public static List<(uint ObjectHash, string Name, List<(uint BankHash, uint StreamHash)> Waves)> ParsePlaces(IEnumerable<byte[]> files)
-    {
-        var fileBlobs = files as List<byte[]> ?? [.. files];
-        var (game, metas) = GameFile(fileBlobs);
-        if (game is null) return [];
-        var radio = new HashSet<uint>(MusicStations.Keys);
-        foreach (var h in TalkStations.Keys) radio.Add(h);
-        foreach (var (k, _) in ViewObjects) radio.Add(Joaat.Hash(k));
-        foreach (var (k, _) in VenuePlaylists) radio.Add(Joaat.Hash(k));
-
-        var objects = new Dictionary<uint, List<uint?>>();
-        var heard = new List<uint?>();
-        foreach (var h in game.Index.Keys)
-        {
-            var d = game.Get(h);
-            if (d.Length < 64 || d[0] != TypeStation) continue;
-            var soundHashes = new List<uint?>();
-            var todo = new Stack<uint?>();
-            for (int k = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12)) - 1; k >= 0; k--)
-            {
-                todo.Push(game.HashAt(U32(d, 64 + 12 * k)));
-            }
-            var seen = new HashSet<uint>();
-            while (todo.Count > 0)
-            {
-                var x = todo.Pop();
-                if (x is null) continue;
-                var o = game.Get(x.Value);
-                if (o.IsEmpty || !seen.Add(x.Value)) continue;
-                if (o[0] == TypeTrack && o.Length >= 16)
+        var waveUsers = new Dictionary<(uint, uint), HashSet<uint>>();
+        foreach (var (sh, lists) in game)
+            foreach (var lst in lists)
+                foreach (var tr in lst)
                 {
-                    soundHashes.Add(game.HashAt(U32(o, 12)));
+                    if (!waveUsers.TryGetValue(tr.Wave, out var set)) waveUsers[tr.Wave] = set = [];
+                    set.Add(sh);
                 }
-                else if (o[0] == TypeListOfLists)
+        var ownWaves = waveUsers.Where(kv => kv.Value.Count == 1).Select(kv => kv.Key).ToHashSet();
+        var homeBases = new Dictionary<uint, List<long>>();
+        foreach (var (sh, lists) in game)
+        {
+            var bases = new SortedSet<long>();
+            foreach (var lst in lists)
+                foreach (var tr in lst)
                 {
-                    for (int k = (int)U32(o, 8) - 1; k >= 0; k--)
+                    if (ownWaves.Contains(tr.Wave) && byId.TryGetValue(tr.Wave.StreamHash & AwcConstants.StreamIdMask, out var cand) && cand.Count == 1)
+                        bases.Add(cand[0].Item.BaseOffset);
+                }
+            homeBases[sh] = bases.ToList();
+        }
+
+        (AwcItem Item, AwcStreamInfo Stream)? FindBank(uint stationHash, (uint Bank, uint Stream) wave)
+        {
+            if (!byId.TryGetValue(wave.Stream & AwcConstants.StreamIdMask, out var cand) || cand.Count == 0) return null;
+            if (cand.Count == 1 || !homeBases.TryGetValue(stationHash, out var home) || home.Count == 0) return cand[0];
+            return cand.MinBy(c =>
+            {
+                int idx = home.BinarySearch(c.Item.BaseOffset);
+                if (idx >= 0) return 0L;
+                idx = ~idx;
+                long d1 = idx < home.Count ? Math.Abs(c.Item.BaseOffset - home[idx]) : long.MaxValue;
+                long d2 = idx > 0 ? Math.Abs(c.Item.BaseOffset - home[idx - 1]) : long.MaxValue;
+                return Math.Min(d1, d2);
+            });
+        }
+
+        (string Title, string Artist) ResolveSongName(GameDataTrack tr, string station, uint sid)
+        {
+            if (!string.IsNullOrEmpty(tr.Title))
+            {
+                var hit = CreditsMatcher.Lookup(creditSongs, station, tr.Title, tr.Artists);
+                if (hit.HasValue) return hit.Value;
+            }
+            if (creditFound.TryGetValue(sid, out var old) && old.Station.Equals(station, StringComparison.OrdinalIgnoreCase))
+                return (old.Title, old.Artist);
+            string name = !string.IsNullOrEmpty(tr.Title) ? tr.Title : cfgRawNames.GetValueOrDefault(sid, string.Empty);
+            if (string.IsNullOrEmpty(name) && creditFound.TryGetValue(sid, out var oldAny))
+                return (oldAny.Title, oldAny.Artist);
+            if (string.IsNullOrEmpty(name)) return ("Unknown track", string.Empty);
+            var hit2 = CreditsMatcher.Lookup(creditSongs, station, name, tr.Artists);
+            if (hit2.HasValue) return hit2.Value;
+            var who = tr.Artists.Where(a => a != "SPECIAL")
+                .Select(a => spelling.TryGetValue(a.Replace("_", "").ToLowerInvariant(), out string? sp) ? sp : GameConfigReader.PrettySlug(a));
+            return (GameConfigReader.PrettySlug(name), string.Join(", ", who));
+        }
+
+        static RadioTrackEntry MakeTrack(AwcItem it, AwcStreamInfo s, string station, string title, string artist, RadioCategory cat, string poolCat) => new()
+        {
+            BaseOffset = it.BaseOffset,
+            Length = it.Length ?? 0,
+            StreamIndex = s.Index,
+            StreamId = s.Id,
+            DurationSeconds = s.Seconds,
+            Headroom = s.Headroom,
+            Channels = s.Channels,
+            Title = title,
+            Artist = artist,
+            Station = station,
+            Category = cat,
+            PoolCategory = poolCat,
+        };
+
+        var doc = new RadioIndexDocument { SchemaVersion = NextJson.CurrentSchemaVersion };
+
+        foreach (var (sh, lists) in game)
+        {
+            bool isTalk = TalkStations.TryGetValue(sh, out var talkInfo);
+            string stationName = isTalk ? talkInfo.Name : MusicStations[sh];
+            rulesMap.TryGetValue(sh, out var ownRules);
+
+            var st = new RadioStationDefinition
+            {
+                Name = stationName,
+                LogoPath = StationLogoCatalog.ResolveIconPath(stationName, paths),
+            };
+
+            if (HasProgramme(ownRules))
+            {
+                var usedCats = ownRules!.Table.Values.SelectMany(r => r).Select(r => r.FollowerCategory).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var kept = new Dictionary<string, string>(StringComparer.Ordinal);
+                var bedsSeen = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var lst in lists)
+                {
+                    foreach (var tr in lst)
                     {
-                        todo.Push(game.HashAt(U32(o, 12 + 4 * k)));
+                        string cat = tr.Kind;
+                        if (cat == "music_bed")
+                        {
+                            var hit = FindBank(sh, tr.Wave);
+                            if (hit is { } h && bedsSeen.Add($"{h.Item.BaseOffset}_{h.Stream.Index}"))
+                                st.MusicBeds.Add(MakeTrack(h.Item, h.Stream, stationName, string.Empty, string.Empty, RadioCategory.MusicBeds, "music_bed"));
+                            continue;
+                        }
+                        if (!usedCats.Contains(cat) || cat == "news") continue;
+                        var bankHit = FindBank(sh, tr.Wave);
+                        if (bankHit is not { } bh) continue;
+
+                        bool isSongCat = CoreSongCategories.Contains(cat);
+                        double minSec = isSongCat ? SongMinSeconds : cat == "advert" ? AdMinSeconds : JingleMinSeconds;
+                        if (bh.Stream.Seconds < minSec) continue;
+
+                        string key = $"{bh.Item.BaseOffset}_{bh.Stream.Index}";
+                        if (!kept.ContainsKey(key))
+                        {
+                            bool isAd = cat == "advert" || (!isSongCat && advertWaves.Contains(tr.Wave));
+                            if (isSongCat)
+                            {
+                                var (title, artist) = ResolveSongName(tr, stationName, bh.Stream.Id & AwcConstants.StreamIdMask);
+                                var dup = st.Songs.FirstOrDefault(x => x.Title == title && x.Artist == artist && Math.Abs(x.DurationSeconds - bh.Stream.Seconds) < 1.0);
+                                if (dup is not null && cat == "music")
+                                {
+                                    kept[key] = dup.Key;
+                                }
+                                else
+                                {
+                                    st.Songs.Add(MakeTrack(bh.Item, bh.Stream, stationName, title, artist, RadioCategory.Songs, cat));
+                                    kept[key] = key;
+                                }
+                            }
+                            else
+                            {
+                                string title = isAd && advertNames.TryGetValue($"{bh.Stream.Id:X8}", out string? an) ? an : string.Empty;
+                                string artist = string.Empty;
+                                if (!isAd && isTalk && showParts.TryGetValue(bh.Stream.Id & AwcConstants.StreamIdMask, out var sp))
+                                {
+                                    title = sp.Show;
+                                    artist = $"Episode {sp.Episode}";
+                                }
+                                bool isShort = bh.Stream.Seconds <= JingleMaxSeconds && !CoreTalkCategories.Contains(cat);
+                                var entry = MakeTrack(bh.Item, bh.Stream, stationName, title, artist,
+                                    isAd ? RadioCategory.Adverts : isShort ? RadioCategory.Jingles : RadioCategory.DjTalk, cat);
+                                if (isAd) st.Adverts.Add(entry);
+                                else if (isShort) st.Jingles.Add(entry);
+                                else st.Talk.Add(entry);
+
+                                if (isAd && cat != "advert") ownRules.AdvertKeys.Add(key);
+                                kept[key] = key;
+                            }
+                        }
+
+                        if (!ownRules.Pools.TryGetValue(cat, out var pool)) ownRules.Pools[cat] = pool = [];
+                        if (!pool.Contains(kept[key])) pool.Add(kept[key]);
                     }
                 }
-                else if (o[0] == TypeTrackList)
-                {
-                    for (int k = (int)U32(o, 72) - 1; k >= 0; k--)
-                    {
-                        todo.Push(game.HashAt(U32(o, 76 + 4 * k)));
-                    }
-                    if (U32(o, 68) != MetaFile.NoneRef) todo.Push(game.HashAt(U32(o, 68)));
-                }
-            }
-            objects[h] = soundHashes;
-            heard.AddRange(soundHashes);
-        }
-        if (heard.Count == 0) return [];
-        var heardSet = new HashSet<uint>(heard.Where(h => h is not null).Select(h => h!.Value));
-        var sounds = metas.MaxBy(m => heardSet.Count(h => m.Index.ContainsKey(h)))!;
-        var waves = objects.ToDictionary(kv => kv.Key, kv => kv.Value.Select(x => x is null ? ((uint, uint)?)null : Wave(sounds, x.Value)).Where(w => w is not null).Select(w => w!.Value).ToList());
-        var played = new HashSet<(uint, uint)>();
-        foreach (var h in radio)
-        {
-            if (waves.TryGetValue(h, out var ws))
-            {
-                foreach (var w in ws) played.Add(w);
-            }
-        }
-        foreach (var tracks in Catalog(fileBlobs).Values)
-        {
-            foreach (var t in tracks) played.Add(t.Wave);
-        }
-        foreach (var w in ParseNews(fileBlobs)) played.Add(w);
 
-        var outp = new List<(uint, string, List<(uint, uint)>)>();
-        foreach (var h in waves.Keys.Where(h => !radio.Contains(h)).OrderBy(h => PlaceNames.ContainsKey(h) ? 0 : 1).ThenBy(h => h))
-        {
-            var own = waves[h].Distinct().Where(w => !played.Contains(w)).ToList();
-            if (own.Count > 0) outp.Add((h, PlaceNames.TryGetValue(h, out var nm) ? nm : string.Empty, own));
+                if (isTalk)
+                {
+                    foreach (var t in st.Talk) { t.IsShow = true; st.Songs.Add(t); }
+                    st.Talk.Clear();
+                    st.MusicBeds.Clear();
+                }
+
+                st.Rules = ownRules;
+                st.HasNews = usedCats.Contains("news");
+            }
+            else if (!isTalk)
+            {
+                var used = new HashSet<(long, int)>();
+                foreach (var lst in lists)
+                    foreach (var tr in lst)
+                    {
+                        var hit = FindBank(sh, tr.Wave);
+                        if (hit is not { } bh || (!tr.IsMusic && string.IsNullOrEmpty(tr.Title)) || bh.Stream.Seconds < SongMinSeconds) continue;
+                        if (!used.Add((bh.Item.BaseOffset, bh.Stream.Index))) continue;
+                        var (title, artist) = ResolveSongName(tr, stationName, bh.Stream.Id & AwcConstants.StreamIdMask);
+                        if (!st.Songs.Any(x => x.Title == title && x.Artist == artist && Math.Abs(x.DurationSeconds - bh.Stream.Seconds) < 1.0))
+                            st.Songs.Add(MakeTrack(bh.Item, bh.Stream, stationName, title, artist, RadioCategory.Songs, "music"));
+                    }
+                foreach (var lst in lists)
+                    foreach (var tr in lst)
+                    {
+                        var hit = FindBank(sh, tr.Wave);
+                        if (hit is { } bh && ownWaves.Contains(tr.Wave) && !advertWaves.Contains(tr.Wave) && string.IsNullOrEmpty(tr.Title)
+                            && bh.Stream.Seconds >= JingleMinSeconds && bh.Stream.Seconds <= JingleMaxSeconds
+                            && used.Add((bh.Item.BaseOffset, bh.Stream.Index)))
+                        {
+                            st.Jingles.Add(MakeTrack(bh.Item, bh.Stream, stationName, string.Empty, string.Empty, RadioCategory.Jingles, "ident"));
+                        }
+                    }
+            }
+
+            if (st.Songs.Count > 0) doc.Stations.Add(st);
         }
-        return outp;
+
+        // Podcasts
+        foreach (var (podName, waves) in ParsePodcasts(configFiles))
+        {
+            var eps = new List<RadioTrackEntry>();
+            int n = 0;
+            foreach (var w in waves)
+            {
+                if (!byId.TryGetValue(w.Stream & AwcConstants.StreamIdMask, out var cand) || cand.Count == 0) { eps.Clear(); break; }
+                n++;
+                var (it, s) = cand[0];
+                eps.Add(MakeTrack(it, s, podName, $"Episode {n}", podName, RadioCategory.TalkAndNews, "podcast"));
+            }
+            if (eps.Count > 0)
+            {
+                doc.Podcasts.Add(new PodcastDefinition
+                {
+                    Name = podName,
+                    CoverPath = StationLogoCatalog.ResolveIconPath(podName, paths),
+                    Episodes = eps,
+                });
+            }
+        }
+
+        // News
+        var newsAdded = new HashSet<(long, int)>();
+        foreach (var w in ParseNews(configFiles))
+        {
+            if (byId.TryGetValue(w.Stream & AwcConstants.StreamIdMask, out var cand) && cand.Count > 0)
+            {
+                var (it, s) = cand[0];
+                if (s.Seconds >= AdMinSeconds && newsAdded.Add((it.BaseOffset, s.Index)))
+                    doc.News.Add(MakeTrack(it, s, "News", "News Bulletin", string.Empty, RadioCategory.TalkAndNews, "news"));
+            }
+        }
+
+        // Jukeboxes
+        foreach (var (jbName, waves) in ParseJukeboxes(configFiles))
+        {
+            var tracks = new List<RadioTrackEntry>();
+            int unnamed = 0;
+            foreach (var w in waves.Distinct())
+            {
+                if (!byId.TryGetValue(w.Stream & AwcConstants.StreamIdMask, out var cand) || cand.Count == 0) continue;
+                var (it, s) = cand[0];
+                if (s.Seconds < SongMinSeconds) continue;
+                string title, artist;
+                if (creditFound.TryGetValue(s.Id, out var cf)) (title, artist) = (cf.Title, cf.Artist);
+                else { unnamed++; title = $"Unnamed song {unnamed}"; artist = "Unknown artist"; }
+                tracks.Add(MakeTrack(it, s, jbName, title, artist, RadioCategory.Songs, "music"));
+            }
+            if (tracks.Count > 0) doc.Jukeboxes[jbName] = tracks;
+        }
+
+        doc.Stations.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return doc;
     }
 }

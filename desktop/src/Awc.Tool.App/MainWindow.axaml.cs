@@ -68,6 +68,10 @@ public partial class MainWindow : Window
 
     private async void OnImportCreditsClick(object? sender, RoutedEventArgs e)
     {
+        if (await ViewModel.TryDownloadAndImportCreditsAsync())
+        {
+            return;
+        }
         var files = await StorageDialogService.PickFilesAsync(this, "Select saved credits HTML page", false,
             ("HTML", ["*.html", "*.htm"]), ("All files", ["*"]));
         if (files.Count > 0)
@@ -171,6 +175,15 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnPickExtraNamesFolderClick(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await StorageDialogService.PickFolderAsync(this, "Select extra names folder");
+        if (!string.IsNullOrEmpty(folder))
+        {
+            ViewModel.ExtraNamesPath = folder;
+        }
+    }
+
     private async void OnExportMissionMarkdownClick(object? sender, RoutedEventArgs e)
     {
         string? path = await StorageDialogService.PickSaveFileAsync(this, "Export Mission Mixes Markdown", "mission_mixes.md", "md",
@@ -189,5 +202,92 @@ public partial class MainWindow : Window
         {
             ViewModel.RpfArchivePath = files[0];
         }
+    }
+
+    private async void OnPickScoreArchiveClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageDialogService.PickFilesAsync(this, "Select audio.rpf", false,
+            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
+        if (files.Count > 0)
+        {
+            ViewModel.ScoreArchivePath = files[0];
+        }
+    }
+
+    private async void OnExportScorePacksClick(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await StorageDialogService.PickFolderAsync(this, "Select folder for Android .scorepak files");
+        if (!string.IsNullOrEmpty(folder))
+        {
+            await ViewModel.ExportScorePacksAsync(folder);
+        }
+    }
+
+    private async void OnContextSetTitleArtistClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedStream is not { } stream) return;
+        var res = await ShowTwoFieldPromptAsync("Set title / artist", "Title:", stream.Title, "Artist:", stream.Artist);
+        if (res is { } vals)
+        {
+            ViewModel.RenameStream(stream, vals.First, vals.Second);
+        }
+    }
+
+    private void OnContextRemoveNameClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedStream is { } stream)
+        {
+            ViewModel.RemoveStreamName(stream);
+        }
+    }
+
+    private async void OnContextRenameGroupClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedStreamNode is not StreamGroupNode grp) return;
+        var res = await ShowTwoFieldPromptAsync("Rename group", "Group / Station name:", grp.Name, null, null);
+        if (res is { } vals && !string.IsNullOrWhiteSpace(vals.First))
+        {
+            ViewModel.RenameGroup(grp, vals.First);
+        }
+    }
+
+    private async Task<(string First, string Second)?> ShowTwoFieldPromptAsync(
+        string title, string label1, string val1, string? label2, string? val2)
+    {
+        var tb1 = new TextBox { Text = val1, Margin = new Avalonia.Thickness(0, 4, 0, 10) };
+        var tb2 = label2 is not null ? new TextBox { Text = val2 ?? string.Empty, Margin = new Avalonia.Thickness(0, 4, 0, 10) } : null;
+        bool ok = false;
+
+        var panel = new StackPanel { Margin = new Avalonia.Thickness(16), Spacing = 4 };
+        panel.Children.Add(new TextBlock { Text = label1 });
+        panel.Children.Add(tb1);
+        if (label2 is not null && tb2 is not null)
+        {
+            panel.Children.Add(new TextBlock { Text = label2 });
+            panel.Children.Add(tb2);
+        }
+
+        var dlg = new Window
+        {
+            Title = title,
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Content = panel,
+        };
+
+        var btnOk = new Button { Content = "OK", IsDefault = true, Width = 86 };
+        var btnCancel = new Button { Content = "Cancel", IsCancel = true, Width = 86 };
+        btnOk.Click += (_, _) => { ok = true; dlg.Close(); };
+        btnCancel.Click += (_, _) => dlg.Close();
+
+        var btnRow = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+        btnRow.Children.Add(btnCancel);
+        btnRow.Children.Add(btnOk);
+        panel.Children.Add(btnRow);
+
+        await dlg.ShowDialog(this);
+        return ok ? (tb1.Text ?? string.Empty, tb2?.Text ?? string.Empty) : null;
     }
 }

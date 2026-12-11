@@ -29,6 +29,7 @@ public sealed class ScoreClip
 
 public sealed class ScorePart
 {
+    public string Name { get; set; } = string.Empty;
     public double DurationSeconds { get; set; }
     public List<ScoreClip> Clips { get; set; } = [];
 }
@@ -104,6 +105,17 @@ public static class ScoreEngine
 {
     public static readonly string[] Groups = ["openworld", "mission", "compound", "activity", "places", "menu"];
 
+    public static string NormalizeGroup(string? group) => (group ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "open_world" or "openworld" => "openworld",
+        "missions" or "mission" => "mission",
+        "compounds" or "compound" => "compound",
+        "activities" or "activity" => "activity",
+        "places" or "place" => "places",
+        "menu" => "menu",
+        var other => string.IsNullOrEmpty(other) ? "openworld" : other,
+    };
+
     public static ScoreCacheDocument LoadCache(AppPaths? paths = null)
     {
         paths ??= AppPaths.Default;
@@ -121,7 +133,9 @@ public static class ScoreEngine
             // If it already has schemaVersion, deserialize directly
             if (root.TryGetProperty("schemaVersion", out _))
             {
-                return JsonSerializer.Deserialize<ScoreCacheDocument>(json, NextJson.Options) ?? new ScoreCacheDocument();
+                var parsed = JsonSerializer.Deserialize<ScoreCacheDocument>(json, NextJson.Options) ?? new ScoreCacheDocument();
+                foreach (var item in parsed.Pieces) item.Group = NormalizeGroup(item.Group);
+                return parsed;
             }
 
             // Otherwise parse legacy Python score.json schema seamlessly
@@ -137,7 +151,7 @@ public static class ScoreEngine
                     var piece = new ScorePiece
                     {
                         Id = GetStr(el, "id"),
-                        Group = GetStr(el, "group", "openworld"),
+                        Group = NormalizeGroup(GetStr(el, "group", "openworld")),
                         Subgroup = GetStr(el, "sub"),
                         Title = GetStr(el, "title"),
                         Name = GetStr(el, "name"),

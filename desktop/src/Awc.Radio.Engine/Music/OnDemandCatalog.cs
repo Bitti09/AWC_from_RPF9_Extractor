@@ -10,6 +10,13 @@ public enum MusicSortField
     Duration,
 }
 
+public enum RepeatMode
+{
+    Off,
+    All,
+    One,
+}
+
 public sealed class OnDemandPlaylist
 {
     public string Id { get; init; } = string.Empty;
@@ -21,8 +28,8 @@ public sealed class OnDemandPlaylist
 
 /// <summary>
 /// Port of <c>radio/awc_radio_music.py</c>: On-Demand music catalog, sidebar playlists
-/// (All Songs, per-station playlists, Soundtrack Album, Rusty Anchor Jukebox), search, sorting,
-/// Shuffle, Repeat, and Queue navigation.
+/// (All Songs, Soundtrack Album, separate Jukeboxes, per-station playlists), multi-token search,
+/// sorting, Fisher-Yates Shuffle deck, 3-state Repeat (Off / All / One), and Queue navigation.
 /// </summary>
 public sealed class OnDemandCatalog
 {
@@ -32,14 +39,26 @@ public sealed class OnDemandCatalog
     public static OnDemandCatalog Build(
         IEnumerable<RadioStationDefinition> stations,
         IReadOnlyList<RadioTrackEntry>? soundtrackAlbum = null,
-        IReadOnlyList<RadioTrackEntry>? rustyAnchorJukebox = null)
+        IReadOnlyList<RadioTrackEntry>? rustyAnchorJukebox = null) =>
+        Build(
+            stations,
+            soundtrackAlbum,
+            rustyAnchorJukebox is { Count: > 0 }
+                ? new Dictionary<string, List<RadioTrackEntry>> { ["Rusty Anchor Jukebox"] = [.. rustyAnchorJukebox] }
+                : null);
+
+    public static OnDemandCatalog Build(
+        IEnumerable<RadioStationDefinition> stations,
+        IReadOnlyList<RadioTrackEntry>? soundtrackAlbum,
+        IReadOnlyDictionary<string, List<RadioTrackEntry>>? jukeboxes)
     {
         var catalog = new OnDemandCatalog();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<(string Title, string Artist)>();
         var stationPlaylists = new List<OnDemandPlaylist>();
 
         foreach (var st in stations.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
         {
+            if (st.Rules?.IsTalkRadio == true) continue;
             var realSongs = st.Songs.Where(IsSong).ToList();
             if (realSongs.Count == 0)
             {
@@ -48,7 +67,8 @@ public sealed class OnDemandCatalog
 
             foreach (var s in realSongs)
             {
-                if (seen.Add(s.Key))
+                var dedupKey = (s.Title.Trim().ToLowerInvariant(), s.Artist.Trim().ToLowerInvariant());
+                if (seen.Add(dedupKey))
                 {
                     catalog.AllSongs.Add(s);
                 }
@@ -83,23 +103,37 @@ public sealed class OnDemandCatalog
             });
         }
 
-        if (rustyAnchorJukebox is { Count: > 0 })
+        if (jukeboxes is { Count: > 0 })
         {
-            catalog.Playlists.Add(new OnDemandPlaylist
+            foreach (var (name, tracks) in jukeboxes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
             {
-                Id = "jukebox",
-                Name = "Rusty Anchor Jukebox",
-                IsSingleStation = false,
-                Tracks = [.. rustyAnchorJukebox],
-            });
+                if (tracks.Count == 0) continue;
+                catalog.Playlists.Add(new OnDemandPlaylist
+                {
+                    Id = $"jukebox:{name}",
+                    Name = name,
+                    IsSingleStation = false,
+                    Tracks = [.. tracks],
+                });
+            }
         }
 
         catalog.Playlists.AddRange(stationPlaylists);
         return catalog;
     }
 
-    public static bool IsSong(RadioTrackEntry tr) =>
-        tr.Category == RadioCategory.Songs && !tr.IsShow && tr.Chapters.Count == 0;
+    /// <summary>
+    /// Port of <c>awc_radio_music._is_song</c>: excludes talk shows, long mixes (>20 min),
+    /// multi-chapter mixes, missing artists, and unnamed/placeholder tracks.
+    /// </summary>
+    public static bool IsSong(RadioTrackEntry tr)
+    {
+        if (tr.Category != RadioCategory.Songs || tr.IsShow || tr.Chapters.Count > 0) return false;
+        if (tr.DurationSeconds > 1200.0) return false;
+        if (string.IsNullOrWhiteSpace(tr.Artist)) return false;
+        if (string.IsNullOrWhiteSpace(tr.Title) || tr.Title.Equals("Unknown track", StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
 
     public static List<RadioTrackEntry> FilterAndSort(
         IEnumerable<RadioTrackEntry> items,
@@ -110,11 +144,21 @@ public sealed class OnDemandCatalog
         IEnumerable<RadioTrackEntry> filtered = items;
         if (!string.IsNullOrWhiteSpace(query))
         {
-            string q = query.Trim();
+            // Multi-token search (every whitespace-separated token must match title, artist, or station)
+            var tokens = query.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             filtered = filtered.Where(t =>
-                t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                t.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                t.Station.Contains(q, StringComparison.OrdinalIgnoreCase));
+            {
+                foreach (string tok in tokens)
+                {
+                    if (!t.Title.Contains(tok, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Artist.Contains(tok, StringComparison.OrdinalIgnoreCase) &&
+                        !t.Station.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            });
         }
 
         IOrderedEnumerable<RadioTrackEntry> ordered = sortBy switch
@@ -141,39 +185,84 @@ public sealed class OnDemandCatalog
 public sealed class MusicQueue
 {
     private readonly List<RadioTrackEntry> _tracks = [];
+    private readonly List<int> _order = [];
     private readonly Random _rng = new();
+    private int _orderPos = -1;
+    private bool _shuffle;
 
-    public int CurrentIndex { get; private set; } = -1;
-    public bool Shuffle { get; set; }
-    public bool Repeat { get; set; }
+    public int CurrentIndex => _orderPos >= 0 && _orderPos < _order.Count ? _order[_orderPos] : -1;
+
+    public bool Shuffle
+    {
+        get => _shuffle;
+        set
+        {
+            if (_shuffle == value) return;
+            _shuffle = value;
+            RebuildOrder(keepCurrent: true);
+        }
+    }
+
+    public RepeatMode RepeatMode { get; set; } = RepeatMode.Off;
+
+    public bool Repeat
+    {
+        get => RepeatMode != RepeatMode.Off;
+        set => RepeatMode = value ? RepeatMode.All : RepeatMode.Off;
+    }
+
     public IReadOnlyList<RadioTrackEntry> Tracks => _tracks;
     public RadioTrackEntry? Current => CurrentIndex >= 0 && CurrentIndex < _tracks.Count ? _tracks[CurrentIndex] : null;
+
+    public RadioTrackEntry? PeekNext()
+    {
+        if (_order.Count == 0) return null;
+        if (RepeatMode == RepeatMode.One) return Current;
+        if (_orderPos + 1 < _order.Count) return _tracks[_order[_orderPos + 1]];
+        if (RepeatMode == RepeatMode.All) return _tracks[_order[0]];
+        return null;
+    }
 
     public void SetQueue(IEnumerable<RadioTrackEntry> tracks, int startIndex = 0)
     {
         _tracks.Clear();
         _tracks.AddRange(tracks);
-        CurrentIndex = _tracks.Count == 0 ? -1 : Math.Clamp(startIndex, 0, _tracks.Count - 1);
+        if (_tracks.Count == 0)
+        {
+            _order.Clear();
+            _orderPos = -1;
+            return;
+        }
+        int clamped = Math.Clamp(startIndex, 0, _tracks.Count - 1);
+        RebuildOrder(keepCurrent: false, explicitCurrent: clamped);
     }
 
-    public RadioTrackEntry? Next()
+    public RadioTrackEntry? Next(bool manual = false)
     {
-        if (_tracks.Count == 0) return null;
-        if (Shuffle)
+        if (_order.Count == 0) return null;
+        if (!manual && RepeatMode == RepeatMode.One)
         {
-            CurrentIndex = _rng.Next(_tracks.Count);
             return Current;
         }
 
-        if (CurrentIndex + 1 < _tracks.Count)
+        if (_orderPos + 1 < _order.Count)
         {
-            CurrentIndex++;
+            _orderPos++;
             return Current;
         }
 
-        if (Repeat)
+        if (RepeatMode == RepeatMode.All || (manual && RepeatMode == RepeatMode.One))
         {
-            CurrentIndex = 0;
+            if (_shuffle && _tracks.Count > 1)
+            {
+                int prevTrack = CurrentIndex;
+                RebuildOrder(keepCurrent: false);
+                if (_order[0] == prevTrack)
+                {
+                    (_order[0], _order[^1]) = (_order[^1], _order[0]);
+                }
+            }
+            _orderPos = 0;
             return Current;
         }
 
@@ -182,19 +271,53 @@ public sealed class MusicQueue
 
     public RadioTrackEntry? Previous()
     {
-        if (_tracks.Count == 0) return null;
-        if (CurrentIndex > 0)
+        if (_order.Count == 0) return null;
+        if (_orderPos > 0)
         {
-            CurrentIndex--;
+            _orderPos--;
             return Current;
         }
 
-        if (Repeat)
+        if (RepeatMode == RepeatMode.All)
         {
-            CurrentIndex = _tracks.Count - 1;
+            _orderPos = _order.Count - 1;
             return Current;
         }
 
         return Current;
+    }
+
+    private void RebuildOrder(bool keepCurrent, int explicitCurrent = 0)
+    {
+        int curTrack = keepCurrent ? CurrentIndex : explicitCurrent;
+        _order.Clear();
+        for (int i = 0; i < _tracks.Count; i++) _order.Add(i);
+
+        if (_shuffle && _order.Count > 1)
+        {
+            // Fisher-Yates shuffle
+            for (int i = _order.Count - 1; i > 0; i--)
+            {
+                int j = _rng.Next(i + 1);
+                (_order[i], _order[j]) = (_order[j], _order[i]);
+            }
+            if (curTrack >= 0 && curTrack < _tracks.Count)
+            {
+                int idx = _order.IndexOf(curTrack);
+                if (idx > 0)
+                {
+                    (_order[0], _order[idx]) = (_order[idx], _order[0]);
+                }
+                _orderPos = 0;
+            }
+            else
+            {
+                _orderPos = 0;
+            }
+        }
+        else
+        {
+            _orderPos = _order.Count == 0 ? -1 : Math.Clamp(curTrack, 0, _order.Count - 1);
+        }
     }
 }

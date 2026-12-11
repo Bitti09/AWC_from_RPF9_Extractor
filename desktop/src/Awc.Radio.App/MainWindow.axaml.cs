@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Awc.Radio.App.ViewModels;
 using Awc.UI.Common.Services;
@@ -23,9 +24,41 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && ViewModel.IsInfoDrawerOpen)
+        {
+            ViewModel.IsInfoDrawerOpen = false;
+            e.Handled = true;
+            return;
+        }
+
         if (e.Source is TextBox) return;
+
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Alt) && ViewModel.SelectedTabIndex == 1)
+        {
+            if (e.Key == Key.Left)
+            {
+                ViewModel.PreviousOnDemandTrackCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Right)
+            {
+                ViewModel.NextOnDemandTrackCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+        }
+
         switch (e.Key)
         {
+            case Key.Enter when ViewModel.SelectedTabIndex == 1 && ViewModel.SelectedOnDemandTrack is not null:
+                ViewModel.PlayOnDemandTrack(ViewModel.SelectedOnDemandTrack.Track);
+                e.Handled = true;
+                break;
+            case Key.Enter when ViewModel.SelectedTabIndex == 2 && ViewModel.SelectedPodcastEpisode is not null:
+                ViewModel.PlayPodcastEpisode(ViewModel.SelectedPodcastEpisode.Track);
+                e.Handled = true;
+                break;
             case Key.I:
                 ViewModel.ToggleInfoDrawerCommand.Execute(null);
                 e.Handled = true;
@@ -34,11 +67,11 @@ public partial class MainWindow : Window
                 ViewModel.TogglePlayPauseCommand.Execute(null);
                 e.Handled = true;
                 break;
-            case Key.Up:
+            case Key.Up when ViewModel.SelectedTabIndex == 0:
                 ViewModel.StepStation(-1);
                 e.Handled = true;
                 break;
-            case Key.Down:
+            case Key.Down when ViewModel.SelectedTabIndex == 0:
                 ViewModel.StepStation(1);
                 e.Handled = true;
                 break;
@@ -49,6 +82,25 @@ public partial class MainWindow : Window
     {
         var dlg = new SettingsWindow(ViewModel);
         await dlg.ShowDialog(this);
+    }
+
+    private async void OnQuickPickRpfClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageDialogService.PickFilesAsync(this, "Select audio.rpf", false,
+            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
+        if (files.Count > 0)
+        {
+            ViewModel.UpdateArchivePaths(files[0], null);
+        }
+    }
+
+    private async void OnCopyDrawerJsonClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        {
+            await cb.SetTextAsync(ViewModel.BuildDrawerJson());
+            ViewModel.StatusText = "Copied metadata JSON to clipboard.";
+        }
     }
 
     private async void OnPickPackFolderClick(object? sender, RoutedEventArgs e)

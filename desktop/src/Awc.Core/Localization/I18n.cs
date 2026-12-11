@@ -167,6 +167,28 @@ public static class I18n
         ["radio_album"] = "Soundtrack Album",
         ["radio_jukebox"] = "Rusty Anchor Jukebox",
         ["radio_export_packs"] = "Write Android packs",
+
+        // Additional UI & Settings keys (EN)
+        ["btn_clear"] = "Clear list",
+        ["btn_open"] = "Open",
+        ["btn_settings"] = "⚙ Settings",
+        ["btn_names_menu"] = "Names & Credits",
+        ["btn_clear_names"] = "Clear saved names",
+        ["tab_streams"] = "Streams & Stations",
+        ["btn_expand_all"] = "Expand all",
+        ["btn_collapse_all"] = "Collapse all",
+        ["lbl_now_playing"] = "Now Playing:",
+        ["ctx_remove_name"] = "Remove title / artist",
+        ["set_tab_general"] = "General",
+        ["set_tab_log"] = "Log",
+        ["set_tab_audio_debug"] = "Audio Debug",
+        ["set_tab_version"] = "Version",
+        ["set_open_data"] = "Open Data Folder",
+        ["set_open_log"] = "Open Log File",
+        ["set_clear_log"] = "Clear Log",
+        ["set_verbose"] = "Verbose diagnostic logging",
+        ["set_playback_device"] = "Playback Device",
+        ["theme_system"] = "System",
     };
 
     private static readonly Dictionary<string, string> De = new(StringComparer.Ordinal)
@@ -277,5 +299,27 @@ public static class I18n
         ["radio_album"] = "Soundtrack-Album",
         ["radio_jukebox"] = "Rusty Anchor Jukebox",
         ["radio_export_packs"] = "Android-Pakete schreiben",
+
+        // Additional UI & Settings keys (DE)
+        ["btn_clear"] = "Liste leeren",
+        ["btn_open"] = "Öffnen",
+        ["btn_settings"] = "⚙ Einstellungen",
+        ["btn_names_menu"] = "Namen & Credits",
+        ["btn_clear_names"] = "Gespeicherte Namen löschen",
+        ["tab_streams"] = "Streams & Sender",
+        ["btn_expand_all"] = "Alle aufklappen",
+        ["btn_collapse_all"] = "Alle zuklappen",
+        ["lbl_now_playing"] = "Wiedergabe:",
+        ["ctx_remove_name"] = "Titel / Künstler entfernen",
+        ["set_tab_general"] = "Allgemein",
+        ["set_tab_log"] = "Protokoll",
+        ["set_tab_audio_debug"] = "Audio-Debug",
+        ["set_tab_version"] = "Version",
+        ["set_open_data"] = "Datenordner öffnen",
+        ["set_open_log"] = "Logdatei öffnen",
+        ["set_clear_log"] = "Log leeren",
+        ["set_verbose"] = "Ausführliche Diagnose-Protokollierung",
+        ["set_playback_device"] = "Wiedergabegerät",
+        ["theme_system"] = "System",
     };
 }

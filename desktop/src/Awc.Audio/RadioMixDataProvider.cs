@@ -281,6 +281,11 @@ public sealed class RadioItemMixProvider : ISoundDataProvider
         lock (_sync)
         {
             _primary.Seek(clamped);
+            if (_musicBed is not null && _musicBed.CanSeek && _musicBed.Length > 0)
+            {
+                int bedOffset = (clamped % _musicBed.Length) & ~1;
+                _musicBed.Seek(bedOffset);
+            }
             _positionSamples = clamped;
             _eofFired = false;
         }

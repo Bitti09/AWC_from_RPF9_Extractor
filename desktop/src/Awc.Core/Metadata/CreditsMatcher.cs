@@ -281,6 +281,157 @@ public static partial class CreditsMatcher
         return result;
     }
 
+    private static List<string> FoldWords(string text) =>
+        Fold(text).Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+
+    private static List<string> NameTokens(string name) =>
+        Fold(name.Replace('_', ' ')).Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+
+    private static double ScoreName(IReadOnlyList<string> titleWords, IReadOnlyList<string> artistWords, IReadOnlyList<string> nameWords)
+    {
+        string a = string.Join(' ', titleWords);
+        string b = string.Join(' ', nameWords);
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0.0;
+
+        double r = SequenceSimilarity(a, b);
+        if ((a.StartsWith(b, StringComparison.Ordinal) || b.StartsWith(a, StringComparison.Ordinal))
+            && Math.Min(titleWords.Count, nameWords.Count) >= 2)
+        {
+            r = Math.Max(r, 0.9);
+        }
+
+        if (nameWords.Count >= 3)
+        {
+            var pool = new HashSet<string>(titleWords, StringComparer.Ordinal);
+            foreach (string aw in artistWords) pool.Add(aw);
+            int hit = nameWords.Count(w => pool.Contains(w));
+            r = Math.Max(r, 0.95 * hit / nameWords.Count);
+        }
+
+        string comp = string.Concat(nameWords);
+        int needed = 3;
+        if (comp.StartsWith("symphonyfm", StringComparison.Ordinal))
+        {
+            comp = comp[10..];
+            needed = 2;
+        }
+
+        if (comp.Length >= 12)
+        {
+            var covered = new bool[comp.Length];
+            int hits = 0;
+            var allWords = new HashSet<string>(titleWords, StringComparer.Ordinal);
+            foreach (string aw in artistWords) allWords.Add(aw);
+
+            foreach (string w in allWords.OrderByDescending(x => x.Length))
+            {
+                if (w.Length < 3 && !w.All(char.IsDigit)) continue;
+                int idx = comp.IndexOf(w, StringComparison.Ordinal);
+                bool isNew = false;
+                while (idx >= 0)
+                {
+                    bool allCov = true;
+                    for (int k = idx; k < idx + w.Length; k++)
+                    {
+                        if (!covered[k]) { allCov = false; break; }
+                    }
+                    if (!allCov)
+                    {
+                        for (int k = idx; k < idx + w.Length; k++) covered[k] = true;
+                        isNew = true;
+                    }
+                    idx = comp.IndexOf(w, idx + w.Length, StringComparison.Ordinal);
+                }
+                if (isNew && w.Length >= 4) hits++;
+            }
+
+            if (hits >= needed)
+            {
+                int covCount = covered.Count(c => c);
+                r = Math.Max(r, 0.97 * covCount / comp.Length);
+            }
+        }
+
+        return r;
+    }
+
+    /// <summary>
+    /// Port of <c>awc_credits.match_names</c>: bipartite fuzzy matching for streams whose internal config name
+    /// didn't match an exact JOAAT hash.
+    /// </summary>
+    public static Dictionary<uint, (string Title, string Artist, string Station)> MatchNames(
+        IReadOnlyList<CreditsSong> songs,
+        IReadOnlyDictionary<uint, (string Title, string Artist, string Station)> found,
+        IReadOnlyDictionary<uint, string> rawNames,
+        double minScore = 0.75,
+        double margin = 0.03)
+    {
+        var taken = new HashSet<(string, string, string)>(found.Values);
+        var streamTokens = new List<(uint Sid, List<string> Tokens)>();
+        foreach (var (sid, name) in rawNames)
+        {
+            if (!found.ContainsKey(sid))
+            {
+                streamTokens.Add((sid, NameTokens(name)));
+            }
+        }
+
+        var cands = new List<(double Score, int SongIdx, CreditsSong Song, uint Sid)>();
+        for (int idx = 0; idx < songs.Count; idx++)
+        {
+            var s = songs[idx];
+            if (!IsRadio(s.Station) || taken.Contains((DisplayTitle(s.Title), s.Artist, s.Station)))
+            {
+                continue;
+            }
+            var tw = FoldWords(ParensRegex().Replace(s.Title, " "));
+            var aw = FoldWords(s.Artist);
+            foreach (var (sid, ntok) in streamTokens)
+            {
+                double sc = ScoreName(tw, aw, ntok);
+                if (sc >= minScore)
+                {
+                    cands.Add((sc, idx, s, sid));
+                }
+            }
+        }
+
+        var bestForStream = new Dictionary<uint, List<double>>();
+        var bestForSong = new Dictionary<int, List<double>>();
+        foreach (var (sc, k, _, sid) in cands)
+        {
+            if (!bestForStream.TryGetValue(sid, out var ls)) bestForStream[sid] = ls = [];
+            ls.Add(sc);
+            if (!bestForSong.TryGetValue(k, out var lk)) bestForSong[k] = lk = [];
+            lk.Add(sc);
+        }
+
+        var result = new Dictionary<uint, (string Title, string Artist, string Station)>();
+        var usedSong = new HashSet<int>();
+        foreach (var (sc, k, s, sid) in cands.OrderByDescending(c => c.Score))
+        {
+            if (result.ContainsKey(sid) || usedSong.Contains(k)) continue;
+            double maxOther = 0.0;
+            bool hasOther = false;
+            foreach (double x in bestForStream[sid])
+            {
+                if (x != sc && (!hasOther || x > maxOther)) { maxOther = x; hasOther = true; }
+            }
+            foreach (double x in bestForSong[k])
+            {
+                if (x != sc && (!hasOther || x > maxOther)) { maxOther = x; hasOther = true; }
+            }
+            if (hasOther && maxOther > sc - margin && maxOther >= minScore && sc < 0.97)
+            {
+                continue;
+            }
+            result[sid] = (DisplayTitle(s.Title), s.Artist, s.Station);
+            usedSong.Add(k);
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// Computes Ratcliff/Obershelp similarity ratio (0..1), equivalent to Python's difflib.SequenceMatcher.ratio().
     /// </summary>

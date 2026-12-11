@@ -26,7 +26,7 @@
         <!-- Clean Minimal Header Controls (all config moved to Settings dialog!) -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Content="{Binding Loc[radio_info_drawer]}" Command="{Binding ToggleInfoDrawerCommand}" />
-          <Button Content="⚙ Settings" Click="OnOpenSettingsClick" />
+          <Button Content="{Binding Loc[btn_settings]}" Click="OnOpenSettingsClick" />
         </StackPanel>
       </Grid>
     </Border>
@@ -41,7 +41,7 @@
                   FontFamily="Consolas,Monospace" Foreground="{StaticResource VcMutedBrush}"
                   ToolTip.Tip="Click to switch elapsed / remaining" VerticalAlignment="Center" />
           <Slider x:Name="SeekSlider" Grid.Column="2" Minimum="0" Maximum="{Binding SeekMaximum}" Value="{Binding SeekPosition}"
-                  VerticalAlignment="Center" />
+                  IsEnabled="{Binding CanSeekCurrentTrack}" VerticalAlignment="Center" />
           <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_volume]}" VerticalAlignment="Center" Margin="14,0,8,0"
                      Foreground="{StaticResource VcMutedBrush}" />
           <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Volume}" VerticalAlignment="Center" />
@@ -64,9 +64,10 @@
     <!-- Slide-in Metadata Drawer (Right) -->
     <Border DockPanel.Dock="Right" Classes="card" Width="320" Margin="12,0,0,0" IsVisible="{Binding IsInfoDrawerOpen}">
       <DockPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
           <TextBlock Text="Metadata &amp; Schedule" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource VcSunBrush}" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Content="✕" Command="{Binding ToggleInfoDrawerCommand}" Padding="8,4" />
+          <Button Grid.Column="1" Content="Copy JSON" Click="OnCopyDrawerJsonClick" Padding="8,4" Margin="0,0,6,0" />
+          <Button Grid.Column="2" Content="✕" Command="{Binding ToggleInfoDrawerCommand}" Padding="8,4" />
         </Grid>
 
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -145,6 +146,17 @@
 
           <!-- Hero Gradient Banner + Live EPG Card -->
           <DockPanel Grid.Column="2">
+            <!-- First-run Setup Banner (visible when no stations loaded yet) -->
+            <Border DockPanel.Dock="Top" Classes="card" Margin="0,0,0,12" IsVisible="{Binding NeedsSetup}">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="{Binding Loc[radio_setup_title]}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                  <TextBlock Text="Select audio.rpf to build the live radio station index directly (no Python required)." Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="accent" Content="Select audio.rpf…" Click="OnQuickPickRpfClick" VerticalAlignment="Center" Margin="12,0,0,0" />
+              </Grid>
+            </Border>
+
             <Border DockPanel.Dock="Top" Height="248" CornerRadius="16" Padding="26" Margin="0,0,0,14"
                     Background="{Binding BannerBackground}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1">
               <Grid ColumnDefinitions="184,*">
@@ -152,9 +164,17 @@
                   <Image Source="{Binding BannerLogo}" Stretch="UniformToFill" />
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" Margin="14,0,0,0">
-                  <Border Background="{StaticResource VcSunBrush}" CornerRadius="10" Padding="10,3" HorizontalAlignment="Left">
-                    <TextBlock Text="LIVE ON AIR" FontSize="11" FontWeight="Bold" Foreground="#15122A" />
-                  </Border>
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Border Background="{StaticResource VcSunBrush}" CornerRadius="10" Padding="10,3" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding LiveKindBadge}" FontSize="11" FontWeight="Bold" Foreground="#15122A" />
+                    </Border>
+                    <Button Command="{Binding PreviousStationCommand}" Padding="8,3" ToolTip.Tip="Previous station">
+                      <PathIcon Width="11" Height="11" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                    </Button>
+                    <Button Command="{Binding NextStationCommand}" Padding="8,3" ToolTip.Tip="Next station">
+                      <PathIcon Width="11" Height="11" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                    </Button>
+                  </StackPanel>
                   <TextBlock Text="{Binding NowPlayingTitle}" FontSize="28" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding NowPlayingArtist}" FontSize="18" Foreground="#E2E8F0" TextWrapping="Wrap" />
                   <TextBlock Text="{Binding NowPlayingMeta}" FontSize="13" Foreground="#CBD5E1" />
@@ -198,15 +218,18 @@
           <Border Grid.Column="2" Classes="card">
             <DockPanel>
               <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
-                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding OnDemandSearch}" Width="280" Margin="0,0,12,0" />
+                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding OnDemandSearch}" Width="250" Margin="0,0,4,0" />
+                <Button Content="✕" Command="{Binding ClearOnDemandSearchCommand}" Padding="8,5" Margin="0,0,10,0" ToolTip.Tip="Clear search" />
                 <CheckBox Content="{Binding Loc[radio_shuffle]}" IsChecked="{Binding ShuffleEnabled}" Margin="0,0,12,0" />
-                <CheckBox Content="{Binding Loc[radio_repeat]}" IsChecked="{Binding RepeatEnabled}" Margin="0,0,12,0" />
-                <Button Command="{Binding PreviousOnDemandTrackCommand}" Margin="0,0,6,0" ToolTip.Tip="Previous track" Padding="10,6">
+                <Button Content="{Binding RepeatModeLabel}" Command="{Binding CycleRepeatModeCommand}" Margin="0,0,12,0" Padding="10,5" />
+                <Button Command="{Binding PreviousOnDemandTrackCommand}" Margin="0,0,6,0" ToolTip.Tip="Previous track (Alt+Left)" Padding="10,6">
                   <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
                 </Button>
-                <Button Command="{Binding NextOnDemandTrackCommand}" ToolTip.Tip="Next track" Padding="10,6">
+                <Button Command="{Binding NextOnDemandTrackCommand}" ToolTip.Tip="Next track (Alt+Right)" Padding="10,6" Margin="0,0,12,0">
                   <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
                 </Button>
+                <TextBlock Text="{Binding OnDemandSummaryText}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" FontSize="12" Margin="0,0,12,0" />
+                <TextBlock Text="{Binding UpNextText}" VerticalAlignment="Center" Foreground="{StaticResource VcSunBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
               </WrapPanel>
 
               <DataGrid ItemsSource="{Binding OnDemandTracks}"
@@ -244,8 +267,15 @@
           <Border Grid.Column="2" Classes="card">
             <DockPanel>
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
+                <Button Command="{Binding PreviousPodcastEpisodeCommand}" ToolTip.Tip="Previous episode" Padding="10,6">
+                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                </Button>
                 <Button Content="-15 s" Command="{Binding PodcastJumpBackCommand}" />
                 <Button Content="+30 s" Command="{Binding PodcastJumpForwardCommand}" />
+                <Button Command="{Binding NextPodcastEpisodeCommand}" ToolTip.Tip="Next episode" Padding="10,6">
+                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                </Button>
+                <TextBlock Text="{Binding PodcastShowSummary}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" FontSize="12" Margin="10,0,0,0" />
               </StackPanel>
 
               <DataGrid ItemsSource="{Binding PodcastEpisodes}"
@@ -257,6 +287,7 @@
                 <DataGrid.Columns>
                   <DataGridTextColumn Header="" Binding="{Binding PlayingGlyph}" Width="Auto" MinWidth="28" />
                   <DataGridTextColumn Header="Episode" Binding="{Binding Title}" Width="*" MinWidth="220" />
+                  <DataGridTextColumn Header="Status" Binding="{Binding EpisodeStatus}" Width="Auto" MinWidth="120" />
                   <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" SortMemberPath="DurationSeconds" Width="Auto" MinWidth="85" />
                 </DataGrid.Columns>
               </DataGrid>
@@ -267,21 +298,42 @@
 
       <!-- Tab 4: Android Packs -->
       <TabItem Header="{Binding Loc[radio_tab_packs]}">
-        <Border Classes="card" Margin="0,10,0,0" MaxWidth="760" HorizontalAlignment="Left" VerticalAlignment="Top">
-          <StackPanel Spacing="12">
-            <TextBlock Text="Android Pack Exporter (AWCPACK1)" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
-            <TextBlock Text="Write .radiopak, .podpak, news.newspak, .playlistpak, and .scorepak files for AWC-Radio(next) on Android."
-                       Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="Auto,*,Auto">
-              <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,10,0" />
-              <TextBox Grid.Column="1" Text="{Binding PackOutputFolder}" Margin="0,0,8,0" />
-              <Button Grid.Column="2" Content="…" Click="OnPickPackFolderClick" Width="38" />
-            </Grid>
-            <StackPanel Orientation="Horizontal" Spacing="10">
-              <Button Classes="accent" Content="{Binding Loc[radio_export_packs]}" Command="{Binding ExportAndroidPacksCommand}" />
-              <Button Content="{Binding Loc[btn_cancel]}" Command="{Binding CancelWorkCommand}" IsEnabled="{Binding IsBusy}" />
+        <Border Classes="card" Margin="0,10,0,0">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
+              <TextBlock Text="Android Pack Exporter (AWCPACK1)" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
+              <TextBlock Text="Write .radiopak, .podpak, news.newspak, .playlistpak, and score_&lt;group&gt;.scorepak files for AWC-Radio(next) on Android."
+                         Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="Auto,*,Auto" MaxWidth="760" HorizontalAlignment="Left">
+                <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBox Grid.Column="1" Text="{Binding PackOutputFolder}" MinWidth="420" Margin="0,0,8,0" />
+                <Button Grid.Column="2" Content="…" Click="OnPickPackFolderClick" Width="38" />
+              </Grid>
+              <WrapPanel Orientation="Horizontal">
+                <Button Content="All" Command="{Binding SelectAllPacksCommand}" Margin="0,0,6,6" />
+                <Button Content="None" Command="{Binding SelectNoPacksCommand}" Margin="0,0,6,6" />
+                <Button Content="New &amp; changed" Command="{Binding SelectNewAndChangedPacksCommand}" Margin="0,0,14,6" />
+                <Button Classes="accent" Content="{Binding Loc[radio_export_packs]}" Command="{Binding ExportAndroidPacksCommand}" Margin="0,0,8,6" />
+                <Button Content="{Binding Loc[btn_cancel]}" Command="{Binding CancelWorkCommand}" IsEnabled="{Binding IsBusy}" Margin="0,0,0,6" />
+              </WrapPanel>
             </StackPanel>
-          </StackPanel>
+
+            <ListBox ItemsSource="{Binding AvailablePacks}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid ColumnDefinitions="Auto,2*,*">
+                    <CheckBox IsChecked="{Binding IsSelected}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding FileName}" FontSize="11" Foreground="{StaticResource VcMutedBrush}" FontFamily="Consolas,Monospace" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Text="{Binding SummaryText}" VerticalAlignment="Center" HorizontalAlignment="Right"
+                               FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
         </Border>
       </TabItem>
     </TabControl>

@@ -177,6 +177,48 @@ public sealed class SpeechFile
         }
     }
 
+    public void Extract(
+        IReadOnlyDictionary<int, (string OutputPath, IReadOnlyDictionary<string, string>? Tags)> targets,
+        Action<double>? progress = null,
+        bool applyHeadroom = true,
+        CancellationToken cancellationToken = default)
+    {
+        var writers = new Dictionary<int, OggOpusWriter>();
+        var files = new List<FileStream>();
+        var createdPaths = new List<string>();
+        try
+        {
+            foreach (var (idx, (outPath, tags)) in targets)
+            {
+                if (idx < 0 || idx >= Streams.Count) continue;
+                var streamInfo = Streams[idx];
+                short gainQ78 = applyHeadroom ? OggOpusWriter.HeadroomToOpusGain(streamInfo.Headroom) : (short)0;
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath) ?? ".");
+                var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                files.Add(fs);
+                createdPaths.Add(outPath);
+                writers[idx] = new OggOpusWriter(fs, streamInfo.Id, streamInfo.SampleRate, tags: tags, outputGain: gainQ78, leaveOpen: true);
+            }
+
+            Feed(writers, progress, cancellationToken);
+
+            foreach (var w in writers.Values)
+            {
+                w.Dispose();
+            }
+        }
+        catch
+        {
+            foreach (var fs in files) { try { fs.Dispose(); } catch { } }
+            foreach (var p in createdPaths) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
+            throw;
+        }
+        finally
+        {
+            foreach (var fs in files) { try { fs.Dispose(); } catch { } }
+        }
+    }
+
     public List<byte[]> ReadPackets(int streamIndex)
     {
         var packets = new List<byte[]>();
@@ -267,7 +309,7 @@ public sealed class SpeechFile
                 {
                     speech = new SpeechFile(archivePath, start + at, got - at, $"{baseName}_{number}_at_{start + at:X16}");
                 }
-                catch
+                catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or ArgumentException)
                 {
                     int next = at + 4;
                     if (next >= got) break;

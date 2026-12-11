@@ -21,6 +21,7 @@ public sealed class RpfArchiveInfo
 public sealed class RpfEntry
 {
     public string Kind { get; set; } = string.Empty; // "rpf", "awc", "zlib", "bk2"
+    [JsonIgnore] public string DetectedType => Rpf9Scanner.FileType(this);
     public long Offset { get; set; }
     public long Stored { get; set; }
     public long Size { get; set; }

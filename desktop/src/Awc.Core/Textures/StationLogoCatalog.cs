@@ -98,6 +98,55 @@ public static partial class StationLogoCatalog
         return string.Empty;
     }
 
+    public const int IconSize = 256;
+    public const string PoolFileName = "ttdb_ui.ttpf";
+    private static readonly HashSet<string> RoundBadges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Jack of Hearts",
+        "VYB",
+    };
+
+    public static string FindPool(string rpfPath)
+    {
+        if (string.IsNullOrWhiteSpace(rpfPath)) return string.Empty;
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(rpfPath));
+        if (string.IsNullOrEmpty(dir)) return string.Empty;
+        string p = Path.Combine(dir, PoolFileName);
+        return File.Exists(p) ? p : string.Empty;
+    }
+
+    private static int ReadPngWidth(string path)
+    {
+        try
+        {
+            Span<byte> head = stackalloc byte[24];
+            using var fs = File.OpenRead(path);
+            if (fs.Read(head) < 24) return 0;
+            return head[1] == (byte)'P' && head[2] == (byte)'N' && head[3] == (byte)'G'
+                ? BinaryPrimitives.ReadInt32BigEndian(head[16..20])
+                : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public static List<string> MissingStations(AppPaths? paths = null)
+    {
+        paths ??= AppPaths.Default;
+        var missing = new List<string>();
+        foreach (string station in StationKeys.Keys)
+        {
+            string p = Path.Combine(paths.IconsDir, Slug(station) + ".png");
+            if (!File.Exists(p) || ReadPngWidth(p) < IconSize)
+            {
+                missing.Add(station);
+            }
+        }
+        return missing;
+    }
+
     public static int ExtractMissingLogos(string ttpfPath, AppPaths? paths = null, Action<double>? progress = null)
     {
         paths ??= AppPaths.Default;
@@ -107,7 +156,13 @@ public static partial class StationLogoCatalog
         }
 
         Directory.CreateDirectory(paths.IconsDir);
-        var todo = StationKeys.Where(kv => !File.Exists(Path.Combine(paths.IconsDir, Slug(kv.Key) + ".png"))).ToList();
+        var todo = StationKeys
+            .Where(kv =>
+            {
+                string p = Path.Combine(paths.IconsDir, Slug(kv.Key) + ".png");
+                return !File.Exists(p) || ReadPngWidth(p) < IconSize;
+            })
+            .ToList();
         if (todo.Count == 0)
         {
             return 0;
@@ -123,8 +178,21 @@ public static partial class StationLogoCatalog
                 var logo = pool.DecodeLogo(key);
                 if (logo is not null)
                 {
+                    int w = logo.Width;
+                    int h = logo.Height;
+                    byte[] pixels = logo.RgbaPixels;
+                    if (RoundBadges.Contains(station))
+                    {
+                        pixels = SquareRoundBadge(pixels, w, h);
+                    }
+                    if (w != IconSize || h != IconSize)
+                    {
+                        pixels = ResizeBilinear(pixels, w, h, IconSize, IconSize);
+                        w = IconSize;
+                        h = IconSize;
+                    }
                     string dst = Path.Combine(paths.IconsDir, Slug(station) + ".png");
-                    WritePngRgba(dst, logo.Width, logo.Height, logo.RgbaPixels);
+                    WritePngRgba(dst, w, h, pixels);
                     written++;
                 }
             }
@@ -136,6 +204,79 @@ public static partial class StationLogoCatalog
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// Port of <c>awc_icons._squared</c>: composites a round badge onto a solid square of its edge color
+    /// with a soft radial alpha transition (matching Jack of Hearts &amp; VYB).
+    /// </summary>
+    private static byte[] SquareRoundBadge(byte[] rgba, int w, int h)
+    {
+        int sx = w / 2;
+        int sy = Math.Clamp(h * 9 / 100, 0, h - 1);
+        int sIdx = (sy * w + sx) * 4;
+        byte bgR = rgba[sIdx], bgG = rgba[sIdx + 1], bgB = rgba[sIdx + 2];
+
+        double cx = (w - 1) * 0.5;
+        double cy = (h - 1) * 0.5;
+        double rx = w * 0.44;
+        double ry = h * 0.44;
+        double feather = 0.06;
+
+        var dst = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+        {
+            double dy = (y - cy) / ry;
+            for (int x = 0; x < w; x++)
+            {
+                double dx = (x - cx) / rx;
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                double alpha = d <= 1.0 - feather ? 1.0
+                    : d >= 1.0 + feather ? 0.0
+                    : 0.5 * (1.0 - (d - 1.0) / feather);
+
+                int idx = (y * w + x) * 4;
+                dst[idx] = (byte)Math.Clamp(Math.Round(rgba[idx] * alpha + bgR * (1.0 - alpha)), 0, 255);
+                dst[idx + 1] = (byte)Math.Clamp(Math.Round(rgba[idx + 1] * alpha + bgG * (1.0 - alpha)), 0, 255);
+                dst[idx + 2] = (byte)Math.Clamp(Math.Round(rgba[idx + 2] * alpha + bgB * (1.0 - alpha)), 0, 255);
+                dst[idx + 3] = 255;
+            }
+        }
+        return dst;
+    }
+
+    private static byte[] ResizeBilinear(byte[] src, int sw, int sh, int dw, int dh)
+    {
+        var dst = new byte[dw * dh * 4];
+        double xRatio = sw / (double)dw;
+        double yRatio = sh / (double)dh;
+        for (int y = 0; y < dh; y++)
+        {
+            double sy = (y + 0.5) * yRatio - 0.5;
+            int y0 = Math.Clamp((int)Math.Floor(sy), 0, sh - 1);
+            int y1 = Math.Clamp(y0 + 1, 0, sh - 1);
+            double fy = Math.Clamp(sy - y0, 0.0, 1.0);
+            for (int x = 0; x < dw; x++)
+            {
+                double sx = (x + 0.5) * xRatio - 0.5;
+                int x0 = Math.Clamp((int)Math.Floor(sx), 0, sw - 1);
+                int x1 = Math.Clamp(x0 + 1, 0, sw - 1);
+                double fx = Math.Clamp(sx - x0, 0.0, 1.0);
+
+                int i00 = (y0 * sw + x0) * 4;
+                int i10 = (y0 * sw + x1) * 4;
+                int i01 = (y1 * sw + x0) * 4;
+                int i11 = (y1 * sw + x1) * 4;
+                int o = (y * dw + x) * 4;
+                for (int c = 0; c < 4; c++)
+                {
+                    double top = src[i00 + c] * (1.0 - fx) + src[i10 + c] * fx;
+                    double bot = src[i01 + c] * (1.0 - fx) + src[i11 + c] * fx;
+                    dst[o + c] = (byte)Math.Clamp(Math.Round(top * (1.0 - fy) + bot * fy), 0, 255);
+                }
+            }
+        }
+        return dst;
     }
 
     /// <summary>

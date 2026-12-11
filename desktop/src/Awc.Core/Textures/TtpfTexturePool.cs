@@ -326,9 +326,16 @@ public sealed class TtpfTexturePool : IDisposable
 
     private void ReadBytes(long offset, Span<byte> destination)
     {
-        for (int i = 0; i < destination.Length; i++)
+        if (destination.Length == 0) return;
+        byte[] tmp = System.Buffers.ArrayPool<byte>.Shared.Rent(destination.Length);
+        try
         {
-            destination[i] = _view.ReadByte(offset + i);
+            _view.ReadArray(offset, tmp, 0, destination.Length);
+            tmp.AsSpan(0, destination.Length).CopyTo(destination);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(tmp);
         }
     }
 

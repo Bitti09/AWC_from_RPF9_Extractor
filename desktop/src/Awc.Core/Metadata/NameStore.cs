@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Awc.Core.Hashing;
+using Awc.Core.Storage;
 
 namespace Awc.Core.Metadata;
 
@@ -57,11 +58,29 @@ public sealed partial class NameStore
         Load();
     }
 
-    public static string AppDataDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AWC-Tool");
+    public static string AppDataDirectory => AppPaths.Default.NamesDir;
 
-    public static string DefaultPath() => Path.Combine(AppDataDirectory, "track_names.json");
-    public static string StationsPath() => Path.Combine(AppDataDirectory, "stations.json");
+    public static string DefaultPath()
+    {
+        string next = AppPaths.Default.TrackNamesFile;
+        if (File.Exists(next)) return next;
+        string legacy = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "AWC-Tool",
+            "track_names.json");
+        return File.Exists(legacy) ? legacy : next;
+    }
+
+    public static string StationsPath()
+    {
+        string next = AppPaths.Default.StationsFile;
+        if (File.Exists(next)) return next;
+        string legacy = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "AWC-Tool",
+            "stations.json");
+        return File.Exists(legacy) ? legacy : next;
+    }
 
     public static string Key(uint sid) => $"{sid:X8}";
 
@@ -305,6 +324,80 @@ public sealed partial class NameStore
         return path;
     }
 
+    /// <summary>
+    /// Writes a round-trip editable semicolon-delimited CSV template matching Python <c>NameStore.write_template</c>.
+    /// </summary>
+    public void WriteTemplate(string path, IEnumerable<(uint Id, string AwcName, string GroupName)> streams)
+    {
+        var sb = new StringBuilder();
+        sb.Append("id;title;artist;station;awc;group\r\n");
+        var seen = new HashSet<uint>();
+        foreach (var (id, awcName, groupName) in streams)
+        {
+            if (!seen.Add(id)) continue;
+            var rec = Get(id);
+            sb.Append(CsvEscape(Key(id), ';')).Append(';')
+              .Append(CsvEscape(rec?.Title ?? string.Empty, ';')).Append(';')
+              .Append(CsvEscape(rec?.Artist ?? string.Empty, ';')).Append(';')
+              .Append(CsvEscape(rec?.Station ?? string.Empty, ';')).Append(';')
+              .Append(CsvEscape(awcName, ';')).Append(';')
+              .Append(CsvEscape(groupName, ';')).Append("\r\n");
+        }
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+    }
+
+    private static string CsvEscape(string val, char delim)
+    {
+        if (val.Contains(delim) || val.Contains('"') || val.Contains('\n') || val.Contains('\r'))
+            return "\"" + val.Replace("\"", "\"\"") + "\"";
+        return val;
+    }
+
+    private static string[] SplitCsvLine(string line, char delim)
+    {
+        var cells = new List<string>();
+        var cur = new StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inQuotes)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        cur.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    cur.Append(c);
+                }
+            }
+            else if (c == '"' && cur.Length == 0)
+            {
+                inQuotes = true;
+            }
+            else if (c == delim)
+            {
+                cells.Add(cur.ToString());
+                cur.Clear();
+            }
+            else
+            {
+                cur.Append(c);
+            }
+        }
+        cells.Add(cur.ToString());
+        return cells.ToArray();
+    }
+
     private static List<(uint? Sid, string? NameKey, TrackRecord Rec)> ParseJsonEntries(string text)
     {
         var result = new List<(uint?, string?, TrackRecord)>();
@@ -358,7 +451,7 @@ public sealed partial class NameStore
 
         string first = lines[0];
         char delim = new[] { ',', ';', '\t', '|' }.MaxBy(c => first.Count(ch => ch == c));
-        var head = first.Split(delim).Select(h => h.Trim().Trim('"').ToLowerInvariant()).ToArray();
+        var head = SplitCsvLine(first, delim).Select(h => h.Trim().Trim('"').ToLowerInvariant()).ToArray();
         var knownHeaders = new HashSet<string> { "id", "hash", "name", "key", "title", "artist", "station", "album", "text", "bank" };
         var result = new List<(uint?, string?, TrackRecord)>();
 
@@ -381,7 +474,7 @@ public sealed partial class NameStore
 
             foreach (string line in lines.Skip(1))
             {
-                var row = line.Split(delim);
+                var row = SplitCsvLine(line, delim);
                 uint? sid = ParseId(Cell(row, "id", "hash"));
                 string rawText = Cell(row, "text");
                 string rawBank = Cell(row, "bank");

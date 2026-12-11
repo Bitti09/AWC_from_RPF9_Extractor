@@ -40,12 +40,15 @@ public sealed partial class TrackRowItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(PlayingGlyph))]
     private bool _isNowPlaying;
 
+    [ObservableProperty] private string _episodeStatus = string.Empty;
+
     public string PlayingGlyph => IsNowPlaying ? "▶" : string.Empty;
 
-    public TrackRowItem(RadioTrackEntry track, bool isNowPlaying = false)
+    public TrackRowItem(RadioTrackEntry track, bool isNowPlaying = false, string episodeStatus = "")
     {
         Track = track;
         _isNowPlaying = isNowPlaying;
+        _episodeStatus = episodeStatus;
     }
 }
 
@@ -77,8 +80,14 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _clockTimer;
     private CancellationTokenSource? _workCts;
     private RadioStationSchedule? _activeSchedule;
+    private enum ActivePlaybackMode { None, LiveRadio, OnDemand, Podcast }
+
+    private ActivePlaybackMode _activeMode = ActivePlaybackMode.None;
     private RadioTrackEntry? _activePodcastEpisode;
+    private string _activePodcastShowName = string.Empty;
+    private DateTimeOffset _lastPodcastAutoSaveUtc = DateTimeOffset.MinValue;
     private string _currentLiveTrackKey = string.Empty;
+    private double _currentLiveDurationSeconds = 1.0;
 
     public LocalizationProxy Loc => LocalizationProxy.Instance;
 
@@ -92,6 +101,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     public ObservableCollection<MetadataRow> DrawerMixingRows { get; } = [];
     public ObservableCollection<MetadataRow> DebugPipelineRows { get; } = [];
     public ObservableCollection<DeviceSupportedFormatInfo> DebugSupportedFormats { get; } = [];
+    public ObservableCollection<SelectablePackItem> AvailablePacks { get; } = [];
 
     public IReadOnlyList<string> Languages { get; } = ["en", "de"];
     public IReadOnlyList<double> CrossfadeOptions { get; } = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12];
@@ -130,7 +140,10 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _nowPlayingTitle = "Select a station";
     [ObservableProperty] private string _nowPlayingArtist = string.Empty;
     [ObservableProperty] private string _nowPlayingMeta = string.Empty;
+    [ObservableProperty] private string _liveKindBadge = "LIVE ON AIR";
+    [ObservableProperty] private string _upNextText = string.Empty;
     [ObservableProperty] private string _utcClockDisplay = string.Empty;
+    [ObservableProperty] private bool _canSeekCurrentTrack = true;
 
     // 5 Content switches, Crossfade, DJ over songs
     [ObservableProperty] private bool _contentAdverts;
@@ -151,13 +164,17 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private OnDemandPlaylist? _selectedPlaylist;
     [ObservableProperty] private TrackRowItem? _selectedOnDemandTrack;
     [ObservableProperty] private string _onDemandSearch = string.Empty;
+    [ObservableProperty] private string _onDemandSummaryText = string.Empty;
     [ObservableProperty] private bool _showStationColumn = true;
     [ObservableProperty] private bool _shuffleEnabled;
     [ObservableProperty] private bool _repeatEnabled;
+    [ObservableProperty] private string _repeatModeLabel = "Repeat: Off";
 
     // Podcasts
     [ObservableProperty] private PodcastDefinition? _selectedPodcast;
     [ObservableProperty] private TrackRowItem? _selectedPodcastEpisode;
+    [ObservableProperty] private string _podcastShowSummary = string.Empty;
+    public bool NeedsSetup => Stations.Count == 0;
 
     // Android Pack Exporter
     [ObservableProperty] private string _packOutputFolder = string.Empty;
@@ -194,7 +211,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         LegacyDataMigrator.RunIfNeeded(_paths);
 
         _settings = NextJson.LoadOrDefault(_paths.RadioSettingsFile, () => new RadioSettingsDto());
-        _podcastStore = new PodcastPositionStore(_settings.PodcastPositions);
+        _podcastStore = new PodcastPositionStore(_settings.PodcastPositions, _settings.PodcastHeard, _settings.PodcastLastEpisode);
 
         _rpfPath = _settings.RpfPath;
         _ttpfPath = _settings.TtpfPath;
@@ -214,11 +231,26 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         _shuffleEnabled = _settings.ShuffleEnabled;
         _repeatEnabled = _settings.RepeatEnabled;
         _musicQueue.Shuffle = _shuffleEnabled;
-        _musicQueue.Repeat = _repeatEnabled;
+        _musicQueue.RepeatMode = _settings.RepeatMode switch
+        {
+            "one" => RepeatMode.One,
+            "all" => RepeatMode.All,
+            _ => _repeatEnabled ? RepeatMode.All : RepeatMode.Off,
+        };
+        _repeatModeLabel = FormatRepeatLabel(_musicQueue.RepeatMode);
+        _verboseLogging = _settings.VerboseLogging;
+        _timeDisplayMode = _settings.TimeDisplayMode switch
+        {
+            "remaining" => TimeDisplayMode.RemainingOverTotal,
+            "elapsedOnly" => TimeDisplayMode.ElapsedOnly,
+            _ => TimeDisplayMode.ElapsedOverTotal,
+        };
         _volume = _settings.Volume;
         _audioHost.Volume = (float)_volume;
         LoadAudioDevices();
-        _packOutputFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AWC-Radio-Packs");
+        _packOutputFolder = !string.IsNullOrWhiteSpace(_settings.PackOutputFolder)
+            ? _settings.PackOutputFolder
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AWC-Radio-Packs");
 
         _audioHost.PlaybackEnded += (_, _) => Dispatcher.UIThread.Post(OnAudioTrackEnded);
 
@@ -305,12 +337,66 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         SaveSettings();
     }
 
+    partial void OnRpfPathChanged(string value)
+    {
+        if (_settings.RpfPath != value)
+        {
+            _settings.RpfPath = value;
+            SaveSettings();
+        }
+    }
+
+    partial void OnTtpfPathChanged(string value)
+    {
+        if (_settings.TtpfPath != value)
+        {
+            _settings.TtpfPath = value;
+            SaveSettings();
+        }
+    }
+
+    partial void OnPackOutputFolderChanged(string value)
+    {
+        _settings.PackOutputFolder = value;
+        SaveSettings();
+        RefreshAvailablePacks();
+    }
+
     partial void OnRepeatEnabledChanged(bool value)
     {
-        _musicQueue.Repeat = value;
+        _musicQueue.RepeatMode = value ? RepeatMode.All : RepeatMode.Off;
+        RepeatModeLabel = FormatRepeatLabel(_musicQueue.RepeatMode);
         _settings.RepeatEnabled = value;
+        _settings.RepeatMode = value ? "all" : "off";
         SaveSettings();
     }
+
+    [RelayCommand]
+    private void CycleRepeatMode()
+    {
+        _musicQueue.RepeatMode = _musicQueue.RepeatMode switch
+        {
+            RepeatMode.Off => RepeatMode.All,
+            RepeatMode.All => RepeatMode.One,
+            _ => RepeatMode.Off,
+        };
+        RepeatModeLabel = FormatRepeatLabel(_musicQueue.RepeatMode);
+        _settings.RepeatEnabled = _musicQueue.RepeatMode != RepeatMode.Off;
+        _settings.RepeatMode = _musicQueue.RepeatMode switch
+        {
+            RepeatMode.One => "one",
+            RepeatMode.All => "all",
+            _ => "off",
+        };
+        SaveSettings();
+    }
+
+    private static string FormatRepeatLabel(RepeatMode mode) => mode switch
+    {
+        RepeatMode.All => "Repeat: All",
+        RepeatMode.One => "Repeat: One",
+        _ => "Repeat: Off",
+    };
 
     partial void OnSelectedStationChanged(StationListItem? value)
     {
@@ -350,13 +436,27 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
     partial void OnOnDemandSearchChanged(string value) => RefreshOnDemandTracks();
 
+    [RelayCommand]
+    private void ClearOnDemandSearch() => OnDemandSearch = string.Empty;
+
     partial void OnSelectedPodcastChanged(PodcastDefinition? value)
     {
         PodcastEpisodes.Clear();
-        if (value is null) return;
+        if (value is null)
+        {
+            PodcastShowSummary = string.Empty;
+            return;
+        }
         foreach (var ep in value.Episodes)
         {
-            PodcastEpisodes.Add(new TrackRowItem(ep, ep.Key == _activePlayingKey));
+            PodcastEpisodes.Add(new TrackRowItem(ep, ep.Key == _activePlayingKey, _podcastStore.FormatEpisodeStatus(ep)));
+        }
+        int totalMin = (int)Math.Round(value.Episodes.Sum(e => e.DurationSeconds) / 60.0);
+        PodcastShowSummary = $"{value.Episodes.Count} episodes · {totalMin} min";
+        var resumeEp = _podcastStore.PickResumeEpisode(value);
+        if (resumeEp is not null)
+        {
+            SelectedPodcastEpisode = PodcastEpisodes.FirstOrDefault(r => r.Track.Key == resumeEp.Key);
         }
     }
 
@@ -369,7 +469,14 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             TimeDisplayMode.RemainingOverTotal => TimeDisplayMode.ElapsedOnly,
             _ => TimeDisplayMode.ElapsedOverTotal,
         };
-        UpdateTimeDisplay(_audioHost.HasTrack ? _audioHost.PositionSeconds : SeekPosition, _audioHost.HasTrack ? _audioHost.DurationSeconds : SeekMaximum);
+        _settings.TimeDisplayMode = _timeDisplayMode switch
+        {
+            TimeDisplayMode.RemainingOverTotal => "remaining",
+            TimeDisplayMode.ElapsedOnly => "elapsedOnly",
+            _ => "elapsed",
+        };
+        SaveSettings();
+        UpdateTimeDisplay(SeekPosition, SeekMaximum);
     }
 
     [RelayCommand]
@@ -450,16 +557,21 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void PersistCurrentPodcastPosition()
+    {
+        if (_activePodcastEpisode is not null && _activeMode == ActivePlaybackMode.Podcast && _audioHost.HasTrack)
+        {
+            _podcastStore.SetPosition(_activePodcastEpisode, _audioHost.PositionSeconds, _activePodcastShowName);
+            _podcastStore.SaveTo(_settings, _paths);
+        }
+    }
+
     [RelayCommand]
     private void TogglePlayPause()
     {
         if (IsPlaying)
         {
-            if (_activePodcastEpisode is not null)
-            {
-                _podcastStore.SetPosition(_activePodcastEpisode, _audioHost.PositionSeconds);
-                _podcastStore.SaveTo(_settings, _paths);
-            }
+            PersistCurrentPodcastPosition();
             _audioHost.Pause();
             IsPlaying = false;
             StatusText = I18n.Tr("st_paused");
@@ -471,7 +583,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             // Live Radio always resumes live at the current UTC programme position
             TuneLiveStation(playAudio: true);
         }
-        else if (_audioHost.IsPaused)
+        else if (_audioHost.IsPaused && ((SelectedTabIndex == 1 && _activeMode == ActivePlaybackMode.OnDemand) || (SelectedTabIndex == 2 && _activeMode == ActivePlaybackMode.Podcast)))
         {
             _audioHost.Resume();
             IsPlaying = true;
@@ -487,6 +599,12 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         }
     }
 
+    [RelayCommand]
+    private void PreviousStation() => StepStation(-1);
+
+    [RelayCommand]
+    private void NextStation() => StepStation(1);
+
     public void StepStation(int delta)
     {
         if (Stations.Count == 0) return;
@@ -497,40 +615,101 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
     public void PlayOnDemandTrack(RadioTrackEntry track)
     {
+        PersistCurrentPodcastPosition();
         _activePodcastEpisode = null;
+        _activeMode = ActivePlaybackMode.OnDemand;
+        CanSeekCurrentTrack = true;
         var entries = OnDemandTracks.Select(r => r.Track).ToList();
         int idx = entries.IndexOf(track);
         _musicQueue.SetQueue(entries, Math.Max(0, idx));
+        var nextUp = _musicQueue.PeekNext();
+        UpNextText = nextUp is not null ? $"Up next: {nextUp.Artist} — {nextUp.Title}" : string.Empty;
         PlayTrackDirectly(track, startSeconds: 0.0, isSpeech: false, fadeIn: null, fadeOut: null);
     }
 
     [RelayCommand]
-    private void NextOnDemandTrack()
+    private void NextOnDemandTrack() => AdvanceOnDemandTrack(manual: true);
+
+    private void AdvanceOnDemandTrack(bool manual)
     {
-        var next = _musicQueue.Next();
+        var next = _musicQueue.Next(manual);
         if (next is not null)
         {
+            _activeMode = ActivePlaybackMode.OnDemand;
+            CanSeekCurrentTrack = true;
             SelectedOnDemandTrack = OnDemandTracks.FirstOrDefault(r => r.Track.Key == next.Key);
+            var up = _musicQueue.PeekNext();
+            UpNextText = up is not null ? $"Up next: {up.Artist} — {up.Title}" : string.Empty;
             PlayTrackDirectly(next, 0.0, false, null, null);
+        }
+        else
+        {
+            IsPlaying = false;
         }
     }
 
     [RelayCommand]
     private void PreviousOnDemandTrack()
     {
+        // Match Python awc_radio_music.py:285-287: restart current track if > 3s into playback
+        if (_activeMode == ActivePlaybackMode.OnDemand && _audioHost.HasTrack && _audioHost.PositionSeconds > 3.0)
+        {
+            SeekTo(0.0);
+            return;
+        }
+
         var prev = _musicQueue.Previous();
         if (prev is not null)
         {
+            _activeMode = ActivePlaybackMode.OnDemand;
+            CanSeekCurrentTrack = true;
             SelectedOnDemandTrack = OnDemandTracks.FirstOrDefault(r => r.Track.Key == prev.Key);
+            var up = _musicQueue.PeekNext();
+            UpNextText = up is not null ? $"Up next: {up.Artist} — {up.Title}" : string.Empty;
             PlayTrackDirectly(prev, 0.0, false, null, null);
         }
     }
 
     public void PlayPodcastEpisode(RadioTrackEntry episode)
     {
+        PersistCurrentPodcastPosition();
         _activePodcastEpisode = episode;
+        _activePodcastShowName = SelectedPodcast?.Name ?? string.Empty;
+        _activeMode = ActivePlaybackMode.Podcast;
+        CanSeekCurrentTrack = true;
+        _lastPodcastAutoSaveUtc = DateTimeOffset.UtcNow;
         double resume = _podcastStore.GetResumePosition(episode);
         PlayTrackDirectly(episode, resume, isSpeech: true, fadeIn: null, fadeOut: null);
+    }
+
+    [RelayCommand]
+    private void PreviousPodcastEpisode()
+    {
+        if (SelectedPodcast is null || SelectedPodcast.Episodes.Count == 0) return;
+        int idx = _activePodcastEpisode is not null
+            ? SelectedPodcast.Episodes.FindIndex(e => e.Key == _activePodcastEpisode.Key)
+            : (SelectedPodcastEpisode is not null ? PodcastEpisodes.IndexOf(SelectedPodcastEpisode) : 0);
+        if (idx > 0)
+        {
+            var ep = SelectedPodcast.Episodes[idx - 1];
+            SelectedPodcastEpisode = PodcastEpisodes.FirstOrDefault(r => r.Track.Key == ep.Key);
+            PlayPodcastEpisode(ep);
+        }
+    }
+
+    [RelayCommand]
+    private void NextPodcastEpisode()
+    {
+        if (SelectedPodcast is null || SelectedPodcast.Episodes.Count == 0) return;
+        int idx = _activePodcastEpisode is not null
+            ? SelectedPodcast.Episodes.FindIndex(e => e.Key == _activePodcastEpisode.Key)
+            : (SelectedPodcastEpisode is not null ? PodcastEpisodes.IndexOf(SelectedPodcastEpisode) : -1);
+        if (idx >= 0 && idx + 1 < SelectedPodcast.Episodes.Count)
+        {
+            var ep = SelectedPodcast.Episodes[idx + 1];
+            SelectedPodcastEpisode = PodcastEpisodes.FirstOrDefault(r => r.Track.Key == ep.Key);
+            PlayPodcastEpisode(ep);
+        }
     }
 
     [RelayCommand]
@@ -541,11 +720,40 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
     public void SeekTo(double seconds)
     {
+        if (!CanSeekCurrentTrack) return;
         _audioHost.Seek(seconds);
-        if (_activePodcastEpisode is not null)
+        if (_activePodcastEpisode is not null && _activeMode == ActivePlaybackMode.Podcast)
         {
-            _podcastStore.SetPosition(_activePodcastEpisode, seconds);
+            _podcastStore.SetPosition(_activePodcastEpisode, seconds, _activePodcastShowName);
             _podcastStore.SaveTo(_settings, _paths);
+        }
+    }
+
+    [RelayCommand]
+    private void SelectAllPacks()
+    {
+        foreach (var p in AvailablePacks) p.IsSelected = true;
+    }
+
+    [RelayCommand]
+    private void SelectNoPacks()
+    {
+        foreach (var p in AvailablePacks) p.IsSelected = false;
+    }
+
+    [RelayCommand]
+    private void SelectNewAndChangedPacks()
+    {
+        foreach (var p in AvailablePacks) p.IsSelected = !p.Status.Equals("up to date", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RefreshAvailablePacks()
+    {
+        AvailablePacks.Clear();
+        var scoreCache = Awc.Core.Score.ScoreEngine.LoadCache(_paths);
+        foreach (var desc in AndroidPackExporter.InspectPacks(_radioIndex, scoreCache, PackOutputFolder))
+        {
+            AvailablePacks.Add(new SelectablePackItem(desc, !desc.Status.Equals("up to date", StringComparison.OrdinalIgnoreCase)));
         }
     }
 
@@ -554,6 +762,15 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy || string.IsNullOrWhiteSpace(PackOutputFolder))
         {
+            return;
+        }
+
+        var selectedIds = AvailablePacks.Count > 0
+            ? AvailablePacks.Where(p => p.IsSelected).Select(p => p.Id).ToHashSet(StringComparer.Ordinal)
+            : null;
+        if (selectedIds is { Count: 0 })
+        {
+            StatusText = "Select at least one pack to export.";
             return;
         }
 
@@ -579,8 +796,10 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                         ProgressValue = p;
                         StatusText = msg;
                     }),
-                    ct), ct);
+                    ct,
+                    selectedIds), ct);
 
+            RefreshAvailablePacks();
             StatusText = $"Exported {written} Android pack(s) to {PackOutputFolder}.";
             CrashLogger.LogInfo(StatusText);
         }
@@ -617,11 +836,17 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         var activeSeg = RadioStationSchedule.GetSegmentAt(item.Track, offset);
         NowPlayingTitle = activeSeg?.Title ?? (string.IsNullOrWhiteSpace(item.Track.Title) ? item.Track.Key : item.Track.Title);
         NowPlayingArtist = activeSeg?.Artist ?? item.Track.Artist;
+        LiveKindBadge = item.Kind.ToUpperInvariant() switch
+        {
+            "AD" => "ADVERT",
+            var k => k,
+        };
+        _currentLiveDurationSeconds = Math.Max(1.0, item.OnAirSeconds);
         var voices = _activeSchedule.GetVoices(item);
         var talkOver = _activeSchedule.GetTalkOverSpans(item);
         var bedTrack = _activeSchedule.GetMusicBed(item);
 
-        NowPlayingMeta = $"{SelectedStation?.Name}  •  {item.Kind.ToUpperInvariant()}  •  Cue {item.Track.CueInSeconds:F2}s";
+        NowPlayingMeta = $"{SelectedStation?.Name}  •  {LiveKindBadge}  •  Cue {item.Track.CueInSeconds:F2}s";
         UpdateMetadataDrawer(item, voices, talkOver, bedTrack);
 
         if (!playAudio)
@@ -650,7 +875,10 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             }
             return;
         }
+        PersistCurrentPodcastPosition();
         _activePodcastEpisode = null;
+        _activeMode = ActivePlaybackMode.LiveRadio;
+        CanSeekCurrentTrack = false;
         _currentLiveTrackKey = item.Track.Key;
 
         FadeSpec? fi = item.FadeIn is { } f1 ? new FadeSpec(f1.StartSeconds, f1.DurationSeconds, f1.CurveShape) : null;
@@ -676,12 +904,31 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         double gainDb = -item.Track.Headroom / 100.0;
         DrawerMixingRows.Clear();
         DrawerMixingRows.Add(new MetadataRow("STREAM ID", $"0x{item.Track.StreamId:X8}", IsMonospace: true));
+        DrawerMixingRows.Add(new MetadataRow("BASE OFFSET", $"0x{item.Track.BaseOffset:X}", IsMonospace: true));
         DrawerMixingRows.Add(new MetadataRow("HEADROOM", $"{item.Track.Headroom} cB ({gainDb:+0.00;-0.00;0.00} dB)", IsMonospace: true));
         DrawerMixingRows.Add(new MetadataRow("CUE-IN", $"{item.Track.CueInSeconds:F2} s", IsMonospace: true));
+        if (item.FadeIn is { } fi)
+            DrawerMixingRows.Add(new MetadataRow("FADE IN", $"{fi.DurationSeconds:F2}s @ {fi.StartSeconds:F2}s", IsMonospace: true));
+        if (item.FadeOut is { } fo)
+            DrawerMixingRows.Add(new MetadataRow("FADE OUT", $"{fo.DurationSeconds:F2}s @ {fo.StartSeconds:F2}s", IsMonospace: true));
+        DrawerMixingRows.Add(new MetadataRow("LIVE WINDOW", $"{DateTimeOffset.FromUnixTimeSeconds((long)item.UnixStartSeconds).ToLocalTime():HH:mm:ss} → {DateTimeOffset.FromUnixTimeSeconds((long)(item.UnixStartSeconds + item.OnAirSeconds)).ToLocalTime():HH:mm:ss}", IsMonospace: true));
         DrawerMixingRows.Add(new MetadataRow("DJ OVERLAYS", voices.Count > 0 ? $"{voices.Count} scheduled" : "None"));
         DrawerMixingRows.Add(new MetadataRow("TALK-OVER DUCK", talkOver.Count > 0 ? $"{talkOver.Count} span(s)" : "None"));
         DrawerMixingRows.Add(new MetadataRow("MUSIC BED", bedTrack is not null ? (string.IsNullOrWhiteSpace(bedTrack.Title) ? bedTrack.Key : bedTrack.Title) : "None"));
+        if (item.Track.Chapters.Count > 0)
+            DrawerMixingRows.Add(new MetadataRow("CUES / CHAPTERS", $"{item.Track.Chapters.Count} markers"));
         DrawerArchivePath = RpfPath;
+    }
+
+    public string BuildDrawerJson()
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["track"] = DrawerTrackRows.ToDictionary(r => r.Label, r => r.Value),
+            ["mixing"] = DrawerMixingRows.ToDictionary(r => r.Label, r => r.Value),
+            ["archive"] = DrawerArchivePath,
+        };
+        return System.Text.Json.JsonSerializer.Serialize(payload, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
     }
 
     private void UpdateMetadataDrawerForTrack(RadioTrackEntry track, string modeLabel)
@@ -726,11 +973,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         {
             var (mixed, realHeadroom) = await Task.Run(() =>
             {
-                long? sliceLen = item.Track.Length > 0 ? item.Track.Length : null;
-                var awc = new AwcFile(rpf, item.Track.BaseOffset, sliceLen);
-                short hr = item.Track.StreamIndex < awc.Streams.Count ? awc.Streams[item.Track.StreamIndex].Headroom : (short)0;
-                var pkt = new AwcStreamOpusPacketSource(awc, item.Track.StreamIndex, applyHeadroom: useHeadroom);
-                var opus = new AwcOpusDataProvider(pkt, ownsSource: true);
+                var (opus, hr) = CreateTrackAudioProvider(rpf, item.Track, useHeadroom);
 
                 AwcOpusDataProvider? bedProvider = null;
                 if (bedTrack is not null)
@@ -805,6 +1048,45 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private void PlayTrackDirectly(RadioTrackEntry track, double startSeconds, bool isSpeech, FadeSpec? fadeIn, FadeSpec? fadeOut) =>
         _ = PlayTrackDirectlyAsync(track, startSeconds, isSpeech, fadeIn, fadeOut);
 
+    private static (SoundFlow.Interfaces.ISoundDataProvider Provider, short Headroom) CreateTrackAudioProvider(
+        string rpfPath,
+        RadioTrackEntry track,
+        bool useHeadroom)
+    {
+        if (track.Parts.Count > 1)
+        {
+            var segs = new List<BranchSegment>(track.Parts.Count);
+            short firstHr = 0;
+            for (int i = 0; i < track.Parts.Count; i++)
+            {
+                var pt = track.Parts[i];
+                var awc = new AwcFile(rpfPath, pt.BaseOffset, null);
+                if (i == 0 && pt.StreamIndex < awc.Streams.Count) firstHr = awc.Streams[pt.StreamIndex].Headroom;
+                var pkt = new AwcStreamOpusPacketSource(awc, pt.StreamIndex, applyHeadroom: useHeadroom);
+                segs.Add(new BranchSegment($"Part {i + 1}", new AwcOpusDataProvider(pkt, ownsSource: true), ownsProvider: true));
+            }
+            return (new SequentialBranchDataProvider(segs), firstHr);
+        }
+
+        long? sliceLen = track.Length > 0 ? track.Length : null;
+        var mainAwc = new AwcFile(rpfPath, track.BaseOffset, sliceLen);
+        short hr = track.StreamIndex < mainAwc.Streams.Count ? mainAwc.Streams[track.StreamIndex].Headroom : (short)0;
+
+        if (track.Stems.Count > 1)
+        {
+            var stemChannels = new List<StemChannel>(track.Stems.Count);
+            for (int idx = 0; idx < track.Stems.Count; idx++)
+            {
+                var pkt = new AwcStreamOpusPacketSource(mainAwc, track.Stems[idx], applyHeadroom: useHeadroom);
+                stemChannels.Add(new StemChannel($"Layer {idx + 1}", new AwcOpusDataProvider(pkt, ownsSource: true)));
+            }
+            return (new MultiStemDataProvider(stemChannels), hr);
+        }
+
+        var mainPkt = new AwcStreamOpusPacketSource(mainAwc, track.StreamIndex, applyHeadroom: useHeadroom);
+        return (new AwcOpusDataProvider(mainPkt, ownsSource: true), hr);
+    }
+
     private async Task PlayTrackDirectlyAsync(RadioTrackEntry track, double startSeconds, bool isSpeech, FadeSpec? fadeIn, FadeSpec? fadeOut)
     {
         if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath))
@@ -815,22 +1097,21 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         string rpf = RpfPath;
         bool useHeadroom = ApplyHeadroom;
+        double effectiveStart = track.Cut.Count >= 2 && track.Cut[1] > track.Cut[0]
+            ? track.Cut[0] + startSeconds
+            : startSeconds;
         try
         {
             var (mixed, realHeadroom) = await Task.Run(() =>
             {
-                long? sliceLen = track.Length > 0 ? track.Length : null;
-                var awc = new AwcFile(rpf, track.BaseOffset, sliceLen);
-                short hr = track.StreamIndex < awc.Streams.Count ? awc.Streams[track.StreamIndex].Headroom : (short)0;
-                var pkt = new AwcStreamOpusPacketSource(awc, track.StreamIndex, applyHeadroom: useHeadroom);
-                var opus = new AwcOpusDataProvider(pkt, ownsSource: true);
-                var prov = new RadioItemMixProvider(opus, isSpeech: isSpeech, fadeIn: fadeIn, fadeOut: fadeOut, ownsPrimary: true);
+                var (primary, hr) = CreateTrackAudioProvider(rpf, track, useHeadroom);
+                var prov = new RadioItemMixProvider(primary, isSpeech: isSpeech, fadeIn: fadeIn, fadeOut: fadeOut, ownsPrimary: true);
                 return (prov, hr);
             });
 
             track.Headroom = realHeadroom;
             UpdateMetadataDrawerForTrack(track, isSpeech ? "podcast" : "on-demand");
-            _audioHost.Play(mixed, startSeconds, ownsProvider: true);
+            _audioHost.Play(mixed, effectiveStart, ownsProvider: true);
             SeekMaximum = Math.Max(1.0, _audioHost.DurationSeconds);
             SetActivePlayingKey(track.Key);
             string label = string.IsNullOrWhiteSpace(track.Artist)
@@ -850,7 +1131,12 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         }
     }
 
-    partial void OnVerboseLoggingChanged(bool value) => CrashLogger.VerboseEnabled = value;
+    partial void OnVerboseLoggingChanged(bool value)
+    {
+        CrashLogger.VerboseEnabled = value;
+        _settings.VerboseLogging = value;
+        SaveSettings();
+    }
 
     [RelayCommand]
     private void OpenLogFile()
@@ -933,13 +1219,36 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
     private void OnAudioTrackEnded()
     {
-        if (SelectedTabIndex == 0 && IsPlaying)
+        if (!IsPlaying) return;
+        if (_activeMode == ActivePlaybackMode.LiveRadio)
         {
             TuneLiveStation(playAudio: true);
         }
-        else if (SelectedTabIndex == 1 && IsPlaying)
+        else if (_activeMode == ActivePlaybackMode.OnDemand)
         {
-            NextOnDemandTrack();
+            AdvanceOnDemandTrack(manual: false);
+        }
+        else if (_activeMode == ActivePlaybackMode.Podcast)
+        {
+            if (_activePodcastEpisode is not null)
+            {
+                _podcastStore.MarkHeard(_activePodcastEpisode, _activePodcastShowName);
+                _podcastStore.SaveTo(_settings, _paths);
+                // Auto-advance to next episode if available
+                var show = Podcasts.FirstOrDefault(p => p.Name.Equals(_activePodcastShowName, StringComparison.OrdinalIgnoreCase));
+                if (show is not null)
+                {
+                    int idx = show.Episodes.FindIndex(e => e.Key == _activePodcastEpisode.Key);
+                    if (idx >= 0 && idx + 1 < show.Episodes.Count)
+                    {
+                        var nextEp = show.Episodes[idx + 1];
+                        SelectedPodcastEpisode = PodcastEpisodes.FirstOrDefault(r => r.Track.Key == nextEp.Key);
+                        PlayPodcastEpisode(nextEp);
+                        return;
+                    }
+                }
+            }
+            IsPlaying = false;
         }
         else
         {
@@ -950,7 +1259,33 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private void OnClockTick(object? sender, EventArgs e)
     {
         UtcClockDisplay = $"UTC {DateTimeOffset.UtcNow:HH:mm:ss}";
-        if (_audioHost.HasTrack && !IsDraggingSeek)
+
+        // Periodic 5-second podcast position auto-save
+        if (_activeMode == ActivePlaybackMode.Podcast && IsPlaying && _activePodcastEpisode is not null && _audioHost.HasTrack)
+        {
+            if ((DateTimeOffset.UtcNow - _lastPodcastAutoSaveUtc).TotalSeconds >= 5.0)
+            {
+                _lastPodcastAutoSaveUtc = DateTimeOffset.UtcNow;
+                _podcastStore.SetPosition(_activePodcastEpisode, _audioHost.PositionSeconds, _activePodcastShowName);
+                _podcastStore.SaveTo(_settings, _paths);
+            }
+        }
+
+        if (_activeMode == ActivePlaybackMode.LiveRadio)
+        {
+            if (_activeSchedule is not null)
+            {
+                var (cur, offset) = _activeSchedule.GetCurrentItem(DateTimeOffset.UtcNow);
+                if (cur is not null)
+                {
+                    double dur = Math.Max(1.0, cur.OnAirSeconds);
+                    SeekMaximum = dur;
+                    SeekPosition = Math.Clamp(offset, 0.0, dur);
+                    UpdateTimeDisplay(SeekPosition, dur);
+                }
+            }
+        }
+        else if (_audioHost.HasTrack && !IsDraggingSeek)
         {
             double pos = _audioHost.PositionSeconds;
             double dur = _audioHost.DurationSeconds;
@@ -959,7 +1294,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             UpdateTimeDisplay(pos, dur);
         }
 
-        if (_activeSchedule is not null && SelectedTabIndex == 0)
+        if (_activeSchedule is not null && (_activeMode == ActivePlaybackMode.LiveRadio || SelectedTabIndex == 0))
         {
             var (cur, offset) = _activeSchedule.GetCurrentItem(DateTimeOffset.UtcNow);
             if (cur is not null)
@@ -967,9 +1302,13 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                 if (cur.Track.Key != _currentLiveTrackKey)
                 {
                     RefreshLiveEpg();
-                    if (IsPlaying)
+                    if (IsPlaying && _activeMode == ActivePlaybackMode.LiveRadio)
                     {
                         TuneLiveStation(playAudio: true, crossfadeHandover: true);
+                    }
+                    else if (!IsPlaying)
+                    {
+                        TuneLiveStation(playAudio: false);
                     }
                 }
                 else if (cur.Track.Chapters.Count > 0)
@@ -999,10 +1338,13 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     {
         OnDemandTracks.Clear();
         var source = SelectedPlaylist?.Tracks ?? [];
-        foreach (var t in OnDemandCatalog.FilterAndSort(source, OnDemandSearch, MusicSortField.Artist))
+        var filtered = OnDemandCatalog.FilterAndSort(source, OnDemandSearch, MusicSortField.Artist);
+        foreach (var t in filtered)
         {
             OnDemandTracks.Add(new TrackRowItem(t, t.Key == _activePlayingKey));
         }
+        int totalMin = (int)Math.Round(filtered.Sum(t => t.DurationSeconds) / 60.0);
+        OnDemandSummaryText = $"{filtered.Count} songs · {totalMin} min";
     }
 
     private void SetActivePlayingKey(string key)
@@ -1041,6 +1383,10 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             _activeSchedule.DjOverSongs = DjOverSongs;
             _activeSchedule.InvalidateCache();
             RefreshLiveEpg();
+            if (_activeMode == ActivePlaybackMode.LiveRadio && IsPlaying)
+            {
+                TuneLiveStation(playAudio: true);
+            }
         }
     }
 
@@ -1068,7 +1414,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             Podcasts.Add(pod);
         }
 
-        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes.Values.SelectMany(x => x).ToList());
+        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes);
         foreach (var pl in catalog.Playlists)
         {
             OnDemandPlaylists.Add(pl);
@@ -1077,6 +1423,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         SelectedStation = Stations.FirstOrDefault(s => s.Name.Equals(_settings.LastStation, StringComparison.OrdinalIgnoreCase))
                           ?? Stations.FirstOrDefault();
+        OnPropertyChanged(nameof(NeedsSetup));
+        RefreshAvailablePacks();
     }
 
     public void UpdateArchivePaths(string? rpf, string? ttpf)
@@ -1118,7 +1466,9 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task LoadOrBuildIndexAsync()
+    private async Task LoadOrBuildIndexAsync() => await LoadOrBuildIndexInternalAsync(forceRebuild: true);
+
+    private async Task LoadOrBuildIndexInternalAsync(bool forceRebuild)
     {
         if (IsBusy) return;
         if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath))
@@ -1132,7 +1482,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         var ct = _workCts.Token;
         IsBusy = true;
         ProgressValue = 0;
-        StatusText = "Loading station index…";
+        StatusText = forceRebuild ? "Rebuilding station index…" : "Loading station index…";
 
         try
         {
@@ -1145,7 +1495,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                     ProgressValue = frac;
                     StatusText = msg;
                 }),
-                ct), ct);
+                ct,
+                forceRebuild: forceRebuild), ct);
 
             ApplyRadioIndex(doc);
             StatusText = doc.Stations.Count > 0
@@ -1191,7 +1542,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             Podcasts.Add(pod);
         }
 
-        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes.Values.SelectMany(x => x).ToList());
+        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes);
         foreach (var pl in catalog.Playlists)
         {
             OnDemandPlaylists.Add(pl);
@@ -1200,6 +1551,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         SelectedStation = Stations.FirstOrDefault(s => s.Name.Equals(_settings.LastStation, StringComparison.OrdinalIgnoreCase))
                           ?? Stations.FirstOrDefault();
+        OnPropertyChanged(nameof(NeedsSetup));
+        RefreshAvailablePacks();
     }
 
     private static string FormatClock(double sec)
@@ -1214,11 +1567,37 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     {
         _clockTimer.Stop();
         _workCts?.Cancel();
-        if (_activePodcastEpisode is not null && _audioHost.HasTrack)
+        if (_activePodcastEpisode is not null && _activeMode == ActivePlaybackMode.Podcast && _audioHost.HasTrack)
         {
-            _podcastStore.SetPosition(_activePodcastEpisode, _audioHost.PositionSeconds);
+            _podcastStore.SetPosition(_activePodcastEpisode, _audioHost.PositionSeconds, _activePodcastShowName);
             _podcastStore.SaveTo(_settings, _paths);
         }
         _audioHost.Dispose();
+    }
+}
+
+public sealed partial class SelectablePackItem : ObservableObject
+{
+    public string Id { get; }
+    public string Name { get; }
+    public string Kind { get; }
+    public string FileName { get; }
+    public string Status { get; }
+    public int ItemCount { get; }
+    public string SummaryText => $"{ItemCount} items · ~{EstimatedMb:F1} MB · {Status}";
+    public double EstimatedMb { get; }
+
+    [ObservableProperty] private bool _isSelected;
+
+    public SelectablePackItem(PackDescriptor d, bool selected)
+    {
+        Id = d.Id;
+        Name = d.Name;
+        Kind = d.Kind;
+        FileName = d.FileName;
+        Status = d.Status;
+        ItemCount = d.ItemCount;
+        EstimatedMb = d.EstimatedMb;
+        _isSelected = selected;
     }
 }
