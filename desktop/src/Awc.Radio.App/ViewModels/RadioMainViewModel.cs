@@ -194,6 +194,16 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _playerStatusPrefix = string.Empty;
     [ObservableProperty] private string _playerNowPlaying = string.Empty;
     [ObservableProperty] private double _volume = 0.8;
+
+    // SoundFlow playback features (speed, balance, EQ, night mode, A-B loop, spectrum)
+    [ObservableProperty] private double _playbackSpeed = 1.0;
+    [ObservableProperty] private double _pan = 0.5;
+    [ObservableProperty] private bool _eqEnabled;
+    [ObservableProperty] private string _eqSummaryText = "EQ off";
+    [ObservableProperty] private bool _nightModeCompressor;
+    [ObservableProperty] private string _loopLabel = string.Empty;
+    [ObservableProperty] private string _spectrumText = string.Empty;
+    private readonly double[] _eqGains = new double[NativeAudioHost.EqFrequencies.Length];
     [ObservableProperty] private double _seekPosition;
     [ObservableProperty] private double _seekMaximum = 1.0;
     [ObservableProperty] private string _timeDisplay = "0:00 / 0:00";
@@ -247,6 +257,22 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         };
         _volume = _settings.Volume;
         _audioHost.Volume = (float)_volume;
+        _playbackSpeed = _settings.PlaybackSpeed;
+        _audioHost.PlaybackSpeed = (float)_playbackSpeed;
+        _pan = _settings.Pan;
+        _audioHost.Pan = (float)_pan;
+        _eqEnabled = _settings.EqEnabled;
+        _audioHost.EqEnabled = _eqEnabled;
+        for (int i = 0; i < NativeAudioHost.EqFrequencies.Length; i++)
+        {
+            double g = i < _settings.EqGains.Count ? _settings.EqGains[i] : 0.0;
+            _eqGains[i] = g;
+            _audioHost.SetEqBand(i, (float)g);
+        }
+
+        _nightModeCompressor = _settings.NightModeCompressor;
+        _audioHost.NightModeCompressor = _nightModeCompressor;
+        UpdateEqSummary();
         LoadAudioDevices();
         _packOutputFolder = !string.IsNullOrWhiteSpace(_settings.PackOutputFolder)
             ? _settings.PackOutputFolder
@@ -300,6 +326,95 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         _audioHost.Volume = (float)Math.Clamp(value, 0.0, 1.0);
         _settings.Volume = value;
         SaveSettings();
+    }
+
+    partial void OnPlaybackSpeedChanged(double value)
+    {
+        _audioHost.PlaybackSpeed = (float)Math.Clamp(value, 0.25, 2.0);
+        _settings.PlaybackSpeed = value;
+        SaveSettings();
+    }
+
+    partial void OnPanChanged(double value)
+    {
+        _audioHost.Pan = (float)Math.Clamp(value, 0.0, 1.0);
+        _settings.Pan = value;
+        SaveSettings();
+    }
+
+    partial void OnEqEnabledChanged(bool value)
+    {
+        _audioHost.EqEnabled = value;
+        _settings.EqEnabled = value;
+        UpdateEqSummary();
+        SaveSettings();
+    }
+
+    partial void OnNightModeCompressorChanged(bool value)
+    {
+        _audioHost.NightModeCompressor = value;
+        _settings.NightModeCompressor = value;
+        SaveSettings();
+    }
+
+    /// <summary>Sets one EQ band from the UI slider (index 0–9, gain −12…+12 dB).</summary>
+    public void ApplyEqBand(int index, double gainDb)
+    {
+        _eqGains[Math.Clamp(index, 0, _eqGains.Length - 1)] = gainDb;
+        _audioHost.SetEqBand(index, (float)gainDb);
+        _settings.EqGains = _eqGains.Select(g => g).ToList();
+        UpdateEqSummary();
+        SaveSettings();
+    }
+
+    public double GetEqBand(int index) => _eqGains[Math.Clamp(index, 0, _eqGains.Length - 1)];
+
+    private void UpdateEqSummary()
+    {
+        EqSummaryText = !EqEnabled
+            ? I18n.Tr("eq_disabled")
+            : _eqGains.All(g => Math.Abs(g) < 0.05) ? I18n.Tr("eq_flat") : I18n.Tr("eq_on");
+    }
+
+    [RelayCommand]
+    private void SetLoopA()
+    {
+        _loopA = _audioHost.PositionSeconds;
+        ApplyLoopPoints();
+    }
+
+    [RelayCommand]
+    private void SetLoopB()
+    {
+        _loopB = _audioHost.PositionSeconds;
+        ApplyLoopPoints();
+    }
+
+    [RelayCommand]
+    private void ClearLoop()
+    {
+        _loopA = null;
+        _loopB = null;
+        _audioHost.ClearLoopPoints();
+        LoopLabel = string.Empty;
+    }
+
+    private double? _loopA;
+    private double? _loopB;
+
+    private void ApplyLoopPoints()
+    {
+        if (_loopA is not { } a) return;
+        if (_loopB is not { } b)
+        {
+            _audioHost.SetLoopPoints(a, 0.0);
+            LoopLabel = $"{I18n.Tr("loop_from")} {TimeSpan.FromSeconds(a):mm\\:ss}";
+            return;
+        }
+
+        double start = Math.Min(a, b), end = Math.Max(a, b);
+        _audioHost.SetLoopPoints(start, end);
+        LoopLabel = $"{I18n.Tr("loop_ab")} {TimeSpan.FromSeconds(start):mm\\:ss}–{TimeSpan.FromSeconds(end):mm\\:ss}";
     }
 
     partial void OnContentAdvertsChanged(bool value) => UpdateScheduleSettings();
@@ -1165,6 +1280,9 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         DebugMeterLeftText = $"{snap.RmsLeftDb:F1} dBFS (pk {snap.PeakLeft:F2})";
         DebugMeterRightText = $"{snap.RmsRightDb:F1} dBFS (pk {snap.PeakRight:F2})";
         DebugDeviceHeader = $"{snap.DeviceName}" + (snap.IsDefaultDevice ? "  (Default)" : string.Empty);
+        SpectrumText = snap.Spectrum is { Count: > 0 }
+            ? string.Join(' ', snap.Spectrum.Select(v => new[] { '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█' }[Math.Clamp((int)(v * 7.99), 0, 7)]))
+            : string.Empty;
 
         DebugPipelineRows.Clear();
         DebugPipelineRows.Add(new MetadataRow("BACKEND", snap.Backend, true));

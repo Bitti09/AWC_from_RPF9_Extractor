@@ -20,6 +20,7 @@ public partial class MainWindow : Window
         SeekSlider.AddHandler(InputElement.PointerPressedEvent, OnSeekPointerPressed, RoutingStrategies.Tunnel);
         SeekSlider.AddHandler(InputElement.PointerReleasedEvent, OnSeekPointerReleased, RoutingStrategies.Tunnel);
         SeekSlider.AddHandler(InputElement.PointerCaptureLostEvent, OnSeekCaptureLost, RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
+        BuildEqSliders();
         ViewModel.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ToolMainViewModel.WaveformPeaks)
@@ -230,6 +231,42 @@ public partial class MainWindow : Window
 
     private void OnSeekPointerPressed(object? sender, PointerPressedEventArgs e) =>
         ViewModel.IsDraggingSeek = true;
+
+    private void BuildEqSliders()
+    {
+        var panel = this.FindControl<StackPanel>("EqSliderPanel");
+        if (panel is null) return;
+        for (int i = 0; i < NativeAudioHost.EqFrequencies.Length; i++)
+        {
+            int index = i;
+            var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("44,*") };
+            var label = new TextBlock
+            {
+                Text = NativeAudioHost.EqFrequencies[i] >= 1000
+                    ? $"{NativeAudioHost.EqFrequencies[i] / 1000:0}k"
+                    : $"{NativeAudioHost.EqFrequencies[i]:0}",
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                FontSize = 11,
+            };
+            var slider = new Slider
+            {
+                Minimum = -12,
+                Maximum = 12,
+                Value = ViewModel.GetEqBand(i),
+                Tag = index,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            };
+            slider.PropertyChanged += (_, args) =>
+            {
+                if (args.Property.Name == nameof(Slider.Value)) ViewModel.ApplyEqBand(index, slider.Value);
+            };
+            Grid.SetColumn(label, 0);
+            Grid.SetColumn(slider, 1);
+            row.Children.Add(label);
+            row.Children.Add(slider);
+            panel.Children.Add(row);
+        }
+    }
 
     private void OnSeekPointerReleased(object? sender, PointerReleasedEventArgs e)
     {

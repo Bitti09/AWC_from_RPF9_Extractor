@@ -3,6 +3,8 @@ using SoundFlow.Backends.MiniAudio;
 using SoundFlow.Components;
 using SoundFlow.Enums;
 using SoundFlow.Interfaces;
+using SoundFlow.Modifiers;
+using SoundFlow.Visualization;
 
 namespace Awc.Audio;
 
@@ -26,7 +28,14 @@ public sealed record AudioDebugSnapshot(
     float RmsLeftDb,
     float RmsRightDb,
     bool Clipped,
-    IReadOnlyList<DeviceSupportedFormatInfo> SupportedFormats);
+    IReadOnlyList<DeviceSupportedFormatInfo> SupportedFormats,
+    float PlaybackSpeed = 1f,
+    float Pan = 0.5f,
+    bool EqEnabled = false,
+    IReadOnlyList<float>? EqGains = null,
+    bool NightModeCompressor = false,
+    (double Start, double End)? LoopPoints = null,
+    IReadOnlyList<float>? Spectrum = null);
 
 /// <summary>
 /// Cross-platform native audio host powered by SoundFlow (<see cref="MiniAudioEngine"/>):
@@ -44,6 +53,14 @@ public sealed class NativeAudioHost : IDisposable
     private bool _ownsCurrentProvider;
     private string? _preferredDeviceName;
     private float _volume = 0.8f;
+    private float _playbackSpeed = 1f;
+    private float _pan = 0.5f;
+    private bool _eqEnabled;
+    private readonly float[] _eqGains = new float[EqFrequencies.Length];
+    private bool _nightModeCompressor;
+    private double? _loopStartSeconds;
+    private double? _loopEndSeconds;
+    private SpectrumAnalyzer? _analyzer;
     private float _peakLeft;
     private float _peakRight;
     private float _rmsLeft;
@@ -53,6 +70,208 @@ public sealed class NativeAudioHost : IDisposable
     private bool _disposed;
 
     public event EventHandler? PlaybackEnded;
+
+    /// <summary>The ten center frequencies of the built-in graphic EQ (Hz).</summary>
+    public static readonly float[] EqFrequencies = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+    /// <summary>
+    /// Playback speed (0.25x–2.0x) driven by SoundFlow's time-stretching player.
+    /// </summary>
+    public float PlaybackSpeed
+    {
+        get => _playbackSpeed;
+        set
+        {
+            _playbackSpeed = Math.Clamp(value, 0.25f, 2.0f);
+            lock (_sync)
+            {
+                if (_player is not null)
+                {
+                    _player.PlaybackSpeed = _playbackSpeed;
+                }
+            }
+        }
+    }
+
+    /// <summary>Stereo balance: 0.0 = full left, 0.5 = center, 1.0 = full right.</summary>
+    public float Pan
+    {
+        get => _pan;
+        set
+        {
+            _pan = Math.Clamp(value, 0.0f, 1.0f);
+            lock (_sync)
+            {
+                if (_player is not null)
+                {
+                    _player.Pan = _pan;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether the ten-band parametric EQ processes the output.</summary>
+    public bool EqEnabled
+    {
+        get => _eqEnabled;
+        set
+        {
+            _eqEnabled = value;
+            lock (_sync)
+            {
+                if (_player is not null)
+                {
+                    ApplyModifiersLocked();
+                }
+            }
+        }
+    }
+
+    /// <summary>Enables the gentle "night mode" compressor (evens out loud/quiet passages).</summary>
+    public bool NightModeCompressor
+    {
+        get => _nightModeCompressor;
+        set
+        {
+            _nightModeCompressor = value;
+            lock (_sync)
+            {
+                if (_player is not null)
+                {
+                    ApplyModifiersLocked();
+                }
+            }
+        }
+    }
+
+    /// <summary>Reads the stored gain (dB, −12…+12) of one EQ band.</summary>
+    public float GetEqBand(int index) => _eqGains[Math.Clamp(index, 0, _eqGains.Length - 1)];
+
+    /// <summary>Sets the gain (dB, clamped to −12…+12) of one EQ band; the EQ turns on automatically.</summary>
+    public void SetEqBand(int index, float gainDb)
+    {
+        _eqGains[Math.Clamp(index, 0, _eqGains.Length - 1)] = Math.Clamp(gainDb, -12f, 12f);
+        lock (_sync)
+        {
+            if (_player is not null)
+            {
+                ApplyModifiersLocked();
+            }
+        }
+    }
+
+    /// <summary>Sets an A-B loop (seconds); an end of 0 loops to the track end.</summary>
+    public void SetLoopPoints(double startSeconds, double endSeconds)
+    {
+        _loopStartSeconds = Math.Max(0.0, startSeconds);
+        _loopEndSeconds = endSeconds > startSeconds ? endSeconds : null;
+        lock (_sync)
+        {
+            if (_player is not null)
+            {
+                _player.IsLooping = true;
+                _player.SetLoopPoints((float)_loopStartSeconds.Value, (float?)_loopEndSeconds);
+            }
+        }
+    }
+
+    /// <summary>Turns looping off and clears the loop points.</summary>
+    public void ClearLoopPoints()
+    {
+        _loopStartSeconds = null;
+        _loopEndSeconds = null;
+        lock (_sync)
+        {
+            if (_player is not null)
+            {
+                _player.IsLooping = false;
+                _player.SetLoopPoints(0f, (float?)null);
+            }
+        }
+    }
+
+    public (double Start, double End)? LoopPoints =>
+        _loopStartSeconds.HasValue ? (_loopStartSeconds.Value, _loopEndSeconds ?? 0.0) : null;
+
+    /// <summary>Whether looping is currently armed.</summary>
+    public bool IsLooping => _loopStartSeconds.HasValue;
+
+    /// <summary>
+    /// Snapshot of the spectrum analyzer (log-spaced bands, 0..1) for a UI visualizer.
+    /// </summary>
+    private const int AnalyzerFftSize = 2048;
+
+    public IReadOnlyList<float> GetSpectrum(int bands)
+    {
+        var spectrum = _analyzer?.SpectrumData;
+        var result = new float[bands];
+        if (spectrum is not { Length: > 1 })
+        {
+            return result;
+        }
+
+        // Bin logarithmically from 30 Hz to 16 kHz over the FFT bins.
+        double binHz = 48000.0 / (AnalyzerFftSize * 2);
+        for (int b = 0; b < bands; b++)
+        {
+            double f0 = 30.0 * Math.Pow(16000.0 / 30.0, b / (double)bands);
+            double f1 = 30.0 * Math.Pow(16000.0 / 30.0, (b + 1) / (double)bands);
+            int i0 = Math.Clamp((int)(f0 / binHz), 1, spectrum.Length - 1);
+            int i1 = Math.Clamp((int)Math.Ceiling(f1 / binHz), i0 + 1, spectrum.Length);
+            float max = 0f;
+            for (int i = i0; i < i1; i++)
+            {
+                if (spectrum[i] > max) max = spectrum[i];
+            }
+
+            result[b] = Math.Clamp(max * 4f, 0f, 1f);
+        }
+
+        return result;
+    }
+
+    private void ApplyModifiersLocked()
+    {
+        if (_player is null)
+        {
+            return;
+        }
+
+        // SoundFlow modifiers belong to their player; rebuild the effect chain from state.
+        foreach (var m in _player.Modifiers.ToList())
+        {
+            _player.RemoveModifier(m);
+        }
+
+        if (_eqEnabled && _eqGains.Any(g => Math.Abs(g) > 0.01f))
+        {
+            var eq = new ParametricEqualizer(_config.ToAudioFormat());
+            for (int i = 0; i < EqFrequencies.Length; i++)
+            {
+                if (Math.Abs(_eqGains[i]) <= 0.01f)
+                {
+                    continue;
+                }
+
+                var type = i == 0 ? FilterType.LowShelf : i == EqFrequencies.Length - 1 ? FilterType.HighShelf : FilterType.Peaking;
+                eq.AddBand(new EqualizerBand(type, EqFrequencies[i], _eqGains[i], 1.0f, 1.0f));
+            }
+
+            _player.AddModifier(eq);
+        }
+
+        if (_nightModeCompressor)
+        {
+            _player.AddModifier(new CompressorModifier(
+                _config.ToAudioFormat(),
+                thresholdDb: -24f,
+                ratio: 4f,
+                attackMs: 10f,
+                releaseMs: 200f,
+                kneeDb: 6f,
+                makeupGainDb: 3f));
+        }
+    }
 
     public bool IsPlaying => _player?.State == PlaybackState.Playing;
     public bool IsPaused => _player?.State == PlaybackState.Paused;
@@ -260,7 +479,14 @@ public sealed class NativeAudioHost : IDisposable
                 ToDb(rL),
                 ToDb(rR),
                 clipped,
-                supported);
+                supported,
+                _playbackSpeed,
+                _pan,
+                _eqEnabled,
+                _eqGains.ToArray(),
+                _nightModeCompressor,
+                _loopStartSeconds.HasValue ? (_loopStartSeconds.Value, _loopEndSeconds ?? -1.0) : null,
+                GetSpectrum(12));
         }
     }
 
@@ -283,9 +509,20 @@ public sealed class NativeAudioHost : IDisposable
             _player = new SoundPlayer(_engine!, _config.ToAudioFormat(), provider)
             {
                 Volume = _volume,
+                PlaybackSpeed = _playbackSpeed,
+                Pan = _pan,
             };
             _player.PlaybackEnded += OnPlayerEnded;
+            _analyzer = new SpectrumAnalyzer(_config.ToAudioFormat(), AnalyzerFftSize);
+            _player.AddAnalyzer(_analyzer);
             _device!.MasterMixer.AddComponent(_player);
+            ApplyModifiersLocked();
+            if (_loopStartSeconds.HasValue)
+            {
+                _player.IsLooping = true;
+                _player.SetLoopPoints((float)_loopStartSeconds.Value, (float?)_loopEndSeconds);
+            }
+
             _player.Play();
         }
     }
@@ -344,6 +581,8 @@ public sealed class NativeAudioHost : IDisposable
             _player.Dispose();
             _player = null;
         }
+
+        _analyzer = null;
 
         if (_currentProvider is not null)
         {

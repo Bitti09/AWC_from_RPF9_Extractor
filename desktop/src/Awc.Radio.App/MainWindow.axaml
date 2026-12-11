@@ -58,6 +58,27 @@
           <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding ProgressValue}" Width="220" Height="6"
                        Foreground="{StaticResource VcSunBrush}" Margin="12,0,0,0" IsVisible="{Binding IsBusy}" />
         </Grid>
+        <!-- SoundFlow playback features: speed, balance, loop, EQ, night mode, spectrum -->
+        <Expander Header="{Binding Loc[lbl_speed]}" IsExpanded="False" FontSize="12">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
+              <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+              <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
+              <TextBlock Grid.Column="2" Text="{Binding PlaybackSpeed, StringFormat={}{0:F2}x}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+              <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_balance]}" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
+              <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Pan}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ToggleButton Grid.Column="5" Content="{Binding Loc[lbl_night_mode]}" IsChecked="{Binding NightModeCompressor}" Padding="8,4" Margin="4,0" />
+              <Button Grid.Column="6" Content="{Binding Loc[btn_loop_a]}" Command="{Binding SetLoopACommand}" Padding="8,4" Margin="4,0" />
+              <Button Grid.Column="7" Content="{Binding Loc[btn_loop_b]}" Command="{Binding SetLoopBCommand}" Padding="8,4" Margin="4,0" />
+              <Button Grid.Column="8" Content="{Binding Loc[btn_loop_clear]}" Command="{Binding ClearLoopCommand}" Padding="8,4" Margin="4,0" />
+              <TextBlock Grid.Column="9" Text="{Binding LoopLabel}" VerticalAlignment="Center" Margin="6,0" Foreground="{StaticResource VcSunBrush}" FontSize="12" />
+              <TextBlock Grid.Column="10" Text="{Binding EqSummaryText}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" TextAlignment="Right" />
+            </Grid>
+            <StackPanel x:Name="EqSliderPanel" />
+            <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
+                       Foreground="{StaticResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+        </Expander>
       </StackPanel>
     </Border>
 

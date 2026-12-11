@@ -144,6 +144,21 @@ public sealed class ToolSettingsDto
 
     /// <summary>Write an *.awc.json sidecar next to every export with the parsed fields.</summary>
     public bool ExportJsonSidecar { get; set; }
+
+    /// <summary>SoundFlow playback speed (1.0 = normal, pitch-preserved WSOLA stretch).</summary>
+    public double PlaybackSpeed { get; set; } = 1.0;
+
+    /// <summary>Stereo balance (0 = left, 0.5 = center, 1 = right).</summary>
+    public double Pan { get; set; } = 0.5;
+
+    /// <summary>Whether the ten-band EQ is active.</summary>
+    public bool EqEnabled { get; set; }
+
+    /// <summary>EQ band gains in dB for the ten center frequencies (NativeAudioHost.EqFrequencies).</summary>
+    public List<double> EqGains { get; set; } = [];
+
+    /// <summary>Gentle "night mode" compressor on the playback chain.</summary>
+    public bool NightModeCompressor { get; set; }
 }
 
 public sealed class RadioSettingsDto
@@ -175,6 +190,21 @@ public sealed class RadioSettingsDto
     public bool OnDemandSortDescending { get; set; }
     public bool CompactStationList { get; set; }
     public Dictionary<string, double> PodcastPositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>SoundFlow playback speed (1.0 = normal, pitch-preserved WSOLA stretch).</summary>
+    public double PlaybackSpeed { get; set; } = 1.0;
+
+    /// <summary>Stereo balance (0 = left, 0.5 = center, 1 = right).</summary>
+    public double Pan { get; set; } = 0.5;
+
+    /// <summary>Whether the ten-band EQ is active.</summary>
+    public bool EqEnabled { get; set; }
+
+    /// <summary>EQ band gains in dB for the ten center frequencies (NativeAudioHost.EqFrequencies).</summary>
+    public List<double> EqGains { get; set; } = [];
+
+    /// <summary>Gentle "night mode" compressor on the playback chain.</summary>
+    public bool NightModeCompressor { get; set; }
     public HashSet<string> PodcastHeard { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> PodcastLastEpisode { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
