@@ -17,7 +17,7 @@ public static class AwcLoudness
         }
 
         double db = -headroom / 100.0;
-        return $"{(db >= 0 ? "+" : string.Empty)}{db:0.00} dB";
+        return $"{(db >= 0 ? "+" : string.Empty)}{db.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} dB";
     }
 
     /// <summary>

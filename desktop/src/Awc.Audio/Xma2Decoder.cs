@@ -102,12 +102,40 @@ public static class Xma2Decoder
         try
         {
             File.WriteAllBytes(wrapper, BuildRiffXma2(rawData, channels, sampleRate, sampleCount));
-            FfmpegLocator.RunFfmpegAsync(ffmpeg,
+            // FFmpeg's xma2 decoder refuses to open without an explicit channel layout
+            // ("Decoder requires channel layout to be set"); FFmpeg 7 renamed the input
+            // option to -ch_layout, older releases want -channel_layout. Try both.
+            string layout = channels >= 2 ? "stereo" : "mono";
+            string[] baseArgs =
             [
-                "-y", "-v", "error", "-i", wrapper,
-                "-map", "0:a:0", "-f", "f32le", "-c:a", "pcm_f32le",
+                "-y", "-v", "error", "-map", "0:a:0", "-f", "f32le", "-c:a", "pcm_f32le",
                 decoded,
-            ]).GetAwaiter().GetResult();
+            ];
+            Exception? lastError = null;
+            foreach (string layoutOption in (string[])["-ch_layout", "-channel_layout"])
+            {
+                try
+                {
+                    FfmpegLocator.RunFfmpegAsync(ffmpeg,
+                    [
+                        layoutOption, layout, "-i", wrapper,
+                        .. baseArgs,
+                    ]).GetAwaiter().GetResult();
+
+                    lastError = null;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    try { if (File.Exists(decoded)) File.Delete(decoded); } catch { /* retry */ }
+                }
+            }
+
+            if (lastError is not null)
+            {
+                throw new InvalidOperationException($"FFmpeg failed to decode the XMA2 stream: {lastError.Message}", lastError);
+            }
 
             if (new FileInfo(decoded).Length == 0)
             {

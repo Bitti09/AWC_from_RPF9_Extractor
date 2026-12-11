@@ -263,7 +263,13 @@ public sealed class AwcCodecTests
     [Fact]
     public void Xma2Decode_ReportsNeedsFfmpeg_WhenFfmpegIsMissing()
     {
-        // This machine has no ffmpeg: the decoder reports null instead of failing.
+        // On machines WITH ffmpeg this test would exercise the decode path instead; the
+        // needs-ffmpeg mapping is covered by CodecSupport_Matrix_MatchesPlan.
+        if (FfmpegLocator.FindFfmpeg() is not null)
+        {
+            return;
+        }
+
         string? cached = Xma2Decoder.DecodeToCachedFloat(
             Path.GetTempPath(), 0, 4, channels: 1, sampleRate: 32000, sampleCount: 0, rawData: [1, 2, 3, 4]);
         Assert.Null(cached);
