@@ -1,1 +1,0 @@
-Es wurde kein ausf├╝hrbares Projekt gefunden. Vergewissern Sie sich, dass unter D:\AWC_from_RPF9_Extractor\desktop ein Projekt vorhanden ist, oder ├╝bergeben Sie den Pfad zum Projekt mithilfe von --project.
