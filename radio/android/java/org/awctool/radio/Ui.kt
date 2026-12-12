@@ -507,6 +507,7 @@ internal object Ui {
                 "compound" -> R.string.score_compound
                 "places" -> R.string.score_places
                 "menu" -> R.string.score_menu
+                "branches" -> R.string.score_branches
                 else -> R.string.score_activity
             }
         )

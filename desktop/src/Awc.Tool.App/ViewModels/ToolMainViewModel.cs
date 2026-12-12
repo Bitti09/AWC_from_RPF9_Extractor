@@ -1709,6 +1709,26 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }),
                 ct,
                 selectedPackIds: null), ct);
+
+            // Mission branch mixes as one extra score pack (synthetic "branches" group): the
+            // Android app mixes them on device with the same ScoreMixPlayer.
+            var branches = (_missionCache?.Missions ?? [])
+                .SelectMany(m => m.Branches)
+                .GroupBy(b => b.Label + "\u0001" + string.Join("\u0001", b.Items))
+                .Select(g => g.First())
+                .Select(b => (b.Label, (IReadOnlyList<string>)b.Items))
+                .ToList();
+            if (branches.Count > 0)
+            {
+                written += await Task.Run(() => AndroidPackExporter.ExportBranchMixes(
+                    archive, branches, _scoreCache.Pieces, outputDir,
+                    (p, msg) => Dispatcher.UIThread.Post(() =>
+                    {
+                        ProgressValue = p;
+                        StatusText = msg;
+                    }), ct), ct);
+            }
+
             StatusText = $"Exported {written} .scorepak file(s) to {outputDir}.";
             CrashLogger.LogInfo(StatusText);
         }

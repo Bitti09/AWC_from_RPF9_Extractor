@@ -190,6 +190,7 @@
     <string name="news">News</string>
     <string name="talk">Talk</string>
     <string name="score_places">Music in places</string>
+    <string name="score_branches">Branch mixes</string>
     <string name="score_menu">Menu and loading screens</string>
     <string name="settings_packs">Packs</string>
     <string name="settings_folder">Pack folder</string>

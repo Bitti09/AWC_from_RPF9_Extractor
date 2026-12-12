@@ -240,6 +240,7 @@ public sealed class NativeAudioHost : IDisposable
         // SoundFlow modifiers belong to their player; rebuild the effect chain from state.
         foreach (var m in _player.Modifiers.ToList())
         {
+            if (m is null) continue;
             _player.RemoveModifier(m);
         }
 

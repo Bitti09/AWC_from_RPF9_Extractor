@@ -82,6 +82,7 @@ internal object Logos {
             "compound" -> 12f
             "places" -> 48f
             "menu" -> 330f
+            "branches" -> 200f
             else -> 285f
         }
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

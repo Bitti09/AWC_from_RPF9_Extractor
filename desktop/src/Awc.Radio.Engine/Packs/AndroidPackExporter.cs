@@ -5,6 +5,7 @@ using Awc.Audio;
 using Awc.Core.Containers;
 using Awc.Core.GameData;
 using Awc.Core.Json;
+using Awc.Core.Mission;
 using Awc.Core.Score;
 using Awc.Core.Storage;
 using Awc.Core.Textures;
@@ -1155,6 +1156,139 @@ public static class AndroidPackExporter
         }
 
         return (lengths, mixes);
+    }
+
+    /// <summary>
+    /// Writes one extra score pack holding the mission branch mixes: a synthetic
+    /// <c>branches</c> score group whose pieces are ScoreMix recipes over the raw bank stems of
+    /// the referenced pieces, so the Android app mixes them on device with the same
+    /// <c>ScoreMixPlayer</c> as the interactive pieces. Tokens reference pieces by id, internal
+    /// name or title; <c>MissionMixEngine.SilenceToken</c> inserts a 2-second BPM-transition pause.
+    /// Pieces without interactive parts are skipped (their recordings live in their group packs).
+    /// </summary>
+    public static int ExportBranchMixes(
+        string rpfPath,
+        IReadOnlyList<(string Label, IReadOnlyList<string> Tokens)> branches,
+        IReadOnlyList<ScorePiece> pieces,
+        string outputDirectory,
+        Action<double, string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (branches.Count == 0) return 0;
+
+        var byId = new Dictionary<string, ScorePiece>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, ScorePiece>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in pieces)
+        {
+            if (!string.IsNullOrWhiteSpace(p.Id)) byId.TryAdd(p.Id, p);
+            if (!string.IsNullOrWhiteSpace(p.Name)) byName.TryAdd(p.Name, p);
+            if (!string.IsNullOrWhiteSpace(p.Title)) byName.TryAdd(p.Title, p);
+        }
+
+        var recipes = new List<(string Key, string Label, double Sec, List<object?> Clips)>();
+        var uniqueStems = new Dictionary<long, (long Size, long Frames)>();
+        int index = 0;
+        foreach (var (label, tokens) in branches)
+        {
+            ct.ThrowIfCancellationRequested();
+            var clips = new List<object?>();
+            double offset = 0.0;
+            foreach (string token in tokens)
+            {
+                if (token == MissionMixEngine.SilenceToken)
+                {
+                    offset += 2.0; // BPM transition pause, matching the branch builder
+                    continue;
+                }
+
+                if (!byId.TryGetValue(token, out var piece) && !byName.TryGetValue(token, out piece)) continue;
+                if (piece.IsDirectCopy || piece.Parts.Count == 0) continue;
+                var (placed, _) = ScoreEngine.BuildTimeline(piece.Parts);
+                foreach (var pl in placed.OrderBy(p => p.BeginSeconds))
+                {
+                    ScoreClip c = pl.Clip;
+                    long pos = c.Pos;
+                    long size = c.Size;
+                    long stemFrames = c.Frames;
+                    if (size <= 0 || stemFrames <= 0) continue;
+                    uniqueStems.TryGetValue(pos, out var known);
+                    uniqueStems[pos] = (size, Math.Max(known.Frames, stemFrames));
+                    long startF = (long)Math.Round((offset + pl.BeginSeconds) * Rate);
+                    long durF = (long)Math.Round(pl.LengthSeconds * Rate);
+                    if (durF <= 0) continue;
+                    short hr = c.Headroom;
+                    double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0), 5);
+                    long fadeInF = (long)Math.Round(c.FadeInMs * (double)Rate / 1000.0);
+                    clips.Add(new List<object?>
+                    {
+                        "s/" + pos.ToString("x"),
+                        startF,
+                        durF,
+                        c.IsLoop ? 1 : 0,
+                        gain,
+                        fadeInF,
+                        stemFrames,
+                        c.StemName ?? string.Empty,
+                    });
+                }
+
+                offset += piece.DurationSeconds;
+            }
+
+            if (clips.Count == 0 || offset <= 0) continue;
+            recipes.Add(("b_" + index, string.IsNullOrWhiteSpace(label) ? $"Branch {index + 1}" : label,
+                Math.Round(offset, 2), clips));
+            index++;
+        }
+
+        if (recipes.Count == 0) return 0;
+
+        Directory.CreateDirectory(outputDirectory);
+        string packPath = Path.Combine(outputDirectory, "branch_mixes" + AwcPackFormat.ScoreExtension);
+        string work = Path.Combine(outputDirectory, ".awc_pack_work");
+        if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+        Directory.CreateDirectory(work);
+        try
+        {
+            using (var writer = new AwcPackWriter(packPath))
+            {
+                string stemTmp = Path.Combine(work, "_stem.opus");
+                foreach (var (pos, stem) in uniqueStems.OrderBy(kv => kv.Key))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var source = new RawBankOpusPacketSource(rpfPath, pos, stem.Size, frameBudget: stem.Frames);
+                    source.WriteOggOpus(stemTmp);
+                    writer.AddFile("s/" + pos.ToString("x"), stemTmp);
+                }
+
+                var piecesOut = new List<object?>();
+                foreach (var (key, label, sec, clips) in recipes)
+                {
+                    piecesOut.Add(new Dictionary<string, object?>
+                    {
+                        ["k"] = key,
+                        ["t"] = label,
+                        ["s"] = sec,
+                        ["mix"] = clips,
+                    });
+                }
+
+                writer.Finish(new Dictionary<string, object?>
+                {
+                    ["name"] = "Branch mixes",
+                    ["group"] = "branches",
+                    ["logo"] = "",
+                    ["pieces"] = piecesOut,
+                });
+            }
+
+            progress?.Invoke(1.0, $"Branch mixes: {recipes.Count} recipe(s).");
+            return 1;
+        }
+        finally
+        {
+            try { Directory.Delete(work, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>
