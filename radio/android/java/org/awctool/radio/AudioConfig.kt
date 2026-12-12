@@ -82,8 +82,15 @@ object AudioConfig {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
+                // Keep the float pipeline (32-bit IEEE float into AudioTrack — the framework mixer
+                // is float internally, so this is the highest-fidelity app-side path) and pass the
+                // playback-params flag through so speed changes use the platform AudioTrack
+                // instead of falling back to a resampling fallback sink. Audio offload stays off
+                // (the DefaultAudioSink default): offload would route compressed audio through the
+                // DSP and bypass float output and the bit-perfect mixer path.
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
         }
