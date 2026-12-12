@@ -1273,7 +1273,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
                 if (mix != null) {
                     val pk = p.packOf(track)!!
                     val ck = MixCache.keyFor(pk, track.key)
-                    val cached = MixCache.existing(this, ck)
+                    val cached = if (AudioConfig.liveMix(this)) null else MixCache.existing(this, ck)
                     if (cached != null) Media3PackPlayer(this, cached, AudioAttributes.USAGE_MEDIA)
                     else ScoreMixPlayer(pk, mix, AudioAttributes.USAGE_MEDIA, this, ck, AudioConfig.floatDecode(this))
                 } else {

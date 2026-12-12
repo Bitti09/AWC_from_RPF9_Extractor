@@ -29,11 +29,22 @@ object AudioConfig {
     const val PREF_BIT_PERFECT_USB = "bitPerfectUsb"
     const val PREF_PURE_STEREO = "pureStereo"
     const val PREF_ZERO_REENCODE_CACHE = "zeroReencodeCache"
+    const val PREF_LIVE_MIX = "liveMix"
 
     @JvmStatic
     fun floatDecode(c: Context): Boolean =
         c.getSharedPreferences(RadioService.PREFS, Context.MODE_PRIVATE)
             .getBoolean(PREF_FLOAT_DECODE, false)
+
+    /**
+     * When on (default), interactive score pieces always play through the live on-device mixer
+     * (ScoreMixPlayer); the disk cache is then only written for faster later starts and used as
+     * the battery-saver fallback. When off, a cached mix file is played directly when present.
+     */
+    @JvmStatic
+    fun liveMix(c: Context): Boolean =
+        c.getSharedPreferences(RadioService.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_LIVE_MIX, true)
 
     @JvmStatic
     fun bitPerfectUsb(c: Context): Boolean =

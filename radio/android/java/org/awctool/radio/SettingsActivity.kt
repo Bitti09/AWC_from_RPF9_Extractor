@@ -107,6 +107,7 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
     private var fadeOn by mutableStateOf(true)
     private var fadeSec by mutableIntStateOf(5)
     private var floatDecode by mutableStateOf(false)
+    private var liveMix by mutableStateOf(true)
     private var bitPerfectUsb by mutableStateOf(false)
     private var pureStereo by mutableStateOf(false)
     private var zeroReencodeCache by mutableStateOf(false)
@@ -168,6 +169,7 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
         fadeOn = prefs.getBoolean(RadioService.PREF_FADE_ON, true)
         fadeSec = RadioService.fadeSeconds(this)
         floatDecode = AudioConfig.floatDecode(this)
+        liveMix = AudioConfig.liveMix(this)
         bitPerfectUsb = AudioConfig.bitPerfectUsb(this)
         pureStereo = AudioConfig.pureStereo(this)
         zeroReencodeCache = AudioConfig.zeroReencodeCache(this)
@@ -260,6 +262,17 @@ class SettingsActivity : ComponentActivity(), PackStore.Listener {
                     ) { on ->
                         floatDecode = on
                         prefs.edit().putBoolean(AudioConfig.PREF_FLOAT_DECODE, on).apply()
+                    }
+                    ToggleRow(
+                        title = getString(R.string.live_mix),
+                        subtitle = getString(R.string.live_mix_what),
+                        checked = liveMix,
+                        text = text,
+                        muted = muted,
+                        accent = sun
+                    ) { on ->
+                        liveMix = on
+                        prefs.edit().putBoolean(AudioConfig.PREF_LIVE_MIX, on).apply()
                     }
                     if (Build.VERSION.SDK_INT >= 34) {
                         ToggleRow(
