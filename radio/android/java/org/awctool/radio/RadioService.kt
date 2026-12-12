@@ -193,6 +193,7 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
     private var stations: List<Library.Station>? = null
     private var station: Library.Station? = null
     private var engine: Engine? = null
+    private var mixerRef: RadioMixer? = null
     private var audio: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -1075,11 +1076,21 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         AppLog.d("play station $index: $stationName")
     }
 
-    private fun newEngine(st: Library.Station): Engine = Engine(
-        st.programme(content(this), crossfade(this)),
-        clock
-    ) { track -> Media3PackPlayer(this, st.packOf(track)!!, "t/${track.key}", AudioAttributes.USAGE_MEDIA) }.apply {
-        setDj(dj(this@RadioService))
+    private fun newEngine(st: Library.Station): Engine {
+        mixerRef?.release()
+        val mixer = RadioMixer(this, AudioAttributes.USAGE_MEDIA, { track -> st.packOf(track) }, { clock.now() })
+        mixerRef = mixer
+        return Engine(
+            st.programme(content(this), crossfade(this)),
+            clock
+        ) { track ->
+            // On-device mixing first (sample-accurate starts, gain ramps, limiter); Media3 as the
+            // fallback when a track has no pack entry or the mixer cannot start.
+            try { mixer.open(track) } catch (_: RuntimeException) { null }
+                ?: Media3PackPlayer(this, st.packOf(track)!!, "t/${track.key}", AudioAttributes.USAGE_MEDIA)
+        }.apply {
+            setDj(dj(this@RadioService))
+        }
     }
 
     private fun applyProgramme() {
@@ -1298,6 +1309,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         handler.removeCallbacks(pauseTimeout)
         engine?.stop()
         engine = null
+        mixerRef?.release()
+        mixerRef = null
         stations = null
         stationIndex = -1
         val index = indexIn.coerceIn(0, p.songs.size - 1)
@@ -1533,6 +1546,8 @@ class RadioService : MediaLibraryService(), PackStore.Listener {
         handler.removeCallbacksAndMessages(null)
         engine?.stop()
         engine = null
+        mixerRef?.release()
+        mixerRef = null
         closePodcast()
         unregisterReceivers()
         releaseWakeLock()

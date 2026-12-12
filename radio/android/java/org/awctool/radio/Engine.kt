@@ -25,6 +25,15 @@ internal class Engine(
         fun setVolume(volume: Float)
         fun loop()
         fun release()
+
+        /**
+         * Starts the player so its audio begins exactly at [startUtcSec] on the station's UTC
+         * timeline, reading from [offsetSec] into the track. Players that cannot schedule
+         * sample-accurately fall back to starting immediately at [offsetSec].
+         */
+        fun startAtAbs(startUtcSec: Double, offsetSec: Double, volume: Float) {
+            startAt(offsetSec, volume)
+        }
     }
 
     fun interface Factory {
@@ -201,7 +210,7 @@ internal class Engine(
                 }
                 !l.started -> {
                     if (lp.isPrepared() && s.started && now + START_COMPENSATION >= from) {
-                        lp.startAt(max(0.0, now + START_COMPENSATION - from), duck)
+                        lp.startAtAbs(from, max(0.0, now + START_COMPENSATION - from), duck)
                         l.started = true
                     }
                 }
@@ -255,7 +264,8 @@ internal class Engine(
         if (!s.underStarted) {
             if (u.isPrepared() && s.started && now + START_COMPENSATION >= s.item.start) {
                 u.loop()
-                u.startAt(
+                u.startAtAbs(
+                    s.item.start,
                     max(0.0, now + START_COMPENSATION - s.item.start) % max(1.0, bed.sec),
                     bedVolume(s.item, now, duck)
                 )
@@ -343,7 +353,7 @@ internal class Engine(
             if (!s.started) {
                 if (now + 2.0 >= it.start) busy = true
                 if (p.isPrepared() && now + START_COMPENSATION >= it.start) {
-                    p.startAt(max(0.0, now + START_COMPENSATION - it.start), volume(it, now, duck) * behindTalk(s, now))
+                    p.startAtAbs(it.start, max(0.0, now + START_COMPENSATION - it.start), volume(it, now, duck) * behindTalk(s, now))
                     s.started = true
                 }
             } else {
