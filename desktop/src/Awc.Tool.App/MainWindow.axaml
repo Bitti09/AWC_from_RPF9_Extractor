@@ -330,6 +330,8 @@
                 <CheckBox Content="Flat −6 dB headroom" IsChecked="{Binding ScoreFlatHeadroom}" Margin="0,0,10,0"
                           ToolTip.Tip="Play the stems at SparkIV's flat -6 dB instead of their own mix levels from the music chunk. The clip's AWC headroom stays applied either way." />
                 <Button Content="{Binding Loc[score_btn_export_names]}" Click="OnExportScoreNamesClick" Margin="0,0,8,0" />
+                <Button Content="Interactive player…" Click="OnOpenScoreLiveClick" Margin="0,0,8,0"
+                        ToolTip.Tip="Play the selected piece live: sections as pads, switching on the next bar or beat, follow on/off, stem mixer." />
                 <Button Content="Expand all" Command="{Binding ExpandAllScoreCommand}" Padding="9,5" Margin="0,0,5,0" />
                 <Button Content="Collapse all" Command="{Binding CollapseAllScoreCommand}" Padding="9,5" Margin="0,0,10,0" />
                 <TextBlock Text="{Binding Loc[score_lbl_branch]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource VcMutedBrush}" />

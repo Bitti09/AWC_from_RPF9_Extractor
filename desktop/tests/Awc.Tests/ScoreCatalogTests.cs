@@ -122,7 +122,7 @@ public sealed class ScoreCatalogTests
         var pcm = new float[(runInFrames + trackFrames) * 2];
         for (int i = 0; i < pcm.Length; i++) pcm[i] = i;
 
-        var runIn = ScoreTimelineDataProvider.SplitRunIn(ref pcm, trackFrames);
+        var runIn = ScoreClipAudio.SplitRunIn(ref pcm, trackFrames);
 
         Assert.NotNull(runIn);
         Assert.Equal(trackFrames * 2, pcm.Length);
@@ -137,7 +137,7 @@ public sealed class ScoreCatalogTests
         var pcm = new float[1_000 * 2];
         for (int i = 0; i < pcm.Length; i++) pcm[i] = i;
 
-        var runIn = ScoreTimelineDataProvider.SplitRunIn(ref pcm, 800);
+        var runIn = ScoreClipAudio.SplitRunIn(ref pcm, 800);
 
         Assert.Null(runIn);
         Assert.Equal(800 * 2, pcm.Length);

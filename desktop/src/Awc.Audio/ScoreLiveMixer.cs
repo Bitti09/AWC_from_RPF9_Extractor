@@ -1,0 +1,540 @@
+using Awc.Core.Score;
+using SoundFlow.Enums;
+using SoundFlow.Interfaces;
+using SoundFlow.Metadata.Models;
+
+namespace Awc.Audio;
+
+/// <summary>How a section change asked for by hand is timed (SparkIV: MusicSwitchTiming).</summary>
+public enum ScoreSwitchTiming
+{
+    NextBar,
+    NextBeat,
+    Now,
+}
+
+/// <summary>A stem's live controls in a <see cref="ScoreLiveMixer"/>.</summary>
+public sealed class LiveStem
+{
+    private float _gain = 1.0f;
+    private int _muted;
+    private int _soloed;
+
+    public string Name { get; }
+    public LiveStem(string name) => Name = name;
+
+    /// <summary>The fader on top of the mix the catalog describes (linear, 1 = as mixed).</summary>
+    public float Gain
+    {
+        get => Volatile.Read(ref _gain);
+        set => Volatile.Write(ref _gain, Math.Clamp(value, 0.0f, 4.0f));
+    }
+
+    public bool Muted
+    {
+        get => Volatile.Read(ref _muted) != 0;
+        set => Volatile.Write(ref _muted, value ? 1 : 0);
+    }
+
+    public bool Soloed
+    {
+        get => Volatile.Read(ref _soloed) != 0;
+        set => Volatile.Write(ref _soloed, value ? 1 : 0);
+    }
+
+    public override string ToString() => Name;
+}
+
+/// <summary>One clip that is sounding at a moment, for the player's view.</summary>
+public sealed record LiveVoice(string Stem, long PosFrames, long LengthFrames, bool Loops, bool Fading);
+
+/// <summary>What plays at one moment (the section, its position, its voices and the stems' peak levels).</summary>
+public sealed class LiveMoment
+{
+    public int PartIndex { get; init; } = -1;
+    public double Seconds { get; init; }
+    public double PartSeconds { get; init; }
+    public IReadOnlyList<LiveVoice> Voices { get; init; } = [];
+    /// <summary>Peak per stem name (linear 0..1 of full scale, after its gain).</summary>
+    public IReadOnlyDictionary<string, float> Peaks { get; init; } = new Dictionary<string, float>();
+    public float MasterPeak { get; init; }
+}
+
+/// <summary>
+/// A live player for the sections of one score piece, following SparkIV's <c>MusicMixer</c>: a section starts its
+/// layers together, a clip loops at its AWC loop point (or plays once), a hand-picked change waits for the next bar
+/// or beat of the playing section, a section goes on by itself with the next part of the piece, and a clip that the
+/// next section keeps (same stem and track) goes on instead of restarting. Output is stereo; each stem has a live
+/// gain, mute and solo, and its peak is measured for the view.
+/// </summary>
+public sealed class ScoreLiveMixer : ISoundDataProvider
+{
+    public const int Rate = AudioPipelineConfig.DefaultSampleRate;
+    private const int FadeFrames = 480; // 10 ms, so a clip that is cut off does not click
+
+    private sealed class Voice
+    {
+        public ScoreClip Clip = null!;
+        public ScoreClipAudio Audio = null!;
+        public long Start;
+        public long Pos;
+        public long LoopStart;
+        public float[]? FadeTarget;
+        public bool LinearTarget;
+        public bool Done;
+        public long FadeLeft = -1;
+        public bool IsHit;
+        public long FadeIn;
+    }
+
+    private readonly object _gate = new();
+    private readonly string _archivePath;
+    private readonly bool _flatHeadroom;
+    private readonly List<ScorePart> _parts;
+    private readonly List<Voice> _voices = [];
+    private readonly List<(long Frame, int Part)> _partQueue = [];
+    private readonly Dictionary<string, LiveStem> _stems = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<(LiveMoment Moment, long Frame)> _moments = new();
+
+    private long _now;
+    private long _partStart;
+    private int _partIndex = -1;
+    private bool _followSections = true;
+    private bool _loopPiece;
+    private float _master = 1.0f;
+    private float _masterPeak;
+
+    public ScoreLiveMixer(string archivePath, ScorePiece piece, bool flatHeadroom = false)
+    {
+        _archivePath = archivePath;
+        _flatHeadroom = flatHeadroom;
+        _parts = piece.Parts.ToList();
+        foreach (var stem in piece.Parts.SelectMany(p => p.Clips).Select(c => c.StemName).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            _stems.TryAdd(stem, new LiveStem(stem));
+        }
+
+        if (_parts.Count > 0)
+        {
+            _partIndex = 0;
+        }
+    }
+
+    public IReadOnlyList<ScorePart> Parts => _parts;
+    public IReadOnlyDictionary<string, LiveStem> Stems => _stems;
+    public int PartIndex { get { lock (_gate) return _partIndex; } }
+    public bool FollowSections { get => _followSections; set => _followSections = value; }
+    public bool LoopPiece { get => _loopPiece; set => _loopPiece = value; }
+
+    /// <summary>The level of the whole mix (linear, 1 = 0 dB).</summary>
+    public float Master { get => _master; set => _master = Math.Clamp(value, 0f, 4f); }
+
+    public int Position => (int)Math.Min(int.MaxValue, _now * 2);
+    public int Length => int.MaxValue & ~1;
+    public bool CanSeek => false;
+    public SampleFormat SampleFormat => SampleFormat.F32;
+    public int SampleRate => Rate;
+    public bool IsDisposed { get; private set; }
+    public SoundFormatInfo? FormatInfo { get; } = new() { SampleRate = Rate, ChannelCount = 2 };
+
+    public event EventHandler<EventArgs>? EndOfStreamReached;
+    public event EventHandler<PositionChangedEventArgs>? PositionChanged;
+
+    /// <summary>Decodes what the section and its follow need, so starting it does not stall the device thread.</summary>
+    public void Prepare(int partIndex, CancellationToken ct = default)
+    {
+        if (partIndex < 0 || partIndex >= _parts.Count)
+        {
+            return;
+        }
+
+        var clips = new List<ScoreClip>();
+        for (int i = partIndex, n = 0; i >= 0 && i < _parts.Count && n < 8; i = NextPart(i), n++)
+        {
+            clips.AddRange(_parts[i].Clips);
+            if (!_followSections || !HasNext(i))
+            {
+                break;
+            }
+        }
+
+        ScoreClipAudioCache.Prefetch(_archivePath, clips, ct);
+    }
+
+    /// <summary>Starts <paramref name="partIndex"/> at the next bar or beat of the playing section (or at once).</summary>
+    public void Change(int partIndex, ScoreSwitchTiming timing)
+    {
+        if (partIndex < 0 || partIndex >= _parts.Count)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            long at = _now;
+            var current = CurrentPart();
+            if (current is not null && timing != ScoreSwitchTiming.Now && _voices.Any(v => !v.Done))
+            {
+                double unit = timing == ScoreSwitchTiming.NextBeat ? SecondsPerBeat(current) : SecondsPerBar(current);
+                long step = Math.Max(1, (long)Math.Round(unit * Rate));
+                long since = _now - _partStart;
+                at = _partStart + (since + step - 1) / step * step;
+            }
+
+            _partQueue.Clear();
+            _partQueue.Add((at, partIndex));
+        }
+    }
+
+    /// <summary>Plays a clip once on top at the next beat (SparkIV's hit button).</summary>
+    public void Hit(ScoreClip clip)
+    {
+        var audio = ScoreClipAudioCache.Get(_archivePath, clip);
+        if (audio is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            long at = _now;
+            var current = CurrentPart();
+            if (current is not null)
+            {
+                long step = Math.Max(1, (long)Math.Round(SecondsPerBeat(current) * Rate));
+                at = _partStart + (_now - _partStart + step - 1) / step * step;
+            }
+
+            _voices.Add(new Voice
+            {
+                Clip = clip, Audio = audio, Start = at, LoopStart = -1, IsHit = true,
+            });
+        }
+    }
+
+    /// <summary>What is heard at <paramref name="audible"/> (a little behind what has been rendered).</summary>
+    public LiveMoment Moment(long audible)
+    {
+        lock (_gate)
+        {
+            if (audible > _now || audible < 0) audible = _now;
+            var part = CurrentPart();
+            var voices = new List<LiveVoice>();
+            foreach (var v in _voices)
+            {
+                if (v.Done || v.Start > audible) continue;
+                long frames = v.Audio.Pcm.Length / 2;
+                long pos = v.Pos - (_now - audible);
+                if (pos < 0)
+                {
+                    long loop = frames - v.LoopStart;
+                    if (v.LoopStart < 0 || loop <= 0) continue;
+                    pos = v.LoopStart + ((pos - v.LoopStart) % loop + loop) % loop;
+                }
+
+                voices.Add(new LiveVoice(v.Clip.StemName, pos, frames, v.LoopStart >= 0, v.FadeLeft >= 0));
+            }
+
+            var peaks = _moments.Count > 0 ? _moments.Last().Moment.Peaks : new Dictionary<string, float>();
+            return new LiveMoment
+            {
+                PartIndex = _partIndex,
+                Seconds = part is null ? 0 : Math.Max(0, (audible - _partStart) / (double)Rate),
+                PartSeconds = part?.DurationSeconds ?? 0,
+                Voices = voices,
+                Peaks = peaks,
+                MasterPeak = peaks.Count == 0 ? 0 : peaks.Values.Max(),
+            };
+        }
+    }
+
+    public int ReadBytes(Span<float> buffer)
+    {
+        lock (_gate)
+        {
+            if (IsDisposed || buffer.IsEmpty)
+            {
+                return 0;
+            }
+
+            int frames = buffer.Length / 2;
+            buffer.Clear();
+            if (frames <= 0)
+            {
+                return 0;
+            }
+
+            var peaks = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            int done = 0;
+            while (done < frames)
+            {
+                RunEvents();
+                long end = _now + (frames - done);
+                long next = NextEventFrame();
+                if (next > _now && next < end) end = next;
+                int n = (int)(end - _now);
+                if (n > 0)
+                {
+                    Render(buffer, done * 2, n, peaks);
+                    done += n;
+                    _now += n;
+                }
+                else if (next == long.MaxValue)
+                {
+                    // nothing scheduled and nothing playing: silence to the end of the block
+                    _now += frames - done;
+                    done = frames;
+                }
+            }
+
+            // master + soft limit
+            float peak = 0;
+            for (int i = 0; i < frames * 2; i++)
+            {
+                float v = buffer[i] * _master;
+                if (v > 0.95f) v = 0.95f + 0.05f * MathF.Tanh((v - 0.95f) / 0.05f);
+                else if (v < -0.95f) v = -0.95f - 0.05f * MathF.Tanh((-v - 0.95f) / 0.05f);
+                buffer[i] = v;
+                float a = Math.Abs(v);
+                if (a > peak) peak = a;
+            }
+
+            _voices.RemoveAll(v => v.Done);
+            _masterPeak = peak > _masterPeak ? peak : Math.Max(0, _masterPeak - 0.01f);
+            _moments.Enqueue((new LiveMoment
+            {
+                PartIndex = _partIndex, Seconds = (double)(_now - _partStart) / Rate,
+                PartSeconds = CurrentPart()?.DurationSeconds ?? 0, Peaks = peaks, MasterPeak = peak,
+            }, _now));
+            while (_moments.Count > 2) _moments.Dequeue();
+
+            PositionChanged?.Invoke(this, new PositionChangedEventArgs((int)Math.Min(int.MaxValue, _now * 2)));
+            return frames * 2;
+        }
+    }
+
+    public void Seek(int offset) { /* a live player only moves by changing sections */ }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            IsDisposed = true;
+            EndOfStreamReached?.Invoke(this, EventArgs.Empty);
+            _voices.Clear();
+            _partQueue.Clear();
+        }
+    }
+
+    private ScorePart? CurrentPart() => _partIndex >= 0 && _partIndex < _parts.Count ? _parts[_partIndex] : null;
+
+    private bool HasNext(int index) => index + 1 < _parts.Count;
+
+    private int NextPart(int index)
+    {
+        if (index + 1 < _parts.Count) return index + 1;
+        return _loopPiece ? 0 : -1;
+    }
+
+    private static double SecondsPerBeat(ScorePart part) => part.Bpm > 1 ? 60.0 / part.Bpm : 0.5;
+    private static double SecondsPerBar(ScorePart part) => SecondsPerBeat(part) * Math.Max(1, part.BeatsPerBar);
+
+    private long NextEventFrame()
+    {
+        long next = long.MaxValue;
+        foreach (var q in _partQueue) next = Math.Min(next, q.Frame);
+        foreach (var v in _voices)
+        {
+            if (!v.Done && v.Start > _now) next = Math.Min(next, v.Start);
+        }
+
+        return next;
+    }
+
+    private void RunEvents()
+    {
+        for (int i = 0; i < _partQueue.Count; i++)
+        {
+            if (_partQueue[i].Frame > _now) continue;
+            int part = _partQueue[i].Part;
+            _partQueue.RemoveAt(i--);
+            StartPart(part);
+        }
+    }
+
+    private void StartPart(int index)
+    {
+        if (index < 0 || index >= _parts.Count)
+        {
+            return;
+        }
+
+        _partIndex = index;
+        _partStart = _now;
+        var keep = new HashSet<Voice>();
+        foreach (var clip in _parts[index].Clips)
+        {
+            if (clip.Frames <= 0) continue;
+            var audio = ScoreClipAudioCache.Get(_archivePath, clip);
+            if (audio is null) continue;
+
+            // the same track on the same stem goes on instead of starting again
+            var voice = _voices.FirstOrDefault(v => !v.Done && v.FadeLeft < 0 && !keep.Contains(v) &&
+                                                    string.Equals(v.Clip.StemName, clip.StemName, StringComparison.OrdinalIgnoreCase) &&
+                                                    v.Clip.Pos == clip.Pos);
+            if (voice is not null)
+            {
+                voice.Clip = clip;
+                keep.Add(voice);
+                continue;
+            }
+
+            long start = _now + (long)Math.Round(clip.FromSeconds * Rate);
+            var fresh = new Voice
+            {
+                Clip = clip,
+                Audio = audio,
+                Start = Math.Max(_now, start),
+                LoopStart = LoopStartOf(clip, audio),
+            };
+            (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, fresh.LoopStart);
+            _voices.Add(fresh);
+            keep.Add(fresh);
+        }
+
+        foreach (var v in _voices)
+        {
+            if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit) v.FadeLeft = FadeFrames;
+        }
+
+        if (_followSections)
+        {
+            int next = NextPart(index);
+            if (next >= 0)
+            {
+                long at = _now + (long)Math.Round(_parts[index].DurationSeconds * Rate);
+                _partQueue.Add((at, next));
+            }
+        }
+    }
+
+    private static long LoopStartOf(ScoreClip clip, ScoreClipAudio audio)
+    {
+        long frames = audio.Pcm.Length / 2;
+        if (!clip.IsLoop) return -1;
+        long start = clip.LoopStart;
+        return start > 0 && start < frames ? start : 0;
+    }
+
+    private static (float[]? Target, bool Linear) FadeTargetOf(ScoreClip clip, ScoreClipAudio audio, long loopStart)
+    {
+        const int fade = FadeFrames;
+        if (loopStart < 0)
+        {
+            return (null, false);
+        }
+
+        long frames = audio.Pcm.Length / 2;
+        if (loopStart > fade && frames > 2 * fade)
+        {
+            var target = new float[fade * 2];
+            Array.Copy(audio.Pcm, (int)((loopStart - fade) * 2), target, 0, target.Length);
+            return (target, false);
+        }
+
+        if (loopStart <= 0 && audio.RunIn is { Length: >= fade * 2 })
+        {
+            var target = new float[fade * 2];
+            Array.Copy(audio.RunIn, audio.RunIn.Length - target.Length, target, 0, target.Length);
+            return (target, true);
+        }
+
+        return (null, false);
+    }
+
+    private void Render(Span<float> buffer, int offset, int n, Dictionary<string, float> peaks)
+    {
+        bool anySolo = _stems.Values.Any(s => s.Soloed);
+        foreach (var v in _voices)
+        {
+            if (v.Done) continue;
+            long frames = v.Audio.Pcm.Length / 2;
+            if (frames <= 0) { v.Done = true; continue; }
+            float gain = _flatHeadroom ? ScoreTimelineDataProvider.FlatHeadroomGain : v.Clip.StemGain;
+            if (!float.IsFinite(gain) || gain < 0) gain = 1f;
+            bool muted = false;
+            if (_stems.TryGetValue(v.Clip.StemName, out var stem))
+            {
+                gain *= stem.Gain;
+                muted = stem.Muted || (anySolo && !stem.Soloed);
+            }
+
+            float peak = 0;
+            int i = 0;
+            if (v.Start > _now)
+            {
+                long wait = v.Start - _now;
+                if (wait >= n) continue;
+                i = (int)wait;
+            }
+
+            var pcm = v.Audio.Pcm;
+            for (; i < n; i++)
+            {
+                if (v.Pos >= frames)
+                {
+                    if (v.LoopStart >= 0) v.Pos = v.LoopStart;
+                    else { v.Done = true; break; }
+                }
+
+                float f = 1f;
+                if (v.FadeIn > 0) { f = 1f - (float)v.FadeIn / FadeFrames; v.FadeIn--; }
+                if (v.FadeLeft >= 0)
+                {
+                    if (v.FadeLeft == 0) { v.Done = true; break; }
+                    f = (float)v.FadeLeft / FadeFrames;
+                    v.FadeLeft--;
+                }
+
+                long src = v.Pos * 2;
+                float l = pcm[src], r = pcm[src + 1];
+                if (v.FadeTarget is not null && v.Pos >= frames - FadeFrames)
+                {
+                    int j = (int)((v.Pos - (frames - FadeFrames)) * 2);
+                    if (j >= 0 && j + 1 < v.FadeTarget.Length)
+                    {
+                        float a = (j / 2 + 0.5f) / FadeFrames;
+                        float keep = v.LinearTarget ? 1f - a : MathF.Cos(a * MathF.PI / 2);
+                        float take = v.LinearTarget ? a : MathF.Sin(a * MathF.PI / 2);
+                        l = l * keep + v.FadeTarget[j] * take;
+                        r = r * keep + v.FadeTarget[j + 1] * take;
+                    }
+                }
+
+                l *= f * gain;
+                r *= f * gain;
+                if (!muted)
+                {
+                    int k = offset + i * 2;
+                    buffer[k] += l;
+                    buffer[k + 1] += r;
+                }
+
+                float p = Math.Max(Math.Abs(l), Math.Abs(r));
+                if (p > peak) peak = p;
+                v.Pos++;
+            }
+
+            if (peak > 0 || muted)
+            {
+                string name = v.Clip.StemName;
+                peaks.TryGetValue(name, out float old);
+                peaks[name] = Math.Max(old, peak);
+            }
+        }
+
+        _masterPeak = Math.Max(_masterPeak, peaks.Count == 0 ? 0 : peaks.Values.Max());
+    }
+
+    public LiveMoment Peek() => Moment(_now);
+}

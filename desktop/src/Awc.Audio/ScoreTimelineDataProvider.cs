@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Awc.Core.Score;
 using SoundFlow.Enums;
 using SoundFlow.Interfaces;
@@ -94,8 +93,8 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
         int totalFrames = Math.Max(1, (int)Math.Ceiling(totalSec * Rate));
 
         // 1. Decode each unique clip once into stereo float PCM, on several cores (SparkIV: cores - 2),
-        //    from the cache when an earlier piece already decoded it. A score track can carry the encoder's
-        //    run-in in front; DecodeClip cuts it and keeps the 20 ms for the loop joint.
+        //    from the shared cache when an earlier piece already decoded it. A score track can carry the encoder's
+        //    run-in in front; the cache cuts it and keeps the 20 ms for the loop joint.
         var decodedByPos = DecodeClips(archivePath, placed.Select(p => p.Clip).DistinctBy(c => c.Pos).ToList(), cancellationToken);
 
         // 2. Group placed clips into named stem lanes (exact sample placement + loop tiling + fades).
@@ -275,88 +274,21 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
         return (start, null, false);
     }
 
-    /// <summary>SparkIV's <c>TrimOpusAuto</c>: cut the encoder's run-in (1920+ frames) in front of a score track.</summary>
-    /// <returns>The run-in (stereo, up to 960 frames), or null when the track has none.</returns>
-    public static float[]? SplitRunIn(ref float[] pcm, long expectedFrames)
+    private static Dictionary<long, ScoreClipAudio> DecodeClips(string archivePath, List<ScoreClip> clips, CancellationToken ct)
     {
-        long expected = Math.Min(expectedFrames, int.MaxValue / 2);
-        if (expected <= 0)
-        {
-            return null;
-        }
-
-        int targetSamples = (int)expected * 2;
-        int decodedFrames = pcm.Length / 2;
-        int extra = decodedFrames - (int)expected;
-
-        if (extra < StreamedOpusRunIn)
-        {
-            if (pcm.Length != targetSamples)
-            {
-                Array.Resize(ref pcm, targetSamples);
-            }
-
-            return null;
-        }
-
-        int take = Math.Min(960, extra);
-        var runIn = new float[take * 2];
-        Array.Copy(pcm, (extra - take) * 2, runIn, 0, take * 2);
-        var track = new float[targetSamples];
-        Array.Copy(pcm, extra * 2, track, 0, track.Length);
-        pcm = track;
-        return runIn;
-    }
-
-    /// <summary>The decoded/trimmed audio of a clip plus its run-in, from the cache when possible.</summary>
-    internal sealed record DecodedClip(float[] Pcm, float[]? RunIn);
-
-    private static Dictionary<long, DecodedClip> DecodeClips(string archivePath, List<ScoreClip> clips, CancellationToken ct)
-    {
-        var outp = new ConcurrentDictionary<long, DecodedClip>();
-        int threads = Math.Clamp(Environment.ProcessorCount - 2, 1, 6);
-        var options = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct };
-        Parallel.ForEach(clips, options, clip =>
-        {
-            if (ClipCache.TryGet(clip, out var cached))
-            {
-                outp[clip.Pos] = cached;
-                return;
-            }
-
-            var decoded = DecodeClip(archivePath, clip, ct);
-            if (decoded is not null)
-            {
-                ClipCache.Set(clip, decoded);
-                outp[clip.Pos] = decoded;
-            }
-        });
-        return new Dictionary<long, DecodedClip>(outp);
-    }
-
-    private static DecodedClip? DecodeClip(string archivePath, ScoreClip clip, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        using var pkt = new RawBankOpusPacketSource(archivePath, clip.Pos, clip.Size, clip.Channels, clip.Headroom, applyHeadroom: true);
-        using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-        var pcm = new float[prov.Length];
-        int filled = 0;
-        while (filled < pcm.Length)
+        ScoreClipAudioCache.Prefetch(archivePath, clips, ct);
+        var outp = new Dictionary<long, ScoreClipAudio>();
+        foreach (var clip in clips)
         {
             ct.ThrowIfCancellationRequested();
-            int n = prov.ReadBytes(pcm.AsSpan(filled));
-            if (n <= 0) break;
-            filled += n;
-        }
-        if (filled < pcm.Length)
-        {
-            Array.Resize(ref pcm, filled);
+            var audio = ScoreClipAudioCache.Get(archivePath, clip, ct);
+            if (audio is not null)
+            {
+                outp[clip.Pos] = audio;
+            }
         }
 
-        // Truncate/pad to the exact Clip.Frames from chunk 0x76 so loops never drift (awc_score.py:976-977),
-        // but keep a run-in that sits in front of the track apart from it.
-        var runIn = clip.Frames > 0 ? SplitRunIn(ref pcm, clip.Frames) : null;
-        return new DecodedClip(pcm, runIn);
+        return outp;
     }
 
     /// <summary>Fades the last <paramref name="frames"/> frames before <paramref name="endFrame"/> of a lane to silence.</summary>
@@ -370,62 +302,6 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             int idx = (start + i) * 2;
             lane[idx] *= g;
             lane[idx + 1] *= g;
-        }
-    }
-
-    /// <summary>A byte-capped LRU of decoded clips shared by the pieces of a session (SparkIV's ScoreAudio cache).</summary>
-    private static class ClipCache
-    {
-        private const long MaxBytes = 384L * 1024 * 1024;
-        private readonly record struct Key(long Pos, long Size, long Frames, int Channels, short Headroom);
-
-        private static readonly Lock Gate = new();
-        private static readonly Dictionary<Key, LinkedListNode<(Key Key, DecodedClip Value)>> Map = [];
-        private static readonly LinkedList<(Key Key, DecodedClip Value)> Lru = [];
-        private static long _bytes;
-
-        public static bool TryGet(ScoreClip clip, out DecodedClip value)
-        {
-            var key = new Key(clip.Pos, clip.Size, clip.Frames, clip.Channels, clip.Headroom);
-            lock (Gate)
-            {
-                if (Map.TryGetValue(key, out var node))
-                {
-                    Lru.Remove(node);
-                    Lru.AddFirst(node);
-                    value = node.Value.Value;
-                    return true;
-                }
-            }
-
-            value = null!;
-            return false;
-        }
-
-        public static void Set(ScoreClip clip, DecodedClip value)
-        {
-            var key = new Key(clip.Pos, clip.Size, clip.Frames, clip.Channels, clip.Headroom);
-            long bytes = value.Pcm.LongLength * sizeof(float) + (value.RunIn?.LongLength ?? 0) * sizeof(float);
-            lock (Gate)
-            {
-                if (Map.TryGetValue(key, out var existing))
-                {
-                    Lru.Remove(existing);
-                    _bytes -= existing.Value.Value.Pcm.LongLength * sizeof(float) + (existing.Value.Value.RunIn?.LongLength ?? 0) * sizeof(float);
-                    Map.Remove(key);
-                }
-
-                var node = Lru.AddFirst((key, value));
-                Map[key] = node;
-                _bytes += bytes;
-                while (_bytes > MaxBytes && Lru.Count > 1)
-                {
-                    var last = Lru.Last!;
-                    Lru.RemoveLast();
-                    Map.Remove(last.Value.Key);
-                    _bytes -= last.Value.Value.Pcm.LongLength * sizeof(float) + (last.Value.Value.RunIn?.LongLength ?? 0) * sizeof(float);
-                }
-            }
         }
     }
 

@@ -38,6 +38,8 @@ public sealed class ScorePart
 {
     public string Name { get; set; } = string.Empty;
     public double DurationSeconds { get; set; }
+    /// <summary>The section's tempo, so parts of one piece can differ (BIL House: 128 and 119.5).</summary>
+    public double Bpm { get; set; }
     /// <summary>The section's metre (4 in every section SparkIV checked).</summary>
     public int BeatsPerBar { get; set; } = 4;
     public List<ScoreClip> Clips { get; set; } = [];
@@ -178,6 +180,7 @@ public static class ScoreEngine
                             var part = new ScorePart
                             {
                                 DurationSeconds = GetDouble(partEl, "sec"),
+                                Bpm = GetDouble(partEl, "bpm"),
                                 BeatsPerBar = Math.Clamp((int)GetDouble(partEl, "bb", 4), 1, 32),
                             };
                             if (partEl.TryGetProperty("clips", out var clipsEl) && clipsEl.ValueKind == JsonValueKind.Array)

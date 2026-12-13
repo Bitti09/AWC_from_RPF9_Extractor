@@ -22,7 +22,7 @@ namespace Awc.Core.Score;
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 12;
+    public const int Version = 13;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -733,6 +733,7 @@ public static partial class ScoreCatalogBuilder
     private sealed class PartData
     {
         public double Sec;
+        public double Bpm;
         public int BeatsPerBar = 4;
         public List<ClipEntry> Clips = [];
         public List<string> Listed = [];
@@ -796,6 +797,7 @@ public static partial class ScoreCatalogBuilder
         return new PartData
         {
             Sec = Math.Round(seconds, 4),
+            Bpm = sec.Bpm,
             BeatsPerBar = Math.Max(1, sec.BeatsPerBar),
             Clips = clips,
             Listed = sec.Listed.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList(),
@@ -998,6 +1000,7 @@ public static partial class ScoreCatalogBuilder
                 ["parts"] = parts.Select(p => new Dictionary<string, object?>
                 {
                     ["sec"] = p.Sec,
+                    ["bpm"] = Math.Round(p.Bpm, 2),
                     ["bb"] = p.BeatsPerBar,
                     ["clips"] = p.Clips.Select(c => (object)c.ToList()).ToList(),
                     ["listed"] = p.Listed,

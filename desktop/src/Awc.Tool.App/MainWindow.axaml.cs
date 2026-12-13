@@ -375,6 +375,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnOpenScoreLiveClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedScorePiece is not { } piece)
+        {
+            ViewModel.StatusText = "Select a score piece first.";
+            return;
+        }
+
+        string archive = ViewModel.ScoreArchivePath;
+        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
+        {
+            ViewModel.StatusText = "Audio archive (audio.rpf) not found.";
+            return;
+        }
+
+        var window = new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
+        await window.ShowDialog(this);
+    }
+
     private async void OnContextSetTitleArtistClick(object? sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedStream is not { } stream) return;
