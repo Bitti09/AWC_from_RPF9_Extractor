@@ -261,6 +261,7 @@ public static class ScoreEngine
                         {
                             var part = new ScorePart
                             {
+                                Name = GetStr(partEl, "name"),
                                 DurationSeconds = GetDouble(partEl, "sec"),
                                 Bpm = GetDouble(partEl, "bpm"),
                                 BeatsPerBar = Math.Clamp((int)GetDouble(partEl, "bb", 4), 1, 32),

@@ -159,7 +159,7 @@ public partial class ScoreLiveWindow : Window
         _host.Play(_mixer, 0.0, ownsProvider: true);
         _host.Volume = 0.8f;
 
-        PartsList.ItemsSource = piece.Parts.Select((p, i) => new LivePartRow(i, p)).ToList();
+        PartsList.ItemsSource = piece.Parts.Select((p, i) => new LivePartRow(i, p, string.IsNullOrWhiteSpace(p.Name) ? null : p.Name)).ToList();
         foreach (var stem in _mixer.Stems.Values)
         {
             _stemRows.Add(new LiveStemRow(stem));

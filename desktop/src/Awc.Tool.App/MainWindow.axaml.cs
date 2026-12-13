@@ -400,13 +400,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var score = ViewModel.ScoreMusic.Scores.FirstOrDefault(s => s.Project == piece.Project && s.Sections.Count > 0);
-        string display = !string.IsNullOrWhiteSpace(piece.Subgroup)
-            ? (string.IsNullOrWhiteSpace(piece.Title) ? piece.Subgroup : $"{piece.Subgroup} — {piece.Title}")
-            : piece.Title;
-        var window = score is not null
-            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom, display, piece.Title)
-            : new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
+        // Play the piece's own chain (the same order the score branch shows); the score-wide
+        // section list is not the mission order and must not drive the pads.
+        var window = new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
         await window.ShowDialog(this);
     }
 

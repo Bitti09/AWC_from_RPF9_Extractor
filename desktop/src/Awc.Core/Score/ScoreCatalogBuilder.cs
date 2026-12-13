@@ -22,7 +22,7 @@ namespace Awc.Core.Score;
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 17;
+    public const int Version = 18;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -745,6 +745,7 @@ public static partial class ScoreCatalogBuilder
 
     private sealed class PartData
     {
+        public string Name = string.Empty;
         public double Sec;
         public double Bpm;
         public int BeatsPerBar = 4;
@@ -981,7 +982,12 @@ public static partial class ScoreCatalogBuilder
             }
 
             if (chain.Count == 0) continue;
-            var parts = chain.Select(c => data[c]!).ToList();
+            var parts = chain.Select(c =>
+            {
+                var p = data[c]!;
+                p.Name = sections.TryGetValue(c, out var sec) ? sec.Name : string.Empty;
+                return p;
+            }).ToList();
             var key = new List<object>();
             foreach (var p in parts)
             {
@@ -1014,6 +1020,7 @@ public static partial class ScoreCatalogBuilder
                 ["sec"] = Math.Round(total, 2),
                 ["parts"] = parts.Select(p => new Dictionary<string, object?>
                 {
+                    ["name"] = p.Name,
                     ["sec"] = p.Sec,
                     ["bpm"] = Math.Round(p.Bpm, 2),
                     ["bb"] = p.BeatsPerBar,
