@@ -4,42 +4,54 @@
         x:CompileBindings="False"
         Title="Interactive music"
         Icon="avares://Awc.UI.Common/Assets/app-icon.png"
-        Width="1000"
-        Height="640"
-        MinWidth="760"
-        MinHeight="460"
+        Width="1100"
+        Height="660"
+        MinWidth="920"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner">
 
   <DockPanel Margin="14">
     <!-- Transport -->
     <Border DockPanel.Dock="Top" Classes="card" Padding="12,10" Margin="0,0,0,10">
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Spacing="2">
-          <TextBlock x:Name="HeaderText" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
-          <TextBlock x:Name="PositionText" FontSize="12" FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}" />
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button x:Name="PlayPauseButton" Content="Pause" Click="OnPlayPauseClick" Width="78" />
-          <Button Content="Stop" Click="OnStopClick" Width="70" />
-          <TextBlock Text="Switch" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-          <ComboBox x:Name="TimingBox" Width="106" SelectedIndex="0">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+          <StackPanel Spacing="3">
+            <TextBlock x:Name="HeaderText" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}"
+                       TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="PositionText" FontSize="12" FontFamily="Consolas,Monospace"
+                       Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" />
+            <ProgressBar x:Name="SectionProgress" Minimum="0" Maximum="1" Height="4" Width="320"
+                         HorizontalAlignment="Left" Margin="0,2,0,0" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+            <Button x:Name="PlayPauseButton" Content="Pause" Click="OnPlayPauseClick" Width="82" />
+            <Button Content="Stop" Click="OnStopClick" Width="72" />
+          </StackPanel>
+        </Grid>
+
+        <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <TextBlock Text="Switch" VerticalAlignment="Center" Margin="0,0,6,4" Foreground="{DynamicResource VcMutedBrush}" />
+          <ComboBox x:Name="TimingBox" Width="104" SelectedIndex="0" Margin="0,0,12,4">
             <ComboBoxItem Content="next bar" />
             <ComboBoxItem Content="next beat" />
             <ComboBoxItem Content="now" />
           </ComboBox>
-          <CheckBox x:Name="FollowBox" Content="Follow on" IsChecked="True" />
-          <CheckBox x:Name="LoopBox" Content="Loop piece" />
-          <ComboBox x:Name="OutputBox" Width="82" SelectedIndex="0">
+          <CheckBox x:Name="FollowBox" Content="Follow on" IsChecked="True" Margin="0,0,12,4" />
+          <CheckBox x:Name="LoopBox" Content="Loop piece" Margin="0,0,12,4" />
+          <ComboBox x:Name="OutputBox" Width="92" SelectedIndex="0" Margin="0,0,12,4">
             <ComboBoxItem Content="Stereo" />
             <ComboBoxItem Content="5.1" />
             <ComboBoxItem Content="7.1" />
           </ComboBox>
-          <StackPanel Spacing="2" VerticalAlignment="Center" Width="70">
-            <ProgressBar x:Name="MasterL" Minimum="0" Maximum="1" Height="6" />
-            <ProgressBar x:Name="MasterR" Minimum="0" Maximum="1" Height="6" />
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,0,4">
+            <TextBlock Text="Master" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+            <StackPanel Spacing="2" Width="92">
+              <ProgressBar x:Name="MasterL" Minimum="0" Maximum="1" Height="6" />
+              <ProgressBar x:Name="MasterR" Minimum="0" Maximum="1" Height="6" />
+            </StackPanel>
           </StackPanel>
-        </StackPanel>
-      </Grid>
+        </WrapPanel>
+      </DockPanel>
     </Border>
 
     <Grid ColumnDefinitions="270,10,*">
@@ -48,6 +60,10 @@
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="SECTIONS" FontSize="11" FontWeight="Bold"
                      Foreground="{DynamicResource VcSunBrush}" Margin="4,2,0,8" />
+          <Button DockPanel.Dock="Bottom" Content="Play selected section" Click="OnPlaySelectedClick"
+                  HorizontalAlignment="Stretch" Margin="0,6,0,0" />
+          <TextBlock DockPanel.Dock="Bottom" Text="Double-click a section, or select it and press Play."
+                     FontSize="10.5" Foreground="{DynamicResource VcMutedBrush}" Margin="2,4,2,0" TextWrapping="Wrap" />
           <ListBox x:Name="PartsList" DoubleTapped="OnPartDoubleTapped">
             <ListBox.ItemTemplate>
               <DataTemplate>

@@ -141,6 +141,7 @@ public partial class ScoreLiveWindow : Window
     public ScoreLiveWindow(ScorePiece piece, string archivePath, bool flatHeadroom) : this()
     {
         HeaderText.Text = string.IsNullOrWhiteSpace(piece.Subgroup) ? piece.Title : $"{piece.Subgroup} — {piece.Title}";
+        if (string.IsNullOrWhiteSpace(HeaderText.Text)) HeaderText.Text = "Interactive score";
         if (piece.Parts.Count == 0 || string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
         {
             PositionText.Text = "No playable sections for this piece (open the game folder first).";
@@ -186,14 +187,15 @@ public partial class ScoreLiveWindow : Window
     }
 
     /// <summary>The every-section player of one score (the catalog's sections), with the story's mission flow.</summary>
-    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom)
+    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom, string? displayName = null)
         : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score) }, archivePath, flatHeadroom)
     {
         _model = model;
         _score = score;
         var parts = ScoreEngine.PartsOf(score);
         _keyByPart = parts.Select((_, i) => score.Sections[i].Key).ToArray();
-        HeaderText.Text = $"{score.Name}   ({parts.Count} sections)";
+        string name = !string.IsNullOrWhiteSpace(displayName) ? displayName! : score.Name;
+        HeaderText.Text = $"{name} · {parts.Count} sections";
         PartsList.ItemsSource = parts.Select((p, i) => new LivePartRow(i, p, score.Sections[i].Title)).ToList();
         var parents = score.Stems.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Parent, StringComparer.OrdinalIgnoreCase);
         foreach (var row in _stemRows)
@@ -415,6 +417,14 @@ public partial class ScoreLiveWindow : Window
         }
     }
 
+    private async void OnPlaySelectedClick(object? sender, RoutedEventArgs e)
+    {
+        if (PartsList.SelectedIndex >= 0)
+        {
+            await StartPartAsync(PartsList.SelectedIndex);
+        }
+    }
+
     private async void OnPartDoubleTapped(object? sender, RoutedEventArgs e)
     {
         if (PartsList.SelectedIndex >= 0)
@@ -460,10 +470,20 @@ public partial class ScoreLiveWindow : Window
 
         int s = (int)moment.Seconds, total = (int)moment.PartSeconds;
         int part = moment.PartIndex + 1;
-        PositionText.Text = $"Part {part}/{_mixer.Parts.Count}   {s / 60}:{s % 60:D2} / {total / 60}:{total % 60:D2}   " +
-                            $"{moment.Voices.Count} clip(s)";
+        double bpm = moment.PartIndex >= 0 && moment.PartIndex < _mixer.Parts.Count ? _mixer.Parts[moment.PartIndex].Bpm : 0;
+        string title = moment.PartIndex >= 0 && PartsList.ItemsSource is IEnumerable<LivePartRow> rows
+            ? rows.ElementAtOrDefault(moment.PartIndex)?.Title ?? $"Part {part}"
+            : $"Part {part}";
+        PositionText.Text = $"{part}/{_mixer.Parts.Count} · {title}   {s / 60}:{s % 60:D2} / {total / 60}:{total % 60:D2}" +
+                            (bpm > 0 ? $" · {Math.Round(bpm):0.#} BPM" : string.Empty) +
+                            $" · {moment.Voices.Count} clip(s)" +
+                            (moment.ChannelPeaks.Length > 2 ? $" · {moment.ChannelPeaks.Length} ch" : string.Empty);
+        SectionProgress.Value = total > 0 ? Math.Clamp(moment.Seconds / total, 0, 1) : 0;
         MasterL.Value = moment.PeakLeft;
         MasterR.Value = moment.PeakRight;
-        if (moment.ChannelPeaks.Length > 2) PositionText.Text += $"   {moment.ChannelPeaks.Length} ch";
+        if (moment.PartIndex >= 0 && PartsList.SelectedIndex != moment.PartIndex && !PartsList.IsFocused)
+        {
+            PartsList.SelectedIndex = moment.PartIndex;
+        }
     }
 }

@@ -11,6 +11,22 @@ namespace Awc.Tests;
 
 public sealed class AudioEngineTests
 {
+    [Fact]
+    public void ScoreLiveMixer_DoesNotRepeatThePlayingSectionAsItsOwnFollow()
+    {
+        var piece = new Awc.Core.Score.ScorePiece
+        {
+            Parts =
+            [
+                new Awc.Core.Score.ScorePart { Name = "A", DurationSeconds = 18, Bpm = 120, FollowIndex = 0 },
+                new Awc.Core.Score.ScorePart { Name = "B", DurationSeconds = 18, Bpm = 120, FollowIndex = -1 },
+            ],
+        };
+        using var mixer = new ScoreLiveMixer("unused.rpf", piece, outputChannels: 2);
+        Assert.Equal(1, mixer.NextPartIndex(0));   // self-follow advances instead of looping
+        Assert.Equal(-1, mixer.NextPartIndex(1));  // last part, loop off
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(6)]

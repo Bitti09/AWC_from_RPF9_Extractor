@@ -418,14 +418,18 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
 
     private bool HasNext(int index) => index + 1 < _parts.Count;
 
+    /// <summary>The part the player goes on with from <paramref name="index"/> (-1: it stops).</summary>
+    public int NextPartIndex(int index) => NextPart(index);
+
     private int NextPart(int index)
     {
-        if (index >= 0 && index < _parts.Count && _parts[index].FollowIndex >= 0 && _parts[index].FollowIndex < _parts.Count)
-        {
-            return _parts[index].FollowIndex;
-        }
-
-        return _loopPiece ? 0 : -1;
+        if (index < 0 || index >= _parts.Count) return -1;
+        int follow = _parts[index].FollowIndex;
+        // never schedule the section that is already playing as its own follow: a self-follow in the data
+        // would otherwise loop one section forever with "Follow on"
+        if (follow == index) follow = index + 1 < _parts.Count ? index + 1 : -1;
+        if (follow >= 0 && follow < _parts.Count) return follow;
+        return _loopPiece && _parts.Count > 0 ? 0 : -1;
     }
 
     private static double SecondsPerBeat(ScorePart part) => part.Bpm > 1 ? 60.0 / part.Bpm : 0.5;

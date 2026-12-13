@@ -401,8 +401,11 @@ public partial class MainWindow : Window
         }
 
         var score = ViewModel.ScoreMusic.Scores.FirstOrDefault(s => s.Project == piece.Project && s.Sections.Count > 0);
+        string display = !string.IsNullOrWhiteSpace(piece.Subgroup)
+            ? (string.IsNullOrWhiteSpace(piece.Title) ? piece.Subgroup : $"{piece.Subgroup} — {piece.Title}")
+            : piece.Title;
         var window = score is not null
-            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom)
+            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom, display)
             : new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
         await window.ShowDialog(this);
     }
