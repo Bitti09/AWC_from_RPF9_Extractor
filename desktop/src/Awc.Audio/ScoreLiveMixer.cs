@@ -17,10 +17,13 @@ public enum ScoreSwitchTiming
 public sealed class LiveStem
 {
     private float _gain = 1.0f;
+    private float _pan;
     private int _muted;
     private int _soloed;
 
     public string Name { get; }
+    /// <summary>The instrument group (the stem's parent bus), for the mixer's strips.</summary>
+    public string Group { get; set; } = string.Empty;
     public LiveStem(string name) => Name = name;
 
     /// <summary>The fader on top of the mix the catalog describes (linear, 1 = as mixed).</summary>
@@ -28,6 +31,13 @@ public sealed class LiveStem
     {
         get => Volatile.Read(ref _gain);
         set => Volatile.Write(ref _gain, Math.Clamp(value, 0.0f, 4.0f));
+    }
+
+    /// <summary>-1 left .. 0 centre .. 1 right (a balance: a stereo stem keeps its width).</summary>
+    public float Pan
+    {
+        get => Volatile.Read(ref _pan);
+        set => Volatile.Write(ref _pan, Math.Clamp(value, -1.0f, 1.0f));
     }
 
     public bool Muted
@@ -58,6 +68,8 @@ public sealed class LiveMoment
     /// <summary>Peak per stem name (linear 0..1 of full scale, after its gain).</summary>
     public IReadOnlyDictionary<string, float> Peaks { get; init; } = new Dictionary<string, float>();
     public float MasterPeak { get; init; }
+    public float PeakLeft { get; init; }
+    public float PeakRight { get; init; }
 }
 
 /// <summary>
@@ -95,6 +107,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     private readonly List<(long Frame, int Part)> _partQueue = [];
     private readonly Dictionary<string, LiveStem> _stems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<(LiveMoment Moment, long Frame)> _moments = new();
+    private readonly HashSet<uint> _playedHandles = [];
 
     private long _now;
     private long _partStart;
@@ -103,6 +116,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     private bool _loopPiece;
     private float _master = 1.0f;
     private float _masterPeak;
+    private float _masterL;
+    private float _masterR;
 
     public ScoreLiveMixer(string archivePath, ScorePiece piece, bool flatHeadroom = false)
     {
@@ -112,6 +127,12 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
         foreach (var stem in piece.Parts.SelectMany(p => p.Clips).Select(c => c.StemName).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             _stems.TryAdd(stem, new LiveStem(stem));
+        }
+
+        // A piece's parts follow each other; a section list sets FollowIndex from the section's follow.
+        if (_parts.Count > 0 && _parts.All(p => p.FollowIndex < 0))
+        {
+            for (int i = 0; i + 1 < _parts.Count; i++) _parts[i].FollowIndex = i + 1;
         }
 
         if (_parts.Count > 0)
@@ -244,6 +265,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 Voices = voices,
                 Peaks = peaks,
                 MasterPeak = peaks.Count == 0 ? 0 : peaks.Values.Max(),
+                PeakLeft = _masterL,
+                PeakRight = _masterR,
             };
         }
     }
@@ -287,8 +310,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 }
             }
 
-            // master + soft limit
-            float peak = 0;
+            // master + soft limit, with a peak per output channel
+            float peak = 0, peakL = 0, peakR = 0;
             for (int i = 0; i < frames * 2; i++)
             {
                 float v = buffer[i] * _master;
@@ -297,7 +320,12 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 buffer[i] = v;
                 float a = Math.Abs(v);
                 if (a > peak) peak = a;
+                if ((i & 1) == 0) { if (a > peakL) peakL = a; }
+                else if (a > peakR) peakR = a;
             }
+
+            _masterL = peakL;
+            _masterR = peakR;
 
             _voices.RemoveAll(v => v.Done);
             _masterPeak = peak > _masterPeak ? peak : Math.Max(0, _masterPeak - 0.01f);
@@ -314,6 +342,9 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     }
 
     public void Seek(int offset) { /* a live player only moves by changing sections */ }
+
+    /// <summary>Whether a clip (by its play-state handle) has started since the player began (story conditions).</summary>
+    public bool HasPlayed(uint handle) { lock (_gate) return handle != 0 && _playedHandles.Contains(handle); }
 
     public void Dispose()
     {
@@ -332,7 +363,11 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
 
     private int NextPart(int index)
     {
-        if (index + 1 < _parts.Count) return index + 1;
+        if (index >= 0 && index < _parts.Count && _parts[index].FollowIndex >= 0 && _parts[index].FollowIndex < _parts.Count)
+        {
+            return _parts[index].FollowIndex;
+        }
+
         return _loopPiece ? 0 : -1;
     }
 
@@ -385,6 +420,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             if (voice is not null)
             {
                 voice.Clip = clip;
+                if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
                 keep.Add(voice);
                 continue;
             }
@@ -398,6 +434,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 LoopStart = LoopStartOf(clip, audio),
             };
             (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, fresh.LoopStart);
+            if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
             _voices.Add(fresh);
             keep.Add(fresh);
         }
@@ -463,11 +500,16 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             float gain = _flatHeadroom ? ScoreTimelineDataProvider.FlatHeadroomGain : v.Clip.StemGain;
             if (!float.IsFinite(gain) || gain < 0) gain = 1f;
             bool muted = false;
+            float pan = 0f;
             if (_stems.TryGetValue(v.Clip.StemName, out var stem))
             {
                 gain *= stem.Gain;
+                pan = stem.Pan;
                 muted = stem.Muted || (anySolo && !stem.Soloed);
             }
+
+            float gainL = gain * (pan > 0 ? 1f - pan : 1f);
+            float gainR = gain * (pan < 0 ? 1f + pan : 1f);
 
             float peak = 0;
             int i = 0;
@@ -511,8 +553,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                     }
                 }
 
-                l *= f * gain;
-                r *= f * gain;
+                l *= f * gainL;
+                r *= f * gainR;
                 if (!muted)
                 {
                     int k = offset + i * 2;

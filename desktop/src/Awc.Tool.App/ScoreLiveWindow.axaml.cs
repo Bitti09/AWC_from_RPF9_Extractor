@@ -17,11 +17,11 @@ public sealed class LivePartRow
     public string DurationText { get; }
     public ScorePart Part { get; }
 
-    public LivePartRow(int index, ScorePart part)
+    public LivePartRow(int index, ScorePart part, string? title = null)
     {
         Index = index;
         Part = part;
-        Title = $"Part {index + 1}";
+        Title = title ?? $"Part {index + 1}";
         int s = Math.Max(0, (int)Math.Round(part.DurationSeconds));
         DurationText = $"{s / 60}:{s % 60:D2}   {Math.Round(part.Bpm):0.#} BPM";
     }
@@ -34,6 +34,17 @@ public sealed class LiveStemRow : INotifyPropertyChanged
     private double _meter;
 
     public string Name => _stem.Name;
+    public string Label => string.IsNullOrEmpty(_stem.Group) ? _stem.Name : $"{_stem.Group} · {_stem.Name}";
+
+    public double Pan
+    {
+        get => _stem.Pan;
+        set
+        {
+            _stem.Pan = (float)value;
+            Raise();
+        }
+    }
 
     public bool Muted
     {
@@ -77,6 +88,12 @@ public sealed class LiveStemRow : INotifyPropertyChanged
 
     public LiveStemRow(LiveStem stem) => _stem = stem;
 
+    public void SetGroup(string group)
+    {
+        _stem.Group = group;
+        Raise(nameof(Label));
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Raise([CallerMemberName] string? name = null) =>
@@ -95,6 +112,11 @@ public partial class ScoreLiveWindow : Window
     private readonly DispatcherTimer? _timer;
     private CancellationTokenSource? _prepareCts;
     private bool _initialized;
+    private MusicModel? _model;
+    private MusicScoreDef? _score;
+    private uint[]? _keyByPart;
+    private MusicStory? _story;
+    private uint _lastSectionKey;
 
     public ScoreLiveWindow()
     {
@@ -141,6 +163,117 @@ public partial class ScoreLiveWindow : Window
         };
     }
 
+    /// <summary>The every-section player of one score (the catalog's sections), with the story's mission flow.</summary>
+    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom)
+        : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score) }, archivePath, flatHeadroom)
+    {
+        _model = model;
+        _score = score;
+        var parts = ScoreEngine.PartsOf(score);
+        _keyByPart = parts.Select((_, i) => score.Sections[i].Key).ToArray();
+        HeaderText.Text = $"{score.Name}   ({parts.Count} sections)";
+        PartsList.ItemsSource = parts.Select((p, i) => new LivePartRow(i, p, score.Sections[i].Title)).ToList();
+        var parents = score.Stems.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Parent, StringComparer.OrdinalIgnoreCase);
+        foreach (var row in _stemRows)
+        {
+            if (parents.TryGetValue(row.Name, out var parent) && !string.IsNullOrEmpty(parent)) row.SetGroup(parent);
+        }
+
+        PopulateStory(_story);
+    }
+
+    private async void OnLoadStoryClick(object? sender, RoutedEventArgs e)
+    {
+        if (_model is null)
+        {
+            StoryStatusText.Text = "Open a section player first.";
+            return;
+        }
+
+        string path = StoryPathBox.Text?.Trim() ?? string.Empty;
+        if (!File.Exists(path))
+        {
+            StoryStatusText.Text = "Pick the game's story pack (.rpf).";
+            return;
+        }
+
+        StoryStatusText.Text = "Reading…";
+        try
+        {
+            _story = await Task.Run(() => ScoreStoryLoader.Load(path, _model, m => Dispatcher.UIThread.Post(() => StoryStatusText.Text = m)));
+            PopulateStory(_story);
+        }
+        catch (Exception ex)
+        {
+            StoryStatusText.Text = "Story load failed: " + ex.Message;
+        }
+    }
+
+    private void PopulateStory(MusicStory? story)
+    {
+        StoryList.Children.Clear();
+        if (_model is null || _score is null)
+        {
+            StoryStatusText.Text = "The mission flow needs the every-section player.";
+            return;
+        }
+
+        if (story is null)
+        {
+            StoryStatusText.Text = "Load a story pack to see its mission flow.";
+            return;
+        }
+
+        int count = 0;
+        foreach (var ev in story.Events)
+        {
+            if (!ev.SectionKeys.Any(k => _model.ByKey.TryGetValue(k, out var s2) && ReferenceEquals(s2.Score, _score)))
+            {
+                continue;
+            }
+
+            count++;
+            StoryList.Children.Add(new Avalonia.Controls.TextBlock
+            {
+                Text = $"{ev.Key:X8}" + (ev.Stages.Count > 0 ? $"  stage {ev.Stages[0]:X8}" : string.Empty),
+                FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                FontSize = 11,
+                Margin = new Avalonia.Thickness(0, 4, 0, 0),
+            });
+
+            foreach (var outcome in MusicStory.Outcomes(ev, h => _mixer?.HasPlayed(h) ?? false, _lastSectionKey))
+            {
+                string label = outcome.SectionKey == 0
+                    ? "(music stays)"
+                    : _model.ByKey.TryGetValue(outcome.SectionKey, out var sec) ? sec.Title : $"{outcome.SectionKey:X8}";
+                var button = new Avalonia.Controls.Button
+                {
+                    Content = "→ " + label,
+                    FontSize = 11,
+                    Padding = new Avalonia.Thickness(6, 2),
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+                };
+                string tip = string.Join("\n", outcome.Why);
+                if (outcome.Action is { SyncCycle: > 0 } a) tip += $"\nwaits bar {a.SyncAt} of {a.SyncCycle}";
+                if (!string.IsNullOrEmpty(tip)) Avalonia.Controls.ToolTip.SetTip(button, tip);
+                uint key = outcome.SectionKey;
+                button.Click += async (_, _) => await JumpToSectionAsync(key);
+                StoryList.Children.Add(button);
+            }
+        }
+
+        StoryStatusText.Text = count == 0 ? "No story events for this score." : $"{count} events";
+    }
+
+    private async Task JumpToSectionAsync(uint key)
+    {
+        if (_keyByPart is null) return;
+        int index = Array.IndexOf(_keyByPart, key);
+        if (index < 0) return;
+        _lastSectionKey = key;
+        await StartPartAsync(index);
+    }
+
     private ScoreSwitchTiming SelectedTiming => TimingBox.SelectedIndex switch
     {
         1 => ScoreSwitchTiming.NextBeat,
@@ -151,6 +284,7 @@ public partial class ScoreLiveWindow : Window
     private async Task StartPartAsync(int index)
     {
         if (_mixer is null) return;
+        if (_keyByPart is not null && index >= 0 && index < _keyByPart.Length) _lastSectionKey = _keyByPart[index];
         _prepareCts?.Cancel();
         var cts = new CancellationTokenSource();
         _prepareCts = cts;
@@ -216,5 +350,7 @@ public partial class ScoreLiveWindow : Window
         int part = moment.PartIndex + 1;
         PositionText.Text = $"Part {part}/{_mixer.Parts.Count}   {s / 60}:{s % 60:D2} / {total / 60}:{total % 60:D2}   " +
                             $"{moment.Voices.Count} clip(s)";
+        MasterL.Value = moment.PeakLeft;
+        MasterR.Value = moment.PeakRight;
     }
 }

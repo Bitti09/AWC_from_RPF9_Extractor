@@ -318,6 +318,9 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private ScoreGroupNode? _selectedScoreCategory;
     [ObservableProperty] private ScorePiece? _selectedScorePiece;
     [ObservableProperty] private ScoreStemInfo? _selectedScoreStem;
+
+    /// <summary>The catalog's sections and events: the live player's pads and the story's targets.</summary>
+    public MusicModel ScoreMusic => _scoreCache.Music;
     [ObservableProperty] private string _scoreDetailsHeader = "Select a score piece to inspect its streams / stems.";
     [ObservableProperty] private string _scoreCountText = string.Empty;
     [ObservableProperty] private string _streamSummaryText = string.Empty;

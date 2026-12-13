@@ -22,7 +22,7 @@ namespace Awc.Core.Score;
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 14;
+    public const int Version = 16;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -999,6 +999,7 @@ public static partial class ScoreCatalogBuilder
             {
                 ["id"] = sig,
                 ["name"] = s.Name,
+                ["project"] = new PyInt(s.Project),
                 ["group"] = group,
                 ["sub"] = sub,
                 ["title"] = title,
@@ -1534,12 +1535,12 @@ public static partial class ScoreCatalogBuilder
     /// The score as sections and events (not the baked pieces): what the live player's pads and the story
     /// conditions need. <c>k</c> is the section's object hash (the story chunk refers to it by that key).
     /// </summary>
-    public static List<Dictionary<string, object?>> BuildMusic(Config cfg, Dictionary<uint, Section> sections,
+    public static Dictionary<string, object?> BuildMusic(Config cfg, Dictionary<uint, Section> sections,
         Dictionary<(uint Bank, uint Stream), BankSrc> places)
     {
         var names = ParseNameLists(cfg);
         var stemNodes = ParseStemNodes(cfg.Music);
-        var outp = new List<Dictionary<string, object?>>();
+        var scores = new List<Dictionary<string, object?>>();
         foreach (var group in sections.GroupBy(kv => kv.Value.Project))
         {
             var stems = new Dictionary<uint, (string Name, float Db, string Parent)>();
@@ -1569,7 +1570,7 @@ public static partial class ScoreCatalogBuilder
 
             if (sectionsOut.Count == 0) continue;
             var numberByName = names.TryGetValue(group.Key, out var byNumber) ? byNumber : new Dictionary<uint, string>();
-            outp.Add(new Dictionary<string, object?>
+            scores.Add(new Dictionary<string, object?>
             {
                 ["p"] = new PyInt(group.Key),
                 ["n"] = $"{group.Key:X8}",
@@ -1583,7 +1584,36 @@ public static partial class ScoreCatalogBuilder
             });
         }
 
-        return outp;
+        // the chunk's clip play-state sets (type 2) and sync grids (type 124), for the story conditions
+        var sets = new List<object?>();
+        var syncs = new List<object?>();
+        foreach (var h in cfg.Music.Index.Keys)
+        {
+            var d = cfg.Music.Get(h);
+            if (d.Length >= 12 && d[0] == 2)
+            {
+                int count = (int)Math.Min(U32(d, 8), 64);
+                var entry = new List<object> { new PyInt(h) };
+                for (int i = 0; i < count && 12 + 4 * i + 4 <= d.Length; i++)
+                {
+                    uint m = cfg.Music.HashAt(U32(d, 12 + 4 * i)) ?? 0u;
+                    if (m != 0) entry.Add(new PyInt(m));
+                }
+
+                if (entry.Count > 1) sets.Add(entry);
+            }
+            else if (d.Length >= 16 && d[0] == 124)
+            {
+                syncs.Add(new List<object> { new PyInt(h), new PyInt(Math.Min(U32(d, 8), 64u)), new PyInt(Math.Min(U32(d, 12), 64u)) });
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["scores"] = scores,
+            ["sets"] = sets,
+            ["syncs"] = syncs,
+        };
     }
 
     /// <summary>

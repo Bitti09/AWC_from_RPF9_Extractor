@@ -390,7 +390,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        var window = new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
+        var score = ViewModel.ScoreMusic.Scores.FirstOrDefault(s => s.Project == piece.Project && s.Sections.Count > 0);
+        var window = score is not null
+            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom)
+            : new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
         await window.ShowDialog(this);
     }
 

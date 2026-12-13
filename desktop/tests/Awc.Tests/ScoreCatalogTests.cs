@@ -224,6 +224,28 @@ public sealed class ScoreCatalogTests
     }
 
     [Fact]
+    public void PartsOf_UsesTheSectionFollowAndFillsALoopToTheBar()
+    {
+        var score = new MusicScoreDef { Project = 1, Name = "test" };
+        var first = new ScoreSectionDef { Key = 10, Number = 1, Name = "A", Bpm = 120, BeatsPerBar = 4 };
+        var second = new ScoreSectionDef { Key = 20, Number = 2, Name = "B", Bpm = 120, BeatsPerBar = 4 };
+        var loop = new ScoreClip { Pos = 1, Size = 1, Frames = 100_800, IsLoop = true, StemName = "DRUMS" }; // 2.1 s
+        second.Clips.Add(loop);
+        first.Follow = second;
+        first.FollowBeats = 8; // 4 s at 120 BPM (2 bars)
+        second.Score = score;
+        first.Score = score;
+        score.Sections.Add(first);
+        score.Sections.Add(second);
+
+        var parts = ScoreEngine.PartsOf(score);
+        Assert.Equal(2, parts.Count);
+        Assert.Equal(4.0, parts[0].DurationSeconds, 4);
+        Assert.Equal(1, parts[0].FollowIndex);
+        Assert.Equal(4.0, parts[1].DurationSeconds, 4); // 2.1 s of loop filled to 2 bars
+    }
+
+    [Fact]
     public void LoadCache_ParsesPythonScoreJson()
     {
         string root = Path.Combine(Path.GetTempPath(), $"awc_score_{Guid.NewGuid():N}");

@@ -44,6 +44,8 @@ public sealed class ScorePart
     public double Bpm { get; set; }
     /// <summary>The section's metre (4 in every section SparkIV checked).</summary>
     public int BeatsPerBar { get; set; } = 4;
+    /// <summary>The part that follows this one (a section's follow), or -1.</summary>
+    public int FollowIndex { get; set; } = -1;
     public List<ScoreClip> Clips { get; set; } = [];
 }
 
@@ -87,6 +89,8 @@ public sealed class ScorePiece
     public string Subgroup { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
+    /// <summary>The score (project) the piece belongs to; the live player's section list is keyed by it.</summary>
+    public uint Project { get; set; }
     public double DurationSeconds { get; set; }
     public string DurationText
     {
@@ -145,8 +149,36 @@ public sealed class MusicModel
     public List<MusicScoreDef> Scores { get; } = [];
     public Dictionary<uint, ScoreSectionDef> ByKey { get; } = [];
     public Dictionary<uint, ScoreClip> ByHandle { get; } = [];
+    public Dictionary<uint, uint[]> Sets { get; } = [];
+    public Dictionary<uint, (int Cycle, int At)> Syncs { get; } = [];
     public ScoreSectionDef? SectionOf(uint key) => ByKey.TryGetValue(key, out var s) ? s : null;
+    public (int Cycle, int At)? SyncOf(uint key) => Syncs.TryGetValue(key, out var s) ? s : null;
     public ScoreClip? ClipOfHandle(uint handle) => ByHandle.TryGetValue(handle, out var c) ? c : null;
+
+    /// <summary>The play-state objects of a set (type 2), its nested sets resolved; null when the key is no set.</summary>
+    public IReadOnlyCollection<uint>? HandlesOfSet(uint key)
+    {
+        if (!Sets.ContainsKey(key)) return null;
+        var result = new HashSet<uint>();
+        var todo = new Stack<uint>();
+        var seen = new HashSet<uint>();
+        todo.Push(key);
+        while (todo.Count > 0)
+        {
+            uint k = todo.Pop();
+            if (!seen.Add(k)) continue;
+            if (Sets.TryGetValue(k, out var members))
+            {
+                foreach (var m in members) todo.Push(m);
+            }
+            else
+            {
+                result.Add(k);
+            }
+        }
+
+        return result;
+    }
 }
 
 public sealed class ScoreCacheDocument
@@ -211,6 +243,7 @@ public static class ScoreEngine
                     var piece = new ScorePiece
                     {
                         Id = GetStr(el, "id"),
+                        Project = (uint)GetDouble(el, "project"),
                         Group = NormalizeGroup(GetStr(el, "group", "openworld")),
                         Subgroup = GetStr(el, "sub"),
                         Title = GetStr(el, "title"),
@@ -332,12 +365,46 @@ public static class ScoreEngine
     private static MusicModel ReadMusic(JsonElement root)
     {
         var model = new MusicModel();
-        if (!root.TryGetProperty("music", out var musicEl) || musicEl.ValueKind != JsonValueKind.Array)
+        if (!root.TryGetProperty("music", out var musicEl))
         {
             return model;
         }
 
-        foreach (var scoreEl in musicEl.EnumerateArray())
+        JsonElement scoresEl = musicEl;
+        if (musicEl.ValueKind == JsonValueKind.Object)
+        {
+            if (musicEl.TryGetProperty("sets", out var setsEl) && setsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var set in setsEl.EnumerateArray())
+                {
+                    if (set.ValueKind != JsonValueKind.Array || set.GetArrayLength() < 1) continue;
+                    uint key = (uint)GetArrInt64(set, 0);
+                    var members = new List<uint>();
+                    for (int i = 1; i < set.GetArrayLength(); i++) members.Add((uint)GetArrInt64(set, i));
+                    model.Sets[key] = members.ToArray();
+                }
+            }
+
+            if (musicEl.TryGetProperty("syncs", out var syncEl) && syncEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sync in syncEl.EnumerateArray())
+                {
+                    if (sync.ValueKind == JsonValueKind.Array && sync.GetArrayLength() >= 3)
+                    {
+                        model.Syncs[(uint)GetArrInt64(sync, 0)] = ((int)GetArrInt64(sync, 1), (int)GetArrInt64(sync, 2));
+                    }
+                }
+            }
+
+            scoresEl = musicEl.TryGetProperty("scores", out var sc) ? sc : default;
+        }
+
+        if (scoresEl.ValueKind != JsonValueKind.Array)
+        {
+            return model;
+        }
+
+        foreach (var scoreEl in scoresEl.EnumerateArray())
         {
             var score = new MusicScoreDef
             {
@@ -539,6 +606,51 @@ public static class ScoreEngine
             });
             idx++;
         }
+    }
+
+    /// <summary>
+    /// A score's sections as live parts: duration from the follow (beats) or the section's own end (a loop-ended
+    /// section filled to its bar), and FollowIndex from the section's follow so the live player goes on as the game.
+    /// </summary>
+    public static List<ScorePart> PartsOf(MusicScoreDef score)
+    {
+        var parts = new List<ScorePart>(score.Sections.Count);
+        var index = new Dictionary<uint, int>();
+        for (int i = 0; i < score.Sections.Count; i++) index.TryAdd(score.Sections[i].Key, i);
+        foreach (var section in score.Sections)
+        {
+            double beat = section.Bpm > 1 ? 60.0 / section.Bpm : 0.5;
+            double bar = beat * Math.Max(1, section.BeatsPerBar);
+            double seconds;
+            if (section.Follow is not null)
+            {
+                seconds = section.FollowBeats * beat;
+            }
+            else if (section.Clips.Count > 0)
+            {
+                double natural = section.Clips.Max(c => Math.Min(c.FromSeconds + c.Frames / 48000.0,
+                    c.UntilSeconds > 0 ? c.UntilSeconds : 1e9));
+                bool endsInLoop = section.Clips.Any(c => c.IsLoop && c.FromSeconds < natural);
+                seconds = endsInLoop && bar is > 0 and <= 8.0 ? Math.Ceiling(natural / bar - 1e-9) * bar : natural;
+            }
+            else
+            {
+                seconds = Math.Max(1.0, bar);
+            }
+
+            int follow = section.Follow is not null && index.TryGetValue(section.Follow.Key, out var fi) ? fi : -1;
+            parts.Add(new ScorePart
+            {
+                Name = section.Title,
+                DurationSeconds = Math.Round(seconds, 4),
+                Bpm = section.Bpm,
+                BeatsPerBar = Math.Max(1, section.BeatsPerBar),
+                FollowIndex = follow,
+                Clips = section.Clips,
+            });
+        }
+
+        return parts;
     }
 
     public static void SaveCache(ScoreCacheDocument cache, AppPaths? paths = null)
