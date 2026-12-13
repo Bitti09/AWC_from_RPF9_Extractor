@@ -13,14 +13,16 @@ using Awc.Core.Storage;
 namespace Awc.Core.Score;
 
 /// <summary>
-/// Builds the interactive score catalog from <c>audio.rpf</c>: exact 1:1 port of
+/// Builds the interactive score catalog from <c>audio.rpf</c>: a 1:1 port of
 /// <c>extractor/awc_score.py</c> (<c>_Config</c>, <c>parse_sections</c>, <c>find_banks</c>, <c>locate</c>,
 /// <c>pretty</c>/<c>classify</c>, <c>timeline</c>, <c>build_pieces</c>, <c>place_pieces</c>, <c>menu_pieces</c>,
-/// <c>piece_streams</c>, <c>load</c>). Output is the Python <c>score.json</c> cache format.
+/// <c>piece_streams</c>, <c>load</c>), extended with SparkIV's reading of the music chunks: the stems' mix levels
+/// (type 105, parent bus +72 / volume dB +76), the sections' metre (+16) and the bar-aligned end of an open section.
+/// Output is the Python <c>score.json</c> cache format plus those fields.
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 10;
+    public const int Version = 17;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -167,8 +169,15 @@ public static partial class ScoreCatalogBuilder
             var metas = new List<MetaFile>();
             foreach (var data in MetaFile.ReadConfigFiles(path))
             {
-                try { metas.Add(new MetaFile(data)); }
-                catch (InvalidDataException) { /* not a metadata file */ }
+                try
+                {
+                    metas.Add(new MetaFile(data));
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // a coalesced config block can be malformed; the other files are still good
+                    System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder.Config] skipped a config block: {e.Message}");
+                }
             }
 
             int best = 0;
@@ -330,22 +339,31 @@ public static partial class ScoreCatalogBuilder
         double From,
         double? Until,
         int FadeIn,
-        int FadeOut);
+        int FadeOut,
+        // The stem bus's own volume plus the volumes above it, in dB (SparkIV MusicStem.TotalDb).
+        float GainDb,
+        // The clip's play-state object (type 108 ref at +9), which story conditions ask about.
+        uint Handle,
+        // The stem object the layer refers to (for the stem tree and its levels).
+        uint StemKey);
 
     /// <summary>A parsed section dict (Python <c>parse_sections</c> value).</summary>
     public sealed record Section(
         string Name,
+        int Number,
         uint Project,
         double Bpm,
+        // The metre from the section object (u32 at +16; 4 in every section SparkIV checked).
+        int BeatsPerBar,
         (double Beats, uint Target)? Follow,
         List<SecClip> Clips,
         List<string> Listed);
 
     /// <summary>Python <c>awc_score._clip_chain(cfg, ref)</c>: [(from beat, wave, loop, until beat or None)].</summary>
-    private static List<(double At, (uint Bank, uint Stream) Wave, bool Loop, double? Until)> ClipChain(Config cfg, uint refIndex)
+    private static List<(double At, (uint Bank, uint Stream) Wave, bool Loop, double? Until, uint Handle)> ClipChain(Config cfg, uint refIndex)
     {
         var m = cfg.Music;
-        var outp = new List<(double, (uint, uint), bool, double?)>();
+        var outp = new List<(double, (uint, uint), bool, double?, uint)>();
         double at = 0.0;
         var seen = new HashSet<uint>();
         uint? name = m.HashAt(refIndex);
@@ -366,7 +384,7 @@ public static partial class ScoreCatalogBuilder
 
             if (waves.Count == 1)
             {
-                outp.Add((at, waves[0], (d[1] & 4) != 0, until));
+                outp.Add((at, waves[0], (d[1] & 4) != 0, until, m.HashAt(U32(d, 9)) ?? 0u));
             }
 
             if (following.IsEmpty || following[0] != TClip) break;
@@ -403,6 +421,8 @@ public static partial class ScoreCatalogBuilder
             names[h] = map;
         }
 
+        var stemDb = ParseStemBus(m);
+
         var outp = new Dictionary<uint, Section>();
         foreach (var h in m.Index.Keys)
         {
@@ -412,25 +432,31 @@ public static partial class ScoreCatalogBuilder
             uint number = U32(d, 24);
             uint project = m.HashAt(U32(d, 32)) ?? 0xFFFFFFFF;
             uint count = U32(d, 36);
+            // The section object's metre (u32 at +16). The parser ignored it while every section was 4/4;
+            // the bar grid is needed for a section that ends without a follow action.
+            int bpbRaw = (int)Math.Min(U32(d, 16), 32u);
+            int beatsPerBar = (bpbRaw is >= 1 and <= 16) ? bpbRaw : 4;
             var name = names.TryGetValue(project, out var byNumber) && byNumber.TryGetValue(number, out var nm) ? nm : null;
-            if (name is null || bpm < 20.0 || bpm > 400.0 || 40 + 12L * count > d.Length) continue;
+            if (name is null || !double.IsFinite(bpm) || bpm < 20.0 || bpm > 400.0 || 40 + 12L * count > d.Length) continue;
 
             var clips = new List<SecClip>();
             var listed = new List<string>();
             for (int k = 0; k < count; k++)
             {
-                var stem = cfg.Obj(U32(d, 40 + 12 * k), TStem);
+                uint stemRef = U32(d, 40 + 12 * k);
+                var stem = cfg.Obj(stemRef, TStem);
                 if (stem.IsEmpty) continue;
                 var raw = stem.Slice(5, Math.Min(64, stem.Length) - 5);
                 int nul = raw.IndexOf((byte)0);
                 string layer = Encoding.Latin1.GetString(nul >= 0 ? raw[..nul] : raw);
                 listed.Add(layer); // listed without a clip: the layer stops here
+                float gainDb = stemDb.TryGetValue(stemRef, out var db) ? db : 0f;
                 var fade = cfg.Obj(U32(d, 44 + 12 * k), TFade);
                 int fadeOut = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 40) < 60000 ? (int)U32(fade, 40) : 0;
                 int fadeIn = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 48) < 60000 ? (int)U32(fade, 48) : 0;
-                foreach (var (begin, wave, loop, until) in ClipChain(cfg, U32(d, 48 + 12 * k)))
+                foreach (var (begin, wave, loop, until, handle) in ClipChain(cfg, U32(d, 48 + 12 * k)))
                 {
-                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut));
+                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut, gainDb, handle, stemRef));
                 }
             }
 
@@ -441,15 +467,62 @@ public static partial class ScoreCatalogBuilder
                 follow = (F32(f, 8), U32(f, 16)); // beats, the section that comes next
             }
 
-            outp[h] = new Section(name, project, bpm, follow, clips, listed);
+            outp[h] = new Section(name, (int)number, project, bpm, beatsPerBar, follow, clips, listed);
         }
 
         return outp;
     }
 
+    /// <summary>
+    /// The stems' mix levels from the music chunk's type 105 objects (SparkIV's <c>MusicStem</c>):
+    /// the parent bus ref at +72 and the own volume in dB (f32) at +76. A stem's effective level is its own
+    /// volume plus every bus above it (<c>TotalDb</c>). Values outside ±24 dB are ignored as a bad read.
+    /// </summary>
+    /// <returns>stem object hash -> effective dB.</returns>
+    public static Dictionary<uint, float> ParseStemBus(MetaFile m)
+    {
+        var nodes = new Dictionary<uint, (float Db, uint Parent)>();
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.Length < 80 || d[0] != TStem) continue;
+            float db = F32(d, 76);
+            if (!float.IsFinite(db) || Math.Abs(db) > 24f) db = 0f;
+            nodes[h] = (db, m.HashAt(U32(d, 72)) ?? 0u);
+        }
+
+        var totals = new Dictionary<uint, float>(nodes.Count);
+        foreach (var h in nodes.Keys)
+        {
+            float total = 0f;
+            uint cur = h;
+            var seen = new HashSet<uint>();
+            while (cur != 0 && seen.Add(cur) && nodes.TryGetValue(cur, out var node))
+            {
+                total += node.Db;
+                cur = node.Parent;
+            }
+
+            totals[h] = Math.Clamp(total, -24f, 12f);
+        }
+
+        return totals;
+    }
+
+    /// <summary>
+    /// The end of a section that has no follow action, moved up to the next bar boundary: the game switches
+    /// sections on the bar (SparkIV plays them that way; the follow beats are always a bar multiple, so only
+    /// the open end needs the grid). <paramref name="secondsPerBar"/> comes from <c>60 / BPM × beats per bar</c>.
+    /// </summary>
+    public static double RoundUpToBar(double seconds, double secondsPerBar)
+    {
+        if (seconds <= 0 || secondsPerBar <= 0) return seconds;
+        return Math.Ceiling(seconds / secondsPerBar - 1e-9) * secondsPerBar;
+    }
+
     // ------------------------------------------------------------------ awc_score.find_banks / locate
     /// <summary>One located bank stream (Python <c>find_banks</c> stream tuple).</summary>
-    public readonly record struct BankSrc(long Pos, long Size, long Frames, int Channels, uint Sid, int StreamIdx, long BankAt, short Headroom);
+    public readonly record struct BankSrc(long Pos, long Size, long Frames, int Channels, uint Sid, int StreamIdx, long BankAt, short Headroom, long LoopStart);
 
     private static readonly (uint Tag, (long Pos, long Size))?[] NoChunks = [];
 
@@ -562,7 +635,14 @@ public static partial class ScoreCatalogBuilder
                                     int channels = format.Channels is 1 or 2 ? format.Channels : 2;
                                     if (format.Codec == 0x0B && format.SampleRate == Rate)
                                     {
-                                        streams.Add(new BankSrc(at + data.Pos, data.Size, format.SampleCount / (uint)channels, channels, sid, streamIdx, at, format.Headroom));
+                                        long frames = format.SampleCount / (uint)channels;
+                                        // The loop start is the signed i32 at +4 of the 0x76 chunk, in the sample count's
+                                        // unit (all channels): -1 none, 0 whole track, n an intro then from n (SparkIV).
+                                        int loopRaw = unchecked((int)format.LoopPoint);
+                                        long loopStart = loopRaw >= 0 && loopRaw < frames && frames > 0
+                                            ? Math.Clamp(loopRaw, 0, frames - 1)
+                                            : -1;
+                                        streams.Add(new BankSrc(at + data.Pos, data.Size, frames, channels, sid, streamIdx, at, format.Headroom, loopStart));
                                     }
                                 }
                             }
@@ -628,7 +708,12 @@ public static partial class ScoreCatalogBuilder
     }
 
     // ------------------------------------------------------------------ awc_score._section_data / timeline
-    /// <summary>A clip entry: [pos, size, frames, ch, loop, stem, from, until, fade_in, fade_out, sid, snum, bank_at, bank_hash, headroom].</summary>
+    /// <summary>
+    /// A clip entry: [pos, size, frames, ch, loop, stem, from, until, fade_in, fade_out, sid, snum, bank_at,
+    /// bank_hash, headroom, stem_gain, loop_start]. <c>stem_gain</c> is the linear gain of the stem's mix level from
+    /// the music chunk (index 15), <c>loop_start</c> the AWC loop point in frames (index 16; -1 none). Python's cache
+    /// ends at headroom, so a missing entry means 1.0 / -1.
+    /// </summary>
     public sealed class ClipEntry
     {
         public long Pos, Size, Frames;
@@ -642,12 +727,16 @@ public static partial class ScoreCatalogBuilder
         public long BankAt;
         public uint BankHash;
         public short Headroom;
+        public float StemGain = 1.0f;
+        /// <summary>The AWC loop start in frames: -1 none, 0 the whole track, n an intro then from n.</summary>
+        public long LoopStart = -1;
+        public uint Handle;
 
         public object[] ToList() =>
         [
             Pos, Size, Frames, Channels, Loop ? 1 : 0, Stem, From, UntilValue(Until), FadeIn, FadeOut,
             new PyInt(Sid), Snum is null ? string.Empty : new PyInt(Snum.Value), new PyInt(BankAt),
-            new PyInt(BankHash), Headroom,
+            new PyInt(BankHash), Headroom, StemGain, new PyInt(LoopStart), new PyInt(Handle),
         ];
 
         /// <summary>Python <c>round(...) if c["until"] else 0</c>: int 0 when open-ended, float otherwise.</summary>
@@ -657,6 +746,8 @@ public static partial class ScoreCatalogBuilder
     private sealed class PartData
     {
         public double Sec;
+        public double Bpm;
+        public int BeatsPerBar = 4;
         public List<ClipEntry> Clips = [];
         public List<string> Listed = [];
     }
@@ -689,18 +780,27 @@ public static partial class ScoreCatalogBuilder
                 BankAt = src.BankAt,
                 BankHash = c.Wave.Bank,
                 Headroom = src.Headroom,
+                StemGain = (float)Math.Round(Math.Pow(10.0, c.GainDb / 20.0), 5),
+                LoopStart = src.LoopStart,
+                Handle = c.Handle,
             });
         }
 
         double seconds;
         if (sec.Follow is { } follow)
         {
+            // The follow action counts beats; SparkIV's chains are always whole bars, so the switch is on the bar already.
             seconds = follow.Beats * beat;
             clips = clips.Where(c => c.From < seconds).ToList();
         }
         else if (clips.Count > 0)
         {
-            seconds = clips.Max(c => Math.Min(c.From + c.Frames / (double)Rate, c.Until != 0 ? c.Until : 1e9));
+            double natural = clips.Max(c => Math.Min(c.From + c.Frames / (double)Rate, c.Until != 0 ? c.Until : 1e9));
+            // A section that ends while one of its loops still plays is filled to its last bar, so the music ends
+            // on the bar (as the game's sections do). A section that ends with a one-shot keeps the sound's own end.
+            bool endsInLoop = clips.Any(c => c.Loop && c.From < natural);
+            double bar = beat * Math.Max(1, sec.BeatsPerBar);
+            seconds = endsInLoop && bar > 0 && bar <= 8.0 ? RoundUpToBar(natural, bar) : natural;
         }
         else
         {
@@ -711,6 +811,8 @@ public static partial class ScoreCatalogBuilder
         return new PartData
         {
             Sec = Math.Round(seconds, 4),
+            Bpm = sec.Bpm,
+            BeatsPerBar = Math.Max(1, sec.BeatsPerBar),
             Clips = clips,
             Listed = sec.Listed.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList(),
         };
@@ -904,6 +1006,7 @@ public static partial class ScoreCatalogBuilder
             {
                 ["id"] = sig,
                 ["name"] = s.Name,
+                ["project"] = new PyInt(s.Project),
                 ["group"] = group,
                 ["sub"] = sub,
                 ["title"] = title,
@@ -912,6 +1015,8 @@ public static partial class ScoreCatalogBuilder
                 ["parts"] = parts.Select(p => new Dictionary<string, object?>
                 {
                     ["sec"] = p.Sec,
+                    ["bpm"] = Math.Round(p.Bpm, 2),
+                    ["bb"] = p.BeatsPerBar,
                     ["clips"] = p.Clips.Select(c => (object)c.ToList()).ToList(),
                     ["listed"] = p.Listed,
                 }).ToList(),
@@ -1341,7 +1446,7 @@ public static partial class ScoreCatalogBuilder
                     .Where(p => p is not null)
                     .Cast<Dictionary<string, object?>>()
                     .ToList();
-                return ApplyNames(pieces);
+                return pieces.Count == 0 ? null : ApplyNames(pieces);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
@@ -1373,6 +1478,151 @@ public static partial class ScoreCatalogBuilder
         }
     }
 
+    /// <summary>Python <c>parse_sections</c>'s name lists: project hash -> {section number: name}.</summary>
+    public static Dictionary<uint, Dictionary<uint, string>> ParseNameLists(Config cfg)
+    {
+        var m = cfg.Music;
+        var outp = new Dictionary<uint, Dictionary<uint, string>>();
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.Length < 20 || d[0] != TProject) continue;
+            var lst = cfg.Obj(U32(d, 16), TNames);
+            if (lst.IsEmpty) continue;
+            int count = Math.Min(U16(lst, 6), (lst.Length - 8) / 68);
+            var map = new Dictionary<uint, string>();
+            for (int k = 0; k < count; k++)
+            {
+                var raw = lst.Slice(8 + 68 * k, 64);
+                int nul = raw.IndexOf((byte)0);
+                map[U32(lst, 72 + 68 * k)] = Encoding.Latin1.GetString(nul >= 0 ? raw[..nul] : raw);
+            }
+
+            outp[h] = map;
+        }
+
+        return outp;
+    }
+
+    /// <summary>The stem objects with name, parent and effective bus level (SparkIV's MusicStem).</summary>
+    public static Dictionary<uint, (string Name, float Db, uint Parent, float Total)> ParseStemNodes(MetaFile m)
+    {
+        var nodes = new Dictionary<uint, (string Name, float Db, uint Parent)>();
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.Length < 80 || d[0] != TStem) continue;
+            var raw = d.Slice(5, 64);
+            int nul = raw.IndexOf((byte)0);
+            string name = Encoding.Latin1.GetString(nul >= 0 ? raw[..nul] : raw);
+            float db = F32(d, 76);
+            if (!float.IsFinite(db) || Math.Abs(db) > 24f) db = 0f;
+            nodes[h] = (name, db, m.HashAt(U32(d, 72)) ?? 0u);
+        }
+
+        var totals = new Dictionary<uint, (string, float, uint, float)>(nodes.Count);
+        foreach (var h in nodes.Keys)
+        {
+            float total = 0f;
+            uint cur = h;
+            var seen = new HashSet<uint>();
+            while (cur != 0 && seen.Add(cur) && nodes.TryGetValue(cur, out var node))
+            {
+                total += node.Db;
+                cur = node.Parent;
+            }
+
+            totals[h] = (nodes[h].Name, nodes[h].Db, nodes[h].Parent, Math.Clamp(total, -24f, 12f));
+        }
+
+        return totals;
+    }
+
+    /// <summary>
+    /// The score as sections and events (not the baked pieces): what the live player's pads and the story
+    /// conditions need. <c>k</c> is the section's object hash (the story chunk refers to it by that key).
+    /// </summary>
+    public static Dictionary<string, object?> BuildMusic(Config cfg, Dictionary<uint, Section> sections,
+        Dictionary<(uint Bank, uint Stream), BankSrc> places)
+    {
+        var names = ParseNameLists(cfg);
+        var stemNodes = ParseStemNodes(cfg.Music);
+        var scores = new List<Dictionary<string, object?>>();
+        foreach (var group in sections.GroupBy(kv => kv.Value.Project))
+        {
+            var stems = new Dictionary<uint, (string Name, float Db, string Parent)>();
+            var sectionsOut = new List<object?>();
+            foreach (var (key, sec) in group)
+            {
+                var part = SectionData(sec, places);
+                if (part is null) continue;
+                foreach (var clip in sec.Clips)
+                {
+                    if (!stemNodes.TryGetValue(clip.StemKey, out var node)) continue;
+                    string parent = node.Parent != 0 && stemNodes.TryGetValue(node.Parent, out var pn) ? pn.Name : string.Empty;
+                    stems[clip.StemKey] = (node.Name, node.Total, parent);
+                }
+
+                sectionsOut.Add(new Dictionary<string, object?>
+                {
+                    ["k"] = new PyInt(key),
+                    ["num"] = sec.Number,
+                    ["n"] = sec.Name,
+                    ["bpm"] = Math.Round(sec.Bpm, 2),
+                    ["bb"] = Math.Max(1, sec.BeatsPerBar),
+                    ["f"] = sec.Follow is { } f ? new List<object> { f.Beats, new PyInt(f.Target) } : null,
+                    ["clips"] = part.Clips.Select(c => (object)c.ToList()).ToList(),
+                });
+            }
+
+            if (sectionsOut.Count == 0) continue;
+            var numberByName = names.TryGetValue(group.Key, out var byNumber) ? byNumber : new Dictionary<uint, string>();
+            scores.Add(new Dictionary<string, object?>
+            {
+                ["p"] = new PyInt(group.Key),
+                ["n"] = $"{group.Key:X8}",
+                ["stems"] = stems.Select(kv => (object)new Dictionary<string, object?>
+                {
+                    ["k"] = new PyInt(kv.Key), ["n"] = kv.Value.Name, ["db"] = Math.Round(kv.Value.Db, 2),
+                    ["p"] = kv.Value.Parent,
+                }).ToList(),
+                ["sections"] = sectionsOut,
+                ["events"] = numberByName.Select(kv => (object)new List<object> { kv.Value, new PyInt(kv.Key) }).ToList(),
+            });
+        }
+
+        // the chunk's clip play-state sets (type 2) and sync grids (type 124), for the story conditions
+        var sets = new List<object?>();
+        var syncs = new List<object?>();
+        foreach (var h in cfg.Music.Index.Keys)
+        {
+            var d = cfg.Music.Get(h);
+            if (d.Length >= 12 && d[0] == 2)
+            {
+                int count = (int)Math.Min(U32(d, 8), 64);
+                var entry = new List<object> { new PyInt(h) };
+                for (int i = 0; i < count && 12 + 4 * i + 4 <= d.Length; i++)
+                {
+                    uint m = cfg.Music.HashAt(U32(d, 12 + 4 * i)) ?? 0u;
+                    if (m != 0) entry.Add(new PyInt(m));
+                }
+
+                if (entry.Count > 1) sets.Add(entry);
+            }
+            else if (d.Length >= 16 && d[0] == 124)
+            {
+                syncs.Add(new List<object> { new PyInt(h), new PyInt(Math.Min(U32(d, 8), 64u)), new PyInt(Math.Min(U32(d, 12), 64u)) });
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["scores"] = scores,
+            ["sets"] = sets,
+            ["syncs"] = syncs,
+        };
+    }
+
     /// <summary>
     /// Python <c>awc_score.load(path, progress, cancel, use_cache)</c>: the pieces of the score of an
     /// audio.rpf (read once, then from the cache). <c>progress(fraction)</c>.
@@ -1396,7 +1646,19 @@ public static partial class ScoreCatalogBuilder
         var sections = ParseSections(cfg);
         var waves = new HashSet<(uint Bank, uint Stream)>(sections.Values.SelectMany(s => s.Clips).Select(c => c.Wave));
         var banks = FindBanks(path, waves.Select(w => w.Stream & Joaat.StreamIdMask).ToHashSet(), progress, () => ct.IsCancellationRequested);
-        var pieces = BuildPieces(sections, Locate(waves, banks));
+        var located = Locate(waves, banks);
+        var pieces = BuildPieces(sections, located);
+        Dictionary<string, object?>? music = null;
+        try
+        {
+            music = BuildMusic(cfg, sections, located);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // The music model is extra data; never lose the pieces (and the cache) because of it.
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] music model failed: {e}");
+        }
+
         if (pieces.Count == 0)
         {
             throw new ScoreError("the sound banks of the score were not found in this file");
@@ -1421,18 +1683,24 @@ public static partial class ScoreCatalogBuilder
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(paths.ScoreCacheFile)!);
-            File.WriteAllText(paths.ScoreCacheFile, PythonJson.DumpCompact(new Dictionary<string, object?>
+            string json = PythonJson.DumpCompact(new Dictionary<string, object?>
             {
                 ["v"] = Version,
                 ["path"] = path,
                 ["size"] = st.Length,
                 ["mtime"] = new DateTimeOffset(st.LastWriteTimeUtc).ToUnixTimeSeconds(),
                 ["pieces"] = pieces,
-            }));
+                ["music"] = music,
+            });
+            string temp = paths.ScoreCacheFile + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, paths.ScoreCacheFile, overwrite: true);
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] score cache written: {paths.ScoreCacheFile} ({pieces.Count} pieces, {json.Length:N0} chars)");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e)
         {
-            // cache not writable -> return uncached (Python: except OSError)
+            // cache not writable -> return uncached, but leave a trace
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] score cache write failed: {e}");
         }
 
         return pieces;

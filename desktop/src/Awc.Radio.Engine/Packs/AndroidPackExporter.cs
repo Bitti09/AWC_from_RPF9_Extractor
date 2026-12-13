@@ -37,7 +37,11 @@ public sealed record PackDescriptor(
 public static class AndroidPackExporter
 {
     private const int Version = 1;
-    private const int RadioAudio = 2;
+    /// <summary>
+    /// Python <c>RADIO_AUDIO</c>: raise when radio/podcast/news audio extraction changes, so every pack is made anew.
+    /// 3: the extraction carries the AWC headroom in the OpusHead output gain (as Python's 2 already did).
+    /// </summary>
+    private const int RadioAudio = 3;
     private const int ScoreMix = 8;
     private const double ScoreMin = 0.0;
     private const string NewsName = "News";
@@ -188,8 +192,12 @@ public static class AndroidPackExporter
         string? ffmpeg)
     {
         var jobs = new List<PackJob>();
+        var byName = new Dictionary<string, PackJob>(StringComparer.Ordinal);
         void Register(PackJob job)
         {
+            // Python pack_sources(): a name keys the packs, a later entry replaces an earlier one.
+            if (byName.TryGetValue(job.Name, out var earlier)) jobs.Remove(earlier);
+            byName[job.Name] = job;
             job.Sig = ComputeSignature(job);
             job.State = !File.Exists(job.PackPath)
                 ? "new"
@@ -221,6 +229,11 @@ public static class AndroidPackExporter
             });
         }
 
+        // Python awc_android._sources: a playlist pack is the stations, podcasts, album and jukeboxes as they stand in the
+        // index. The venues and clubs are added to the radio index after the album was built (awc_radio.add_venues), so
+        // their songs are part of no playlist — they get a playlist pack of their own here.
+        var venues = index.Stations.Where(s => s.IsClubOrMix).ToList();
+
         var album = index.Album.ToList();
         if (ffmpeg is null)
         {
@@ -248,6 +261,21 @@ public static class AndroidPackExporter
                 Kind = PackKind.Playlist,
                 Tracks = tracks.ToList(),
                 PackPath = Path.Combine(outputDirectory, StationLogoCatalog.Slug(name) + AwcPackFormat.PlaylistExtension),
+            });
+        }
+
+        foreach (var venue in venues)
+        {
+            var tracks = venue.Songs
+                .Where(t => ffmpeg is not null || (t.Stems.Count == 0 && t.Cut.Count == 0))
+                .ToList();
+            if (tracks.Count == 0) continue;
+            Register(new PackJob
+            {
+                Name = venue.Name,
+                Kind = PackKind.Playlist,
+                Tracks = tracks,
+                PackPath = Path.Combine(outputDirectory, StationLogoCatalog.Slug(venue.Name) + AwcPackFormat.PlaylistExtension),
             });
         }
 
@@ -934,8 +962,10 @@ public static class AndroidPackExporter
             return;
         }
 
+        // Python awc_android RADIO_AUDIO 2: the AWC headroom goes into the OpusHead output gain, so the app plays
+        // a stream at the loudness the game mixes it to (the default, spelled out here because the signature depends on it).
         var awc = new AwcFile(rpfPath, tr.BaseOffset, tr.Length > 0 ? tr.Length : null);
-        awc.Extract(new Dictionary<int, string> { [tr.StreamIndex] = dst }, cancellationToken: ct);
+        awc.Extract(new Dictionary<int, string> { [tr.StreamIndex] = dst }, applyHeadroom: true, cancellationToken: ct);
     }
 
     /// <summary>
@@ -1106,7 +1136,8 @@ public static class AndroidPackExporter
                     if (durF <= 0) continue;
                     int isLoop = c.IsLoop ? 1 : 0;
                     short hr = c.Headroom;
-                    double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0), 5);
+                    // The clip's own AWC headroom (centibels) and the stem's mix level from the music chunk.
+                    double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0) * Math.Max(0.0001, c.StemGain), 5);
                     long fadeInF = (long)Math.Round(c.FadeInMs * (double)Rate / 1000.0);
                     string stemName = c.StemName ?? string.Empty;
                     clips.Add(new List<object?>
@@ -1217,7 +1248,8 @@ public static class AndroidPackExporter
                     long durF = (long)Math.Round(pl.LengthSeconds * Rate);
                     if (durF <= 0) continue;
                     short hr = c.Headroom;
-                    double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0), 5);
+                    // The clip's own AWC headroom (centibels) and the stem's mix level from the music chunk.
+                    double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0) * Math.Max(0.0001, c.StemGain), 5);
                     long fadeInF = (long)Math.Round(c.FadeInMs * (double)Rate / 1000.0);
                     clips.Add(new List<object?>
                     {

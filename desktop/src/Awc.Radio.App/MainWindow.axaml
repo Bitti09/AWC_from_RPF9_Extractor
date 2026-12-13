@@ -17,9 +17,9 @@
       <Grid ColumnDefinitions="Auto,*,Auto">
         <!-- Brand + UTC Clock Pill -->
         <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-          <TextBlock Text="AWC RADIO" FontSize="18" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" VerticalAlignment="Center" />
-          <Border Background="{StaticResource VcRaisedBrush}" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
-            <TextBlock Text="{Binding UtcClockDisplay}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+          <TextBlock Text="AWC RADIO" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" />
+          <Border Background="{DynamicResource VcRaisedBrush}" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
+            <TextBlock Text="{Binding UtcClockDisplay}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
           </Border>
         </StackPanel>
 
@@ -38,45 +38,45 @@
           <Button Classes="accent" Content="{Binding PlayButtonLabel}" Command="{Binding TogglePlayPauseCommand}" Width="104" Margin="0,0,10,0" />
           <Button Grid.Column="1" Content="{Binding TimeDisplay}" Command="{Binding CycleTimeDisplayModeCommand}"
                   Background="Transparent" BorderThickness="0" Padding="8,4" Margin="0,0,10,0"
-                  FontFamily="Consolas,Monospace" Foreground="{StaticResource VcMutedBrush}"
+                  FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}"
                   ToolTip.Tip="Click to switch elapsed / remaining" VerticalAlignment="Center" />
           <Slider x:Name="SeekSlider" Grid.Column="2" Minimum="0" Maximum="{Binding SeekMaximum}" Value="{Binding SeekPosition}"
                   IsEnabled="{Binding CanSeekCurrentTrack}" VerticalAlignment="Center" />
           <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_volume]}" VerticalAlignment="Center" Margin="14,0,8,0"
-                     Foreground="{StaticResource VcMutedBrush}" />
+                     Foreground="{DynamicResource VcMutedBrush}" />
           <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Volume}" VerticalAlignment="Center" />
         </Grid>
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <TextBlock Text="{Binding PlayerStatusPrefix}" FontSize="12" FontWeight="SemiBold"
-                       Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                       Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
             <TextBlock Text="{Binding PlayerNowPlaying}" FontSize="13" FontWeight="SemiBold"
-                       Foreground="{StaticResource VcSunBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{StaticResource VcMutedBrush}"
+                       Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}"
                        VerticalAlignment="Center" Margin="8,0,0,0" />
           </StackPanel>
           <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding ProgressValue}" Width="220" Height="6"
-                       Foreground="{StaticResource VcSunBrush}" Margin="12,0,0,0" IsVisible="{Binding IsBusy}" />
+                       Foreground="{DynamicResource VcSunBrush}" Margin="12,0,0,0" IsVisible="{Binding IsBusy}" />
         </Grid>
         <!-- SoundFlow playback features: speed, balance, loop, EQ, night mode, spectrum -->
         <Expander Header="{Binding Loc[lbl_speed]}" IsExpanded="False" FontSize="12">
           <StackPanel Spacing="8">
             <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
-              <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+              <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
               <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
               <TextBlock Grid.Column="2" Text="{Binding PlaybackSpeed, StringFormat={}{0:F2}x}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
-              <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_balance]}" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{StaticResource VcMutedBrush}" />
+              <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_balance]}" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
               <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Pan}" VerticalAlignment="Center" Margin="0,0,8,0" />
               <ToggleButton Grid.Column="5" Content="{Binding Loc[lbl_night_mode]}" IsChecked="{Binding NightModeCompressor}" Padding="8,4" Margin="4,0" />
               <Button Grid.Column="6" Content="{Binding Loc[btn_loop_a]}" Command="{Binding SetLoopACommand}" Padding="8,4" Margin="4,0" />
               <Button Grid.Column="7" Content="{Binding Loc[btn_loop_b]}" Command="{Binding SetLoopBCommand}" Padding="8,4" Margin="4,0" />
               <Button Grid.Column="8" Content="{Binding Loc[btn_loop_clear]}" Command="{Binding ClearLoopCommand}" Padding="8,4" Margin="4,0" />
-              <TextBlock Grid.Column="9" Text="{Binding LoopLabel}" VerticalAlignment="Center" Margin="6,0" Foreground="{StaticResource VcSunBrush}" FontSize="12" />
-              <TextBlock Grid.Column="10" Text="{Binding EqSummaryText}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" TextAlignment="Right" />
+              <TextBlock Grid.Column="9" Text="{Binding LoopLabel}" VerticalAlignment="Center" Margin="6,0" Foreground="{DynamicResource VcSunBrush}" FontSize="12" />
+              <TextBlock Grid.Column="10" Text="{Binding EqSummaryText}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" TextAlignment="Right" />
             </Grid>
             <StackPanel x:Name="EqSliderPanel" />
             <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
-                       Foreground="{StaticResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                       Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           </StackPanel>
         </Expander>
       </StackPanel>
@@ -86,7 +86,7 @@
     <Border DockPanel.Dock="Right" Classes="card" Width="320" Margin="12,0,0,0" IsVisible="{Binding IsInfoDrawerOpen}">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
-          <TextBlock Text="Metadata &amp; Schedule" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource VcSunBrush}" VerticalAlignment="Center" />
+          <TextBlock Text="Metadata &amp; Schedule" FontWeight="SemiBold" FontSize="15" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" />
           <Button Grid.Column="1" Content="Copy JSON" Click="OnCopyDrawerJsonClick" Padding="8,4" Margin="0,0,6,0" />
           <Button Grid.Column="2" Content="✕" Command="{Binding ToggleInfoDrawerCommand}" Padding="8,4" />
         </Grid>
@@ -94,15 +94,15 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Spacing="12">
             <!-- Now Playing Metadata Card -->
-            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+            <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
               <StackPanel Spacing="8">
-                <TextBlock Text="NOW PLAYING" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="NOW PLAYING" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <ItemsControl ItemsSource="{Binding DrawerTrackRows}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
                       <StackPanel Margin="0,0,0,8" Spacing="2">
-                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" />
-                        <SelectableTextBlock Text="{Binding Value}" FontSize="13" FontWeight="Medium" Foreground="{StaticResource VcTextBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource VcMutedBrush}" />
+                        <SelectableTextBlock Text="{Binding Value}" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource VcTextBrush}" TextWrapping="Wrap" />
                       </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
@@ -111,16 +111,16 @@
             </Border>
 
             <!-- Audio & Mixing Metadata Card -->
-            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+            <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
               <StackPanel Spacing="8">
-                <TextBlock Text="AUDIO &amp; MIXING" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="AUDIO &amp; MIXING" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <ItemsControl ItemsSource="{Binding DrawerMixingRows}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
                       <Grid ColumnDefinitions="115,*" Margin="0,0,0,6">
-                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                         <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace"
-                                             Foreground="{StaticResource VcTextBrush}" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                             Foreground="{DynamicResource VcTextBrush}" TextWrapping="Wrap" HorizontalAlignment="Right" />
                       </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
@@ -129,11 +129,11 @@
             </Border>
 
             <!-- Archive Source Card -->
-            <Border Background="{StaticResource VcNightBrush}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+            <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
               <StackPanel Spacing="4">
-                <TextBlock Text="ARCHIVE SOURCE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="ARCHIVE SOURCE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <SelectableTextBlock Text="{Binding DrawerArchivePath}" FontSize="11" FontFamily="Consolas,Monospace"
-                                     Foreground="{StaticResource VcMutedBrush}" TextWrapping="WrapWithOverflow" />
+                                     Foreground="{DynamicResource VcMutedBrush}" TextWrapping="WrapWithOverflow" />
               </StackPanel>
             </Border>
           </StackPanel>
@@ -152,12 +152,12 @@
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <StackPanel Orientation="Horizontal" Spacing="10">
-                    <Border Width="38" Height="38" CornerRadius="8" ClipToBounds="True" Background="{StaticResource VcNightBrush}">
+                    <Border Width="38" Height="38" CornerRadius="8" ClipToBounds="True" Background="{DynamicResource VcNightBrush}">
                       <Image Source="{Binding Logo}" Stretch="UniformToFill" />
                     </Border>
                     <StackPanel VerticalAlignment="Center" Spacing="1">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding TrackCount, StringFormat={}{0} tracks}" FontSize="11" Foreground="{StaticResource VcMutedBrush}" />
+                      <TextBlock Text="{Binding TrackCount, StringFormat={}{0} tracks}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
                     </StackPanel>
                   </StackPanel>
                 </DataTemplate>
@@ -171,29 +171,29 @@
             <Border DockPanel.Dock="Top" Classes="card" Margin="0,0,0,12" IsVisible="{Binding NeedsSetup}">
               <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Spacing="4">
-                  <TextBlock Text="{Binding Loc[radio_setup_title]}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
-                  <TextBlock Text="Select audio.rpf to build the live radio station index directly (no Python required)." Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Loc[radio_setup_title]}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
+                  <TextBlock Text="Select audio.rpf to build the live radio station index directly (no Python required)." Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
                 <Button Grid.Column="1" Classes="accent" Content="Select audio.rpf…" Click="OnQuickPickRpfClick" VerticalAlignment="Center" Margin="12,0,0,0" />
               </Grid>
             </Border>
 
             <Border DockPanel.Dock="Top" Height="248" CornerRadius="16" Padding="26" Margin="0,0,0,14"
-                    Background="{Binding BannerBackground}" BorderBrush="{StaticResource VcBorderBrush}" BorderThickness="1">
+                    Background="{Binding BannerBackground}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1">
               <Grid ColumnDefinitions="184,*">
                 <Border Width="160" Height="160" CornerRadius="18" ClipToBounds="True" Background="#33000000" VerticalAlignment="Center">
                   <Image Source="{Binding BannerLogo}" Stretch="UniformToFill" />
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" Margin="14,0,0,0">
                   <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Border Background="{StaticResource VcSunBrush}" CornerRadius="10" Padding="10,3" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource VcSunBrush}" CornerRadius="10" Padding="10,3" VerticalAlignment="Center">
                       <TextBlock Text="{Binding LiveKindBadge}" FontSize="11" FontWeight="Bold" Foreground="#15122A" />
                     </Border>
                     <Button Command="{Binding PreviousStationCommand}" Padding="8,3" ToolTip.Tip="Previous station">
-                      <PathIcon Width="11" Height="11" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                      <PathIcon Width="11" Height="11" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{DynamicResource VcTextBrush}" />
                     </Button>
                     <Button Command="{Binding NextStationCommand}" Padding="8,3" ToolTip.Tip="Next station">
-                      <PathIcon Width="11" Height="11" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                      <PathIcon Width="11" Height="11" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{DynamicResource VcTextBrush}" />
                     </Button>
                   </StackPanel>
                   <TextBlock Text="{Binding NowPlayingTitle}" FontSize="28" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" />
@@ -206,7 +206,7 @@
             <Border Classes="card">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Top" Text="{Binding Loc[radio_epg]}" FontWeight="SemiBold" FontSize="14"
-                           Foreground="{StaticResource VcSunBrush}" Margin="0,0,0,8" />
+                           Foreground="{DynamicResource VcSunBrush}" Margin="0,0,0,8" />
                 <DataGrid ItemsSource="{Binding LiveEpg}" IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
                   <DataGrid.Columns>
                     <DataGridTextColumn Header="" Binding="{Binding ActiveGlyph}" Width="Auto" MinWidth="28" />
@@ -244,13 +244,13 @@
                 <CheckBox Content="{Binding Loc[radio_shuffle]}" IsChecked="{Binding ShuffleEnabled}" Margin="0,0,12,0" />
                 <Button Content="{Binding RepeatModeLabel}" Command="{Binding CycleRepeatModeCommand}" Margin="0,0,12,0" Padding="10,5" />
                 <Button Command="{Binding PreviousOnDemandTrackCommand}" Margin="0,0,6,0" ToolTip.Tip="Previous track (Alt+Left)" Padding="10,6">
-                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{DynamicResource VcTextBrush}" />
                 </Button>
                 <Button Command="{Binding NextOnDemandTrackCommand}" ToolTip.Tip="Next track (Alt+Right)" Padding="10,6" Margin="0,0,12,0">
-                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{DynamicResource VcTextBrush}" />
                 </Button>
-                <TextBlock Text="{Binding OnDemandSummaryText}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" FontSize="12" Margin="0,0,12,0" />
-                <TextBlock Text="{Binding UpNextText}" VerticalAlignment="Center" Foreground="{StaticResource VcSunBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding OnDemandSummaryText}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" FontSize="12" Margin="0,0,12,0" />
+                <TextBlock Text="{Binding UpNextText}" VerticalAlignment="Center" Foreground="{DynamicResource VcSunBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
               </WrapPanel>
 
               <DataGrid ItemsSource="{Binding OnDemandTracks}"
@@ -289,14 +289,14 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
                 <Button Command="{Binding PreviousPodcastEpisodeCommand}" ToolTip.Tip="Previous episode" Padding="10,6">
-                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{StaticResource VcTextBrush}" />
+                  <PathIcon Width="13" Height="13" Data="M6,6H8V18H6M9.5,12L18,18V6Z" Foreground="{DynamicResource VcTextBrush}" />
                 </Button>
                 <Button Content="-15 s" Command="{Binding PodcastJumpBackCommand}" />
                 <Button Content="+30 s" Command="{Binding PodcastJumpForwardCommand}" />
                 <Button Command="{Binding NextPodcastEpisodeCommand}" ToolTip.Tip="Next episode" Padding="10,6">
-                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{StaticResource VcTextBrush}" />
+                  <PathIcon Width="13" Height="13" Data="M6,18L14.5,12L6,6V18M16,6V18H18V6H16Z" Foreground="{DynamicResource VcTextBrush}" />
                 </Button>
-                <TextBlock Text="{Binding PodcastShowSummary}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" FontSize="12" Margin="10,0,0,0" />
+                <TextBlock Text="{Binding PodcastShowSummary}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" FontSize="12" Margin="10,0,0,0" />
               </StackPanel>
 
               <DataGrid ItemsSource="{Binding PodcastEpisodes}"
@@ -322,9 +322,9 @@
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
-              <TextBlock Text="Android Pack Exporter (AWCPACK1)" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
+              <TextBlock Text="Android Pack Exporter (AWCPACK1)" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
               <TextBlock Text="Write .radiopak, .podpak, news.newspak, .playlistpak, and score_&lt;group&gt;.scorepak files for AWC-Radio(next) on Android."
-                         Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+                         Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
               <Grid ColumnDefinitions="Auto,*,Auto" MaxWidth="760" HorizontalAlignment="Left">
                 <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBox Grid.Column="1" Text="{Binding PackOutputFolder}" MinWidth="420" Margin="0,0,8,0" />
@@ -346,10 +346,10 @@
                     <CheckBox IsChecked="{Binding IsSelected}" Margin="0,0,10,0" VerticalAlignment="Center" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
-                      <TextBlock Text="{Binding FileName}" FontSize="11" Foreground="{StaticResource VcMutedBrush}" FontFamily="Consolas,Monospace" />
+                      <TextBlock Text="{Binding FileName}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" FontFamily="Consolas,Monospace" />
                     </StackPanel>
                     <TextBlock Grid.Column="2" Text="{Binding SummaryText}" VerticalAlignment="Center" HorizontalAlignment="Right"
-                               FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+                               FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
                   </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>

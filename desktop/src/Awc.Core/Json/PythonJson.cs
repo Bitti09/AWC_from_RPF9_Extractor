@@ -153,9 +153,9 @@ public static class PythonJson
     /// </summary>
     private static void AppendDouble(StringBuilder sb, double d)
     {
-        if (double.IsNaN(d)) { sb.Append("NaN"); return; }
-        if (double.IsPositiveInfinity(d)) { sb.Append("Infinity"); return; }
-        if (double.IsNegativeInfinity(d)) { sb.Append("-Infinity"); return; }
+        // Python writes NaN/Infinity, but the cache is read back with System.Text.Json, which rejects them.
+        // A non-finite value is bad data; write 0.0 so the catalog stays readable.
+        if (!double.IsFinite(d)) { sb.Append("0.0"); return; }
 
         // Python json writes repr(float) here; int input was promoted with float(value) already
         // (json: float.__new__(int) keeps "1.0"), so an integral double keeps its ".0".

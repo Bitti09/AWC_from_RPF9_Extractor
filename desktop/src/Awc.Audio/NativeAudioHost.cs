@@ -375,15 +375,17 @@ public sealed class NativeAudioHost : IDisposable
 
     private void OnDeviceAudioProcessed(Span<float> samples, Capability capability)
     {
-        if (samples.Length < 2) return;
-        int frames = samples.Length / 2;
+        int channels = Math.Max(1, _config.Channels);
+        if (samples.Length < channels) return;
+        int frames = samples.Length / channels;
         Volatile.Write(ref _lastCallbackFrames, frames);
 
         float pL = 0f, pR = 0f;
         double sumL = 0, sumR = 0;
         bool clip = false;
-        for (int i = 0; i + 1 < samples.Length; i += 2)
+        for (int i = 0; i + channels <= samples.Length; i += channels)
         {
+            // meters stay on the first two channels (stereo, 5.1 and 7.1 all start L R)
             float l = MathF.Abs(samples[i]);
             float r = MathF.Abs(samples[i + 1]);
             if (l > pL) pL = l;

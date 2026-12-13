@@ -255,6 +255,17 @@ A piece starts at a section without the `FA_` prefix and follows the actions unt
 event is needed. The mix lets a one-shot ring until a later section gives its layer something new, and cuts silence at
 the end.
 
+The stems carry their mix levels in the stem object: the parent bus reference at `+72` and the own volume in dB (f32)
+at `+76`. A stem's level is its own volume plus every bus above it; the catalog stores the linear gain as the clip
+entry's 16th value, and the desktop mixer uses it instead of one flat headroom cut. Section objects name their metre at
+`+16` (4 in every section checked); a section that ends while a loop still plays is filled to its last bar, so the next
+part starts on a bar (a one-shot keeps its own end).
+
+The score tracks are encoded like the streamed music, with a run-in of 1,920 samples or more in front whose last 20 ms
+repeat the track's end. The desktop player cuts it and fades each loop's last 10 ms into the run-in, which joins the loop
+the way the encoder did (no click); tracks without a run-in are truncated to the header's sample count as before.
+
+
 The group of the **places** is not interactive: its pieces are finished recordings of music AWCs, played by station
 objects that are no radio station (see the [station notes](../../radio/docs/STATIONS.md#places-with-music)). They are
 copied as they are.

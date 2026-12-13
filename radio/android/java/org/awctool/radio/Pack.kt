@@ -78,7 +78,10 @@ internal class Pack(
             for (g in scores) g.pack = this
             root.optJSONArray("news")?.let { Library.parseNews(it, news) }
             root.optJSONArray("playlists")?.let { Library.parsePlaylists(it, playlists) }
-            for (p in playlists) p.pack = this
+            for (p in playlists) {
+                p.pack = this
+                p.fromPlaylistPack = true
+            }
         } catch (e: IOException) {
             close()
             throw e

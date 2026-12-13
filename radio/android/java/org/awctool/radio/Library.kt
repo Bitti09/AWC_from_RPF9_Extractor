@@ -15,6 +15,10 @@ internal object Library {
         @JvmField val score: String?
     ) {
         @JvmField var pack: Pack? = null
+
+        /** The manifest of the pack lists the station under "playlists" (a venue or club), not under "stations". */
+        @JvmField var fromPlaylistPack: Boolean = false
+
         @JvmField var music: Boolean = false
         @JvmField var entries: List<Music.Song>? = null
         private var packs: MutableMap<String, Pack>? = null

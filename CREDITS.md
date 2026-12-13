@@ -13,6 +13,10 @@ This project is a cross-platform C# / .NET 11 + Avalonia UI + SoundFlow desktop 
 
 ## Format & Research Acknowledgments
 
+- **OpenVI-CE — GTA6-StringsDatabase** ([github.com/OpenVI-CE-Team/GTA6-StringsDatabase](https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase)) —
+  copyright © 2026 OpenVI-CE, all rights reserved. Optional stream names can be imported from a copy of the database
+  that **you** provide; no data from it is bundled, mirrored or redistributed by this repository. The tool credits
+  and links OpenVI-CE wherever those names appear. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Leonida Project (ItsNotRexed)** — Audio config layout notes and `ttdb_ui.ttpf` UI texture pool documentation.
 - **SixFM (jaylikesbunda)** — Inspiration and insight into the game's radio programme and transition rule tables.
 

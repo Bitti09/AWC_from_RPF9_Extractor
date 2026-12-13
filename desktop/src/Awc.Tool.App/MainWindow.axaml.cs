@@ -375,6 +375,41 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnImportOpenViNamesClick(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await StorageDialogService.PickFolderAsync(this,
+            "Pick the OpenVI-CE GTA6-StringsDatabase folder (it contains GTA6/ArchiveItems/audio.txt)");
+        if (!string.IsNullOrEmpty(folder))
+        {
+            await ViewModel.ImportOpenViNamesAsync(folder);
+        }
+    }
+
+    private async void OnOpenScoreLiveClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedScorePiece is not { } piece)
+        {
+            ViewModel.StatusText = "Select a score piece first.";
+            return;
+        }
+
+        string archive = ViewModel.ScoreArchivePath;
+        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
+        {
+            ViewModel.StatusText = "Audio archive (audio.rpf) not found.";
+            return;
+        }
+
+        var score = ViewModel.ScoreMusic.Scores.FirstOrDefault(s => s.Project == piece.Project && s.Sections.Count > 0);
+        string display = !string.IsNullOrWhiteSpace(piece.Subgroup)
+            ? (string.IsNullOrWhiteSpace(piece.Title) ? piece.Subgroup : $"{piece.Subgroup} — {piece.Title}")
+            : piece.Title;
+        var window = score is not null
+            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom, display)
+            : new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
+        await window.ShowDialog(this);
+    }
+
     private async void OnContextSetTitleArtistClick(object? sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedStream is not { } stream) return;

@@ -1,0 +1,493 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Awc.Audio;
+using Awc.Core.Score;
+
+namespace Awc.Tool.App;
+
+/// <summary>One part of the piece shown as a section pad.</summary>
+public sealed class LivePartRow
+{
+    public int Index { get; }
+    public string Title { get; }
+    public string DurationText { get; }
+    public ScorePart Part { get; }
+
+    public LivePartRow(int index, ScorePart part, string? title = null)
+    {
+        Index = index;
+        Part = part;
+        Title = title ?? $"Part {index + 1}";
+        int s = Math.Max(0, (int)Math.Round(part.DurationSeconds));
+        DurationText = $"{s / 60}:{s % 60:D2}   {Math.Round(part.Bpm):0.#} BPM";
+    }
+}
+
+/// <summary>One stem strip: the mixer's live controls plus its meter.</summary>
+public sealed class LiveStemRow : INotifyPropertyChanged
+{
+    private readonly LiveStem _stem;
+    private double _meter;
+
+    public string Name => _stem.Name;
+    public string Label => string.IsNullOrEmpty(_stem.Group) ? _stem.Name : $"{_stem.Group} · {_stem.Name}";
+
+    public double Depth
+    {
+        get => _stem.Depth;
+        set
+        {
+            _stem.Depth = (float)value;
+            Raise();
+        }
+    }
+
+    public double Pan
+    {
+        get => _stem.Pan;
+        set
+        {
+            _stem.Pan = (float)value;
+            Raise();
+        }
+    }
+
+    public bool Muted
+    {
+        get => _stem.Muted;
+        set
+        {
+            _stem.Muted = value;
+            Raise();
+        }
+    }
+
+    public bool Soloed
+    {
+        get => _stem.Soloed;
+        set
+        {
+            _stem.Soloed = value;
+            Raise();
+        }
+    }
+
+    public double Gain
+    {
+        get => _stem.Gain;
+        set
+        {
+            _stem.Gain = (float)value;
+            Raise();
+        }
+    }
+
+    public double Meter
+    {
+        get => _meter;
+        set
+        {
+            _meter = value;
+            Raise();
+        }
+    }
+
+    public LiveStemRow(LiveStem stem) => _stem = stem;
+
+    public void SetGroup(string group)
+    {
+        _stem.Group = group;
+        Raise(nameof(Label));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void Raise([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+/// <summary>
+/// The live interactive-music player: the piece's sections as pads, a transport that can switch on the next bar
+/// or beat, follow on/off, and a stem mixer with mute, solo, fader and meter (SparkIV's music player).
+/// </summary>
+public partial class ScoreLiveWindow : Window
+{
+    private NativeAudioHost? _host;
+    private ScoreLiveMixer? _mixer;
+    private readonly ObservableCollection<LiveStemRow> _stemRows = [];
+    private readonly DispatcherTimer? _timer;
+    private CancellationTokenSource? _prepareCts;
+    private bool _initialized;
+    private MusicModel? _model;
+    private MusicScoreDef? _score;
+    private uint[]? _keyByPart;
+    private MusicStory? _story;
+    private uint _lastSectionKey;
+    private string _archivePath = string.Empty;
+    private bool _flatHeadroom;
+    private List<ScorePart> _partsForAudio = [];
+    private int _outputChannels = 2;
+    private bool _restarting;
+    private bool _sequentialParts = true;
+
+    public ScoreLiveWindow()
+    {
+        InitializeComponent();
+    }
+
+    public ScoreLiveWindow(ScorePiece piece, string archivePath, bool flatHeadroom, bool sequentialParts = true) : this()
+    {
+        HeaderText.Text = string.IsNullOrWhiteSpace(piece.Subgroup) ? piece.Title : $"{piece.Subgroup} — {piece.Title}";
+        if (string.IsNullOrWhiteSpace(HeaderText.Text)) HeaderText.Text = "Interactive score";
+        if (piece.Parts.Count == 0 || string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+        {
+            PositionText.Text = "No playable sections for this piece (open the game folder first).";
+            return;
+        }
+
+        _archivePath = archivePath;
+        _flatHeadroom = flatHeadroom;
+        _sequentialParts = sequentialParts;
+        _partsForAudio = piece.Parts.ToList();
+        _mixer = new ScoreLiveMixer(archivePath, piece, flatHeadroom, sequentialParts: sequentialParts);
+        _host = new NativeAudioHost();
+        _host.Play(_mixer, 0.0, ownsProvider: true);
+        _host.Volume = 0.8f;
+
+        PartsList.ItemsSource = piece.Parts.Select((p, i) => new LivePartRow(i, p)).ToList();
+        foreach (var stem in _mixer.Stems.Values)
+        {
+            _stemRows.Add(new LiveStemRow(stem));
+        }
+
+        StemsList.ItemsSource = _stemRows;
+        FollowBox.IsChecked = _mixer.FollowSections;
+        LoopBox.IsChecked = _mixer.LoopPiece;
+        FollowBox.IsCheckedChanged += (_, _) => { if (_mixer is not null) _mixer.FollowSections = FollowBox.IsChecked == true; };
+        LoopBox.IsCheckedChanged += (_, _) => { if (_mixer is not null) _mixer.LoopPiece = LoopBox.IsChecked == true; };
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        _timer.Tick += (_, _) => RefreshMeters();
+        _timer.Start();
+        _initialized = true;
+
+        // Only now: the XAML's SelectedIndex="0" raises SelectionChanged while the window is still
+        // populating, before the named fields exist.
+        OutputBox.SelectionChanged += OnOutputChanged;
+
+        Opened += async (_, _) => await StartPartAsync(0);
+        Closed += (_, _) =>
+        {
+            _timer?.Stop();
+            _prepareCts?.Cancel();
+            _host?.Dispose();
+        };
+    }
+
+    /// <summary>The every-section player of one score (the catalog's sections), with the story's mission flow.</summary>
+    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom, string? displayName = null)
+        : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score) }, archivePath, flatHeadroom, sequentialParts: false)
+    {
+        _model = model;
+        _score = score;
+        var parts = ScoreEngine.PartsOf(score);
+        _keyByPart = parts.Select((_, i) => score.Sections[i].Key).ToArray();
+        string name = !string.IsNullOrWhiteSpace(displayName) ? displayName! : score.Name;
+        HeaderText.Text = $"{name} · {parts.Count} sections";
+        PartsList.ItemsSource = parts.Select((p, i) => new LivePartRow(i, p, score.Sections[i].Title)).ToList();
+        var parents = score.Stems.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Parent, StringComparer.OrdinalIgnoreCase);
+        foreach (var row in _stemRows)
+        {
+            if (parents.TryGetValue(row.Name, out var parent) && !string.IsNullOrEmpty(parent)) row.SetGroup(parent);
+        }
+
+        PopulateStory(_story);
+    }
+
+    private async void OnLoadStoryClick(object? sender, RoutedEventArgs e)
+    {
+        if (_model is null)
+        {
+            StoryStatusText.Text = "Open a section player first.";
+            return;
+        }
+
+        string path = StoryPathBox.Text?.Trim() ?? string.Empty;
+        if (!File.Exists(path))
+        {
+            StoryStatusText.Text = "Pick the game's story pack (.rpf).";
+            return;
+        }
+
+        StoryStatusText.Text = "Reading…";
+        try
+        {
+            _story = await Task.Run(() => ScoreStoryLoader.Load(path, _model, m => Dispatcher.UIThread.Post(() => StoryStatusText.Text = m)));
+            PopulateStory(_story);
+        }
+        catch (Exception ex)
+        {
+            StoryStatusText.Text = "Story load failed: " + ex.Message;
+        }
+    }
+
+    private void PopulateStory(MusicStory? story)
+    {
+        StoryList.Children.Clear();
+        if (_model is null || _score is null)
+        {
+            StoryStatusText.Text = "The mission flow needs the every-section player.";
+            return;
+        }
+
+        if (story is null)
+        {
+            StoryStatusText.Text = "Load a story pack to see its mission flow.";
+            return;
+        }
+
+        int count = 0;
+        foreach (var ev in story.Events)
+        {
+            if (!ev.SectionKeys.Any(k => _model.ByKey.TryGetValue(k, out var s2) && ReferenceEquals(s2.Score, _score)))
+            {
+                continue;
+            }
+
+            count++;
+            StoryList.Children.Add(new Avalonia.Controls.TextBlock
+            {
+                Text = $"{ev.Key:X8}" + (ev.Stages.Count > 0 ? $"  stage {ev.Stages[0]:X8}" : string.Empty),
+                FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                FontSize = 11,
+                Margin = new Avalonia.Thickness(0, 4, 0, 0),
+            });
+
+            foreach (var outcome in MusicStory.Outcomes(ev, h => _mixer?.HasPlayed(h) ?? false, _lastSectionKey))
+            {
+                string label = outcome.SectionKey == 0
+                    ? "(music stays)"
+                    : _model.ByKey.TryGetValue(outcome.SectionKey, out var sec) ? sec.Title : $"{outcome.SectionKey:X8}";
+                var button = new Avalonia.Controls.Button
+                {
+                    Content = "→ " + label,
+                    FontSize = 11,
+                    Padding = new Avalonia.Thickness(6, 2),
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+                };
+                string tip = string.Join("\n", outcome.Why);
+                if (outcome.Action is { SyncCycle: > 0 } a) tip += $"\nwaits bar {a.SyncAt} of {a.SyncCycle}";
+                if (!string.IsNullOrEmpty(tip)) Avalonia.Controls.ToolTip.SetTip(button, tip);
+                uint key = outcome.SectionKey;
+                var action = outcome.Action;
+                button.Click += async (_, _) => await JumpToSectionAsync(key, action);
+                StoryList.Children.Add(button);
+            }
+        }
+
+        StoryStatusText.Text = count == 0 ? "No story events for this score." : $"{count} events";
+    }
+
+    private async Task JumpToSectionAsync(uint key, StoryAction? action = null)
+    {
+        if (_keyByPart is null || _mixer is null) return;
+        int index = Array.IndexOf(_keyByPart, key);
+        if (index < 0) return;
+        _lastSectionKey = key;
+
+        _prepareCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _prepareCts = cts;
+        try
+        {
+            await Task.Run(() => _mixer.Prepare(index, cts.Token), cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (cts.IsCancellationRequested) return;
+        if (action is { SyncCycle: > 0 }) _mixer.ChangeOnGrid(index, action.SyncCycle, action.SyncAt);
+        else _mixer.Change(index, SelectedTiming);
+    }
+
+    private void OnOutputChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_restarting || OutputBox is null || _mixer is null || _host is null || _partsForAudio.Count == 0) return;
+        int channels = OutputBox.SelectedIndex switch { 1 => 6, 2 => 8, _ => 2 };
+        if (channels == _outputChannels) return;
+        RestartAudio(channels);
+    }
+
+    private void RestartAudio(int channels)
+    {
+        if (_restarting || _mixer is null || _partsForAudio.Count == 0) return;
+        int current = _mixer.PartIndex;
+        _restarting = true;
+        try
+        {
+            _host?.Dispose();
+            _mixer.Dispose();
+
+            var piece = new ScorePiece { Parts = _partsForAudio };
+            var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, channels, sequentialParts: _sequentialParts);
+            var host = new NativeAudioHost(new AudioPipelineConfig(Channels: channels));
+            host.Play(mixer, 0.0, ownsProvider: true);
+            host.Volume = 0.8f;
+            _mixer = mixer;
+            _host = host;
+            _outputChannels = channels;
+            mixer.Change(current, ScoreSwitchTiming.Now);
+
+            _stemRows.Clear();
+            foreach (var stem in mixer.Stems.Values) _stemRows.Add(new LiveStemRow(stem));
+            StemsList.ItemsSource = _stemRows;
+        }
+        catch (Exception ex)
+        {
+            // the device may not offer that many channels: back to stereo, once
+            _restarting = true;
+            OutputBox.SelectedIndex = 0;
+            _outputChannels = 2;
+            try
+            {
+                _host?.Dispose();
+                _mixer?.Dispose();
+                var piece = new ScorePiece { Parts = _partsForAudio };
+                var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, 2, sequentialParts: _sequentialParts);
+                var host = new NativeAudioHost();
+                host.Play(mixer, 0.0, ownsProvider: true);
+                host.Volume = 0.8f;
+                _mixer = mixer;
+                _host = host;
+                mixer.Change(current, ScoreSwitchTiming.Now);
+                _stemRows.Clear();
+                foreach (var stem in mixer.Stems.Values) _stemRows.Add(new LiveStemRow(stem));
+                StemsList.ItemsSource = _stemRows;
+                StoryStatusText.Text = $"Output {channels} failed ({ex.Message}); stereo.";
+            }
+            catch (Exception fallback)
+            {
+                StoryStatusText.Text = $"Audio output failed: {fallback.Message}";
+            }
+            finally
+            {
+                _restarting = false;
+            }
+
+            return;
+        }
+        finally
+        {
+            _restarting = false;
+        }
+
+        StoryStatusText.Text = channels == 2 ? "Stereo output." : $"{channels} channel output.";
+    }
+
+    private ScoreSwitchTiming SelectedTiming => TimingBox.SelectedIndex switch
+    {
+        1 => ScoreSwitchTiming.NextBeat,
+        2 => ScoreSwitchTiming.Now,
+        _ => ScoreSwitchTiming.NextBar,
+    };
+
+    private async Task StartPartAsync(int index)
+    {
+        if (_mixer is null) return;
+        if (_keyByPart is not null && index >= 0 && index < _keyByPart.Length) _lastSectionKey = _keyByPart[index];
+        _prepareCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _prepareCts = cts;
+        try
+        {
+            await Task.Run(() => _mixer.Prepare(index, cts.Token), cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (!cts.IsCancellationRequested)
+        {
+            _mixer.Change(index, _initialized ? SelectedTiming : ScoreSwitchTiming.Now);
+        }
+    }
+
+    private async void OnPlaySelectedClick(object? sender, RoutedEventArgs e)
+    {
+        if (PartsList.SelectedIndex >= 0)
+        {
+            await StartPartAsync(PartsList.SelectedIndex);
+        }
+    }
+
+    private async void OnPartDoubleTapped(object? sender, RoutedEventArgs e)
+    {
+        if (PartsList.SelectedIndex >= 0)
+        {
+            await StartPartAsync(PartsList.SelectedIndex);
+        }
+    }
+
+    private void OnPlayPauseClick(object? sender, RoutedEventArgs e)
+    {
+        if (_host is null) return;
+        if (_host.IsPlaying)
+        {
+            _host.Pause();
+            PlayPauseButton.Content = "Play";
+        }
+        else if (_host.IsPaused)
+        {
+            _host.Resume();
+            PlayPauseButton.Content = "Pause";
+        }
+        else
+        {
+            _host.Play(_mixer!, 0.0, ownsProvider: false);
+            PlayPauseButton.Content = "Pause";
+        }
+    }
+
+    private void OnStopClick(object? sender, RoutedEventArgs e)
+    {
+        _host?.Stop();
+        PlayPauseButton.Content = "Play";
+    }
+
+    private void RefreshMeters()
+    {
+        if (_mixer is null) return;
+        var moment = _mixer.Peek();
+        foreach (var row in _stemRows)
+        {
+            row.Meter = moment.Peaks.TryGetValue(row.Name, out float peak) ? peak : 0.0;
+        }
+
+        int s = (int)moment.Seconds, total = (int)moment.PartSeconds;
+        int part = moment.PartIndex + 1;
+        double bpm = moment.PartIndex >= 0 && moment.PartIndex < _mixer.Parts.Count ? _mixer.Parts[moment.PartIndex].Bpm : 0;
+        string title = moment.PartIndex >= 0 && PartsList.ItemsSource is IEnumerable<LivePartRow> rows
+            ? rows.ElementAtOrDefault(moment.PartIndex)?.Title ?? $"Part {part}"
+            : $"Part {part}";
+        bool looping = total > 0 && s > total;
+        string span = looping ? $"{s / 60}:{s % 60:D2} / loop" : $"{s / 60}:{s % 60:D2} / {total / 60}:{total % 60:D2}";
+        PositionText.Text = $"{part}/{_mixer.Parts.Count} · {title}   {span}" +
+                            (bpm > 0 ? $" · {Math.Round(bpm):0.#} BPM" : string.Empty) +
+                            $" · {moment.Voices.Count} clip(s)" +
+                            (moment.ChannelPeaks.Length > 2 ? $" · {moment.ChannelPeaks.Length} ch" : string.Empty);
+        SectionProgress.Value = total > 0 ? Math.Clamp((looping ? s % total : s) / total, 0, 1) : 0;
+        MasterL.Value = moment.PeakLeft;
+        MasterR.Value = moment.PeakRight;
+        if (moment.PartIndex >= 0 && PartsList.SelectedIndex != moment.PartIndex && !PartsList.IsFocused)
+        {
+            PartsList.SelectedIndex = moment.PartIndex;
+        }
+    }
+}

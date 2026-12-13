@@ -216,6 +216,11 @@ public sealed class RadioStationDefinition
     public string LogoPath { get; set; } = string.Empty;
     public string AccentHex { get; set; } = "#2B5B84";
     public bool HasNews { get; set; }
+
+    /// <summary>
+    /// Python <c>awc_radio.add_venues</c>: a venue or club (shop, lobby, DJ set) rather than a radio station.
+    /// The pack exporter writes these as playlist packs, not as station packs.
+    /// </summary>
     public bool IsClubOrMix { get; set; }
     public StationProgrammeRules? Rules { get; set; }
     public List<RadioTrackEntry> Songs { get; set; } = [];

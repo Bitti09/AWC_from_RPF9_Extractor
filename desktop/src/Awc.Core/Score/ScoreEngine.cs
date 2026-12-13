@@ -25,12 +25,27 @@ public sealed class ScoreClip
     public long? BankAt { get; set; }
     public uint? BankHash { get; set; }
     public short Headroom { get; set; }
+    /// <summary>
+    /// Linear gain of the stem's mix level from the music chunk (SparkIV <c>MusicStem.TotalDb</c> → 10^(dB/20)).
+    /// 1.0 when the catalog has no stem levels (older caches).
+    /// </summary>
+    public float StemGain { get; set; } = 1.0f;
+    /// <summary>The AWC loop start in frames: -1 none, 0 the whole track, n an intro then from n (SparkIV).</summary>
+    public long LoopStart { get; set; } = -1;
+    /// <summary>The clip's play-state object (SparkIV MusicClip.Handle), used by the story conditions.</summary>
+    public uint Handle { get; set; }
 }
 
 public sealed class ScorePart
 {
     public string Name { get; set; } = string.Empty;
     public double DurationSeconds { get; set; }
+    /// <summary>The section's tempo, so parts of one piece can differ (BIL House: 128 and 119.5).</summary>
+    public double Bpm { get; set; }
+    /// <summary>The section's metre (4 in every section SparkIV checked).</summary>
+    public int BeatsPerBar { get; set; } = 4;
+    /// <summary>The part that follows this one (a section's follow), or -1.</summary>
+    public int FollowIndex { get; set; } = -1;
     public List<ScoreClip> Clips { get; set; } = [];
 }
 
@@ -74,6 +89,8 @@ public sealed class ScorePiece
     public string Subgroup { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
+    /// <summary>The score (project) the piece belongs to; the live player's section list is keyed by it.</summary>
+    public uint Project { get; set; }
     public double DurationSeconds { get; set; }
     public string DurationText
     {
@@ -90,11 +107,86 @@ public sealed class ScorePiece
     public List<ScoreStemInfo> Stems { get; set; } = [];
 }
 
+public sealed class ScoreStemDef
+{
+    public uint Key { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Parent { get; set; } = string.Empty;
+    public float VolumeDb { get; set; }
+}
+
+public sealed class ScoreSectionDef
+{
+    public uint Key { get; set; }
+    public int Number { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public double Bpm { get; set; }
+    public int BeatsPerBar { get; set; } = 4;
+    public uint FollowKey { get; set; }
+    public double FollowBeats { get; set; }
+    public List<ScoreClip> Clips { get; set; } = [];
+    public MusicScoreDef? Score { get; set; }
+    public ScoreSectionDef? Follow { get; set; }
+    public List<string> Events { get; } = [];
+    public string Title => Events.Count > 0 ? Events[0] : (string.IsNullOrEmpty(Name) ? $"#{Number}" : Name);
+    public override string ToString() => Title;
+}
+
+public sealed class MusicScoreDef
+{
+    public uint Project { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public List<ScoreStemDef> Stems { get; set; } = [];
+    public List<ScoreSectionDef> Sections { get; set; } = [];
+    /// <summary>Event name -> section number (the score's own event table).</summary>
+    public List<(string Name, int Number)> Events { get; set; } = [];
+    public override string ToString() => Name;
+}
+
+/// <summary>The score as sections and events (the live player's pads and the story's targets).</summary>
+public sealed class MusicModel
+{
+    public List<MusicScoreDef> Scores { get; } = [];
+    public Dictionary<uint, ScoreSectionDef> ByKey { get; } = [];
+    public Dictionary<uint, ScoreClip> ByHandle { get; } = [];
+    public Dictionary<uint, uint[]> Sets { get; } = [];
+    public Dictionary<uint, (int Cycle, int At)> Syncs { get; } = [];
+    public ScoreSectionDef? SectionOf(uint key) => ByKey.TryGetValue(key, out var s) ? s : null;
+    public (int Cycle, int At)? SyncOf(uint key) => Syncs.TryGetValue(key, out var s) ? s : null;
+    public ScoreClip? ClipOfHandle(uint handle) => ByHandle.TryGetValue(handle, out var c) ? c : null;
+
+    /// <summary>The play-state objects of a set (type 2), its nested sets resolved; null when the key is no set.</summary>
+    public IReadOnlyCollection<uint>? HandlesOfSet(uint key)
+    {
+        if (!Sets.ContainsKey(key)) return null;
+        var result = new HashSet<uint>();
+        var todo = new Stack<uint>();
+        var seen = new HashSet<uint>();
+        todo.Push(key);
+        while (todo.Count > 0)
+        {
+            uint k = todo.Pop();
+            if (!seen.Add(k)) continue;
+            if (Sets.TryGetValue(k, out var members))
+            {
+                foreach (var m in members) todo.Push(m);
+            }
+            else
+            {
+                result.Add(k);
+            }
+        }
+
+        return result;
+    }
+}
+
 public sealed class ScoreCacheDocument
 {
     public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
     public string ArchivePath { get; set; } = string.Empty;
     public List<ScorePiece> Pieces { get; set; } = [];
+    public MusicModel Music { get; set; } = new();
 }
 
 /// <summary>
@@ -151,6 +243,7 @@ public static class ScoreEngine
                     var piece = new ScorePiece
                     {
                         Id = GetStr(el, "id"),
+                        Project = (uint)GetDouble(el, "project"),
                         Group = NormalizeGroup(GetStr(el, "group", "openworld")),
                         Subgroup = GetStr(el, "sub"),
                         Title = GetStr(el, "title"),
@@ -169,6 +262,8 @@ public static class ScoreEngine
                             var part = new ScorePart
                             {
                                 DurationSeconds = GetDouble(partEl, "sec"),
+                                Bpm = GetDouble(partEl, "bpm"),
+                                BeatsPerBar = Math.Clamp((int)GetDouble(partEl, "bb", 4), 1, 32),
                             };
                             if (partEl.TryGetProperty("clips", out var clipsEl) && clipsEl.ValueKind == JsonValueKind.Array)
                             {
@@ -192,6 +287,13 @@ public static class ScoreEngine
                                     int hrRaw = clipEl.GetArrayLength() > 14 && clipEl[14].ValueKind == JsonValueKind.Number ? clipEl[14].GetInt32() : 0;
                                     if (hrRaw >= 32768) hrRaw -= 65536;
                                     short hr = (short)Math.Clamp(hrRaw, short.MinValue, short.MaxValue);
+                                    float stemGain = (float)Math.Clamp(GetArrDouble(clipEl, 15, 1.0), 0.0, 4.0);
+                                    long loopStart = clipEl.GetArrayLength() > 16 && clipEl[16].ValueKind == JsonValueKind.Number
+                                        ? clipEl[16].GetInt64()
+                                        : -1;
+                                    uint handle = clipEl.GetArrayLength() > 17 && clipEl[17].ValueKind == JsonValueKind.Number
+                                        ? (uint)clipEl[17].GetInt64()
+                                        : 0u;
 
                                     var sc = new ScoreClip
                                     {
@@ -210,6 +312,9 @@ public static class ScoreEngine
                                         BankAt = bankAt,
                                         BankHash = bankHash,
                                         Headroom = hr,
+                                        StemGain = stemGain,
+                                        LoopStart = loopStart,
+                                        Handle = handle,
                                     };
                                     part.Clips.Add(sc);
 
@@ -247,6 +352,16 @@ public static class ScoreEngine
                 }
             }
 
+            try
+            {
+                result.Music = ReadMusic(root);
+            }
+            catch (Exception ex)
+            {
+                // never lose the pieces because the extra music model does not parse
+                System.Diagnostics.Trace.WriteLine($"[ScoreEngine.LoadCache] music model failed: {ex}");
+            }
+
             return result;
         }
         catch (Exception ex)
@@ -254,6 +369,171 @@ public static class ScoreEngine
             System.Diagnostics.Trace.WriteLine($"[ScoreEngine.LoadCache] Failed to parse '{paths.ScoreCacheFile}': {ex}");
             return new ScoreCacheDocument();
         }
+    }
+
+    private static MusicModel ReadMusic(JsonElement root)
+    {
+        var model = new MusicModel();
+        if (!root.TryGetProperty("music", out var musicEl))
+        {
+            return model;
+        }
+
+        JsonElement scoresEl = musicEl;
+        if (musicEl.ValueKind == JsonValueKind.Object)
+        {
+            if (musicEl.TryGetProperty("sets", out var setsEl) && setsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var set in setsEl.EnumerateArray())
+                {
+                    if (set.ValueKind != JsonValueKind.Array || set.GetArrayLength() < 1) continue;
+                    uint key = (uint)GetArrInt64(set, 0);
+                    var members = new List<uint>();
+                    for (int i = 1; i < set.GetArrayLength(); i++) members.Add((uint)GetArrInt64(set, i));
+                    model.Sets[key] = members.ToArray();
+                }
+            }
+
+            if (musicEl.TryGetProperty("syncs", out var syncEl) && syncEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sync in syncEl.EnumerateArray())
+                {
+                    if (sync.ValueKind == JsonValueKind.Array && sync.GetArrayLength() >= 3)
+                    {
+                        model.Syncs[(uint)GetArrInt64(sync, 0)] = ((int)GetArrInt64(sync, 1), (int)GetArrInt64(sync, 2));
+                    }
+                }
+            }
+
+            scoresEl = musicEl.TryGetProperty("scores", out var sc) ? sc : default;
+        }
+
+        if (scoresEl.ValueKind != JsonValueKind.Array)
+        {
+            return model;
+        }
+
+        foreach (var scoreEl in scoresEl.EnumerateArray())
+        {
+            var score = new MusicScoreDef
+            {
+                Project = (uint)GetDouble(scoreEl, "p"),
+                Name = GetStr(scoreEl, "n"),
+            };
+            if (scoreEl.TryGetProperty("stems", out var stemsEl) && stemsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var st in stemsEl.EnumerateArray())
+                {
+                    score.Stems.Add(new ScoreStemDef
+                    {
+                        Key = (uint)GetDouble(st, "k"),
+                        Name = GetStr(st, "n"),
+                        Parent = GetStr(st, "p"),
+                        VolumeDb = (float)GetDouble(st, "db"),
+                    });
+                }
+            }
+
+            if (scoreEl.TryGetProperty("sections", out var secEl) && secEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var se in secEl.EnumerateArray())
+                {
+                    var section = new ScoreSectionDef
+                    {
+                        Key = (uint)GetDouble(se, "k"),
+                        Number = (int)GetDouble(se, "num"),
+                        Name = GetStr(se, "n"),
+                        Bpm = GetDouble(se, "bpm"),
+                        BeatsPerBar = Math.Clamp((int)GetDouble(se, "bb", 4), 1, 32),
+                        Score = score,
+                    };
+                    if (se.TryGetProperty("f", out var fEl) && fEl.ValueKind == JsonValueKind.Array && fEl.GetArrayLength() >= 2)
+                    {
+                        section.FollowBeats = GetArrDouble(fEl, 0);
+                        section.FollowKey = (uint)GetArrInt64(fEl, 1);
+                    }
+
+                    if (se.TryGetProperty("clips", out var clipsEl) && clipsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var c in clipsEl.EnumerateArray())
+                        {
+                            var clip = ReadClip(c);
+                            if (clip is not null) section.Clips.Add(clip);
+                        }
+                    }
+
+                    score.Sections.Add(section);
+                    if (section.Key != 0) model.ByKey.TryAdd(section.Key, section);
+                }
+            }
+
+            if (scoreEl.TryGetProperty("events", out var evEl) && evEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var ev in evEl.EnumerateArray())
+                {
+                    if (ev.ValueKind == JsonValueKind.Array && ev.GetArrayLength() >= 2)
+                    {
+                        score.Events.Add((GetArrStr(ev, 0, string.Empty), (int)GetArrInt64(ev, 1)));
+                    }
+                }
+            }
+
+            model.Scores.Add(score);
+        }
+
+        foreach (var score in model.Scores)
+        {
+            foreach (var section in score.Sections)
+            {
+                if (section.FollowKey != 0 && model.ByKey.TryGetValue(section.FollowKey, out var follow)) section.Follow = follow;
+            }
+
+            var byNumber = new Dictionary<int, ScoreSectionDef>();
+            foreach (var section in score.Sections) byNumber.TryAdd(section.Number, section);
+            foreach (var (name, number) in score.Events)
+            {
+                if (byNumber.TryGetValue(number, out var section)) section.Events.Add(name);
+            }
+
+            foreach (var section in score.Sections)
+            {
+                foreach (var clip in section.Clips)
+                {
+                    if (clip.Handle != 0) model.ByHandle.TryAdd(clip.Handle, clip);
+                }
+            }
+        }
+
+        return model;
+    }
+
+    /// <summary>One clip entry array (the positional format of <c>ScoreCatalogBuilder.ClipEntry.ToList</c>).</summary>
+    private static ScoreClip? ReadClip(JsonElement clipEl)
+    {
+        if (clipEl.ValueKind != JsonValueKind.Array || clipEl.GetArrayLength() < 6) return null;
+        int hrRaw = clipEl.GetArrayLength() > 14 && clipEl[14].ValueKind == JsonValueKind.Number ? clipEl[14].GetInt32() : 0;
+        if (hrRaw >= 32768) hrRaw -= 65536;
+        return new ScoreClip
+        {
+            Pos = GetArrInt64(clipEl, 0),
+            Size = GetArrInt64(clipEl, 1),
+            Frames = GetArrInt64(clipEl, 2),
+            Channels = Math.Max(1, (int)GetArrInt64(clipEl, 3, 2)),
+            IsLoop = GetArrBool(clipEl, 4),
+            StemName = GetArrStr(clipEl, 5, "STEM"),
+            FromSeconds = GetArrDouble(clipEl, 6),
+            UntilSeconds = GetArrDouble(clipEl, 7),
+            FadeInMs = (int)GetArrInt64(clipEl, 8),
+            FadeOutMs = (int)GetArrInt64(clipEl, 9),
+            StreamId = clipEl.GetArrayLength() > 10 && clipEl[10].ValueKind == JsonValueKind.Number ? (uint)clipEl[10].GetInt64() : 0u,
+            StreamNumber = clipEl.GetArrayLength() > 11 && clipEl[11].ValueKind == JsonValueKind.Number ? clipEl[11].GetInt32() : null,
+            BankAt = clipEl.GetArrayLength() > 12 && clipEl[12].ValueKind == JsonValueKind.Number ? clipEl[12].GetInt64() : null,
+            BankHash = clipEl.GetArrayLength() > 13 && clipEl[13].ValueKind == JsonValueKind.Number ? (uint)clipEl[13].GetInt64() : null,
+            Headroom = (short)Math.Clamp(hrRaw, short.MinValue, short.MaxValue),
+            StemGain = (float)Math.Clamp(GetArrDouble(clipEl, 15, 1.0), 0.0, 4.0),
+            LoopStart = clipEl.GetArrayLength() > 16 && clipEl[16].ValueKind == JsonValueKind.Number ? clipEl[16].GetInt64() : -1,
+            Handle = clipEl.GetArrayLength() > 17 && clipEl[17].ValueKind == JsonValueKind.Number ? (uint)clipEl[17].GetInt64() : 0u,
+        };
     }
 
     private static void ParseCopyField(JsonElement copyEl, ScorePiece piece)
@@ -335,6 +615,52 @@ public static class ScoreEngine
             });
             idx++;
         }
+    }
+
+    /// <summary>
+    /// A score's sections as live parts: duration from the follow (beats) or the section's own end (a loop-ended
+    /// section filled to its bar), and FollowIndex from the section's follow so the live player goes on as the game.
+    /// </summary>
+    public static List<ScorePart> PartsOf(MusicScoreDef score)
+    {
+        var parts = new List<ScorePart>(score.Sections.Count);
+        var index = new Dictionary<uint, int>();
+        for (int i = 0; i < score.Sections.Count; i++) index.TryAdd(score.Sections[i].Key, i);
+        for (int i = 0; i < score.Sections.Count; i++)
+        {
+            var section = score.Sections[i];
+            double beat = section.Bpm > 1 ? 60.0 / section.Bpm : 0.5;
+            double bar = beat * Math.Max(1, section.BeatsPerBar);
+            double seconds;
+            if (section.Follow is not null)
+            {
+                seconds = section.FollowBeats * beat;
+            }
+            else if (section.Clips.Count > 0)
+            {
+                double natural = section.Clips.Max(c => Math.Min(c.FromSeconds + c.Frames / 48000.0,
+                    c.UntilSeconds > 0 ? c.UntilSeconds : 1e9));
+                bool endsInLoop = section.Clips.Any(c => c.IsLoop && c.FromSeconds < natural);
+                seconds = endsInLoop && bar is > 0 and <= 8.0 ? Math.Ceiling(natural / bar - 1e-9) * bar : natural;
+            }
+            else
+            {
+                seconds = Math.Max(1.0, bar);
+            }
+
+            int follow = section.Follow is not null && index.TryGetValue(section.Follow.Key, out var fi) && fi != i ? fi : -1;
+            parts.Add(new ScorePart
+            {
+                Name = section.Title,
+                DurationSeconds = Math.Round(seconds, 4),
+                Bpm = section.Bpm,
+                BeatsPerBar = Math.Max(1, section.BeatsPerBar),
+                FollowIndex = follow,
+                Clips = section.Clips,
+            });
+        }
+
+        return parts;
     }
 
     public static void SaveCache(ScoreCacheDocument cache, AppPaths? paths = null)

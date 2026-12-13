@@ -8,6 +8,7 @@ using Awc.Core.Localization;
 using Awc.Core.Metadata;
 using Awc.Core.Mission;
 using Awc.Core.Rpf;
+using Awc.Core.GameData;
 using Awc.Core.Score;
 using Awc.Core.Storage;
 using Awc.Core.Textures;
@@ -219,11 +220,16 @@ public sealed partial class StemToggleItem : ObservableObject
     [ObservableProperty]
     private bool _isEnabled = true;
 
+    /// <summary>The stem's fader (linear gain on top of the mix the catalog describes).</summary>
+    [ObservableProperty]
+    private double _volume = 1.0;
+
     public StemToggleItem(string name, StemChannel? channel = null, ScoreStemLane? timelineLane = null)
     {
         Name = name;
         Channel = channel;
         TimelineLane = timelineLane;
+        _volume = channel?.Gain ?? timelineLane?.Gain ?? 1.0;
     }
 
     partial void OnIsEnabledChanged(bool value)
@@ -235,6 +241,19 @@ public sealed partial class StemToggleItem : ObservableObject
         if (TimelineLane is not null)
         {
             TimelineLane.IsEnabled = value;
+        }
+    }
+
+    partial void OnVolumeChanged(double value)
+    {
+        float gain = (float)Math.Clamp(value, 0.0, 4.0);
+        if (Channel is not null)
+        {
+            Channel.Gain = gain;
+        }
+        if (TimelineLane is not null)
+        {
+            TimelineLane.Gain = gain;
         }
     }
 }
@@ -296,9 +315,13 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _scoreSearch = string.Empty;
     [ObservableProperty] private double _scoreMinSeconds = 30.0;
     [ObservableProperty] private bool _scoreStemsOnly;
+    [ObservableProperty] private bool _scoreFlatHeadroom;
     [ObservableProperty] private ScoreGroupNode? _selectedScoreCategory;
     [ObservableProperty] private ScorePiece? _selectedScorePiece;
     [ObservableProperty] private ScoreStemInfo? _selectedScoreStem;
+
+    /// <summary>The catalog's sections and events: the live player's pads and the story's targets.</summary>
+    public MusicModel ScoreMusic => _scoreCache.Music;
     [ObservableProperty] private string _scoreDetailsHeader = "Select a score piece to inspect its streams / stems.";
     [ObservableProperty] private string _scoreCountText = string.Empty;
     [ObservableProperty] private string _streamSummaryText = string.Empty;
@@ -355,7 +378,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _exportReplayGain;
     [ObservableProperty] private bool _exportJsonSidecar;
     [ObservableProperty] private bool _applyHeadroom = true;
-    [ObservableProperty] private string _selectedCodecFilter = "All";
+    [ObservableProperty] private string _selectedCodecFilter = "Music";
     [ObservableProperty] private StreamInfoRow? _selectedStreamInfo;
     [ObservableProperty] private bool _isInfoDrawerOpen;
     [ObservableProperty] private double[] _waveformPeaks = [];
@@ -391,7 +414,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     partial void OnSelectedCodecFilterChanged(string value) => RefreshFilteredStreams();
 
     /// <summary>Codec filter entries for the stream list (plan section 6).</summary>
-    public IReadOnlyList<string> CodecFilterOptions { get; } = ["All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
+    public IReadOnlyList<string> CodecFilterOptions { get; } = ["Music", "All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
     public bool CanToggleScoreStems => ParseSelectedFormat() != ExportFormat.AudacityLof;
     partial void OnSelectedExportFormatChanged(string value)
     {
@@ -426,6 +449,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         _settings = NextJson.LoadOrDefault(_paths.ToolSettingsFile, () => new ToolSettingsDto());
         _nameStore = new NameStore(_paths.TrackNamesFile);
+        OpenViStrings.Load(_paths);
 
         _selectedLanguage = _settings.Language;
         I18n.CurrentLanguage = _settings.Language;
@@ -436,6 +460,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             : _settings.LastOutputDir;
         _scoreArchivePath = !string.IsNullOrWhiteSpace(_settings.ScoreArchivePath) ? _settings.ScoreArchivePath : _settings.LastArchivePath;
         _scoreMinSeconds = _settings.ScoreMinSeconds;
+        _scoreFlatHeadroom = _settings.ScoreFlatHeadroom;
         _rpfArchivePath = _settings.LastArchivePath;
         _scriptsFolder = _settings.LastScriptsDir;
         _extraNamesPath = _settings.LastNamesPath;
@@ -687,6 +712,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     }
     partial void OnScoreSearchChanged(string value) => RefreshFilteredScore();
     partial void OnScoreMinSecondsChanged(double value) => RefreshFilteredScore();
+    partial void OnScoreFlatHeadroomChanged(bool value)
+    {
+        _settings.ScoreFlatHeadroom = value;
+        SaveSettings();
+    }
     partial void OnOnlyMatchedMissionsChanged(bool value) => RefreshMissionList();
     partial void OnUseScanCacheChanged(bool value)
     {
@@ -937,6 +967,25 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 CrashLogger.LogInfo($"Finished {fileName}: {scanResult.Items.Count} music AWCs ({scanResult.TotalAwc} total headers), fromCache={scanResult.FromCache}, elapsed={sw.Elapsed.TotalSeconds:F1}s");
                 AwcScanner.AddGroups(scanResult.Items);
 
+                // The station view is driven by radio-index.json; the Radio app built it, the Tool only read it.
+                // Build it once from audio.rpf when it is missing (it reuses the scan cache just written).
+                bool isAudioArchive = fileName.Equals("audio.rpf", StringComparison.OrdinalIgnoreCase);
+                if (isAudioArchive && RadioIndexLoader.Load(_paths).Stations.Count == 0)
+                {
+                    Dispatcher.UIThread.Post(() => StatusText = $"Building the station index from {fileName}…");
+                    var stationIndex = await Task.Run(() => RadioIndexBuilder.LoadOrBuild(
+                        target,
+                        null,
+                        _paths,
+                        (frac, msg) => Dispatcher.UIThread.Post(() =>
+                        {
+                            ProgressValue = frac;
+                            StatusText = msg;
+                        }),
+                        ct), ct);
+                    CrashLogger.LogInfo($"Station index: {stationIndex.Stations.Count} station(s), {stationIndex.Stations.Sum(s => s.Songs.Count)} song(s).");
+                }
+
                 // Build station / track / podcast lookup from migrated radio-index.json + group_names + advert_names
                 var radioIdx = RadioIndexLoader.Load(_paths);
                 var byTrackKey = new Dictionary<string, (string Station, string Title, string Artist)>(StringComparer.Ordinal);
@@ -1014,9 +1063,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             ? idxInfo.Station
                             : (!string.IsNullOrWhiteSpace(rec?.Station) ? rec.Station : "Unassigned");
 
+                        string? openVi = OpenViStrings.Resolve(st.Id);
                         string title = !string.IsNullOrWhiteSpace(idxInfo.Title) ? idxInfo.Title
                             : !string.IsNullOrWhiteSpace(rec?.Title) ? rec.Title
                             : !string.IsNullOrWhiteSpace(adName) ? adName
+                            : !string.IsNullOrWhiteSpace(openVi) ? openVi
                             : $"{Path.GetFileNameWithoutExtension(target)}_{st.Index}_{sidHex}";
                         string artist = !string.IsNullOrWhiteSpace(idxInfo.Artist) ? idxInfo.Artist
                             : (rec?.Artist ?? string.Empty);
@@ -1024,7 +1075,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             || !string.IsNullOrWhiteSpace(idxInfo.Artist)
                             || !string.IsNullOrWhiteSpace(rec?.Title)
                             || !string.IsNullOrWhiteSpace(rec?.Artist)
-                            || !string.IsNullOrWhiteSpace(adName);
+                            || !string.IsNullOrWhiteSpace(adName)
+                            || !string.IsNullOrWhiteSpace(openVi);
 
                         long itemLen = item.Length ?? 0;
                         var cueList = new List<(double, int, uint)>();
@@ -1648,7 +1700,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }
                 catch (ScoreCatalogBuilder.ScoreError ex)
                 {
-                    CrashLogger.LogInfo($"Score scan: {ex.Message}");
+                    CrashLogger.LogError("Score scan", ex);
+                    Dispatcher.UIThread.Post(() => StatusText = $"Score scan failed: {ex.Message}");
                 }
 
                 return ScoreEngine.LoadCache(_paths);
@@ -1668,6 +1721,47 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         {
             CrashLogger.LogError("ScanScoreArchiveAsync", ex);
             StatusText = $"Score scan error: {ex.Message}";
+        }
+        finally
+        {
+            EndWork();
+        }
+    }
+
+    /// <summary>
+    /// Imports the user's copy of OpenVI-CE's GTA6-StringsDatabase (GTA6/ArchiveItems/audio.txt) and renames the
+    /// streams the game config did not name. The data stays in the user's AppData; credit stays in the cache and UI.
+    /// </summary>
+    public async Task ImportOpenViNamesAsync(string path)
+    {
+        if (IsBusy) return;
+        BeginWork("Reading OpenVI-CE names…");
+        try
+        {
+            int count = await Task.Run(() => OpenViStrings.Import(path, _paths));
+            int renamed = 0;
+            foreach (var s in _allStreams)
+            {
+                string? name = OpenViStrings.Resolve(s.StreamId);
+                if (name is null) continue;
+                // only replace the synthesized "<file>_<index>_<sid>" title, never a user/credits/game name
+                if (s.Title.EndsWith($"_{s.StreamIndex}_{s.StreamIdHex}", StringComparison.Ordinal))
+                {
+                    s.Title = name;
+                    renamed++;
+                }
+            }
+
+            RefreshFilteredStreams();
+            StatusText = count == 0
+                ? "No audio.txt found in that folder. Pick the GTA6/ArchiveItems folder of the OpenVI-CE database."
+                : $"Imported {count:N0} OpenVI-CE names; {renamed:N0} stream(s) renamed. Credit: {OpenViStrings.Credit}.";
+            CrashLogger.LogInfo($"OpenVI-CE names: {count} imported, {renamed} streams renamed. Source {OpenViStrings.SourceUrl}");
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.LogError("ImportOpenViNamesAsync", ex);
+            StatusText = $"OpenVI-CE import failed: {ex.Message}";
         }
         finally
         {
@@ -1957,7 +2051,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static SoundFlow.Interfaces.ISoundDataProvider CreateScorePieceProvider(
+    private SoundFlow.Interfaces.ISoundDataProvider CreateScorePieceProvider(
         string archive,
         ScorePiece piece,
         List<StemToggleItem>? toggles = null,
@@ -1965,7 +2059,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (!piece.IsDirectCopy && piece.Parts.Count > 0)
         {
-            var timeline = new ScoreTimelineDataProvider(archive, piece, cancellationToken);
+            var timeline = new ScoreTimelineDataProvider(archive, piece, cancellationToken, ScoreFlatHeadroom);
             if (toggles is not null && timeline.Lanes.Count > 1)
             {
                 foreach (var lane in timeline.Lanes)
@@ -3693,9 +3787,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 continue;
             }
 
-            // Codec filter (plan section 6): Opus / PCM16 / Float32 / XMA2, or the bank kind.
+            // Codec filter (plan section 6): music only by default (the speech/score/SFX banks are
+            // hundreds of thousands of streams), then Opus / PCM16 / Float32 / XMA2, or the bank kind.
             switch (SelectedCodecFilter)
             {
+                case "Music" when string.Equals(s.Kind, "bank", StringComparison.Ordinal):
                 case "Banks" when !string.Equals(s.Kind, "bank", StringComparison.Ordinal):
                 case "Opus" when !s.Codec.Equals("Opus", StringComparison.Ordinal):
                 case "PCM16" when !s.Codec.Equals("PCM", StringComparison.OrdinalIgnoreCase) && !s.Codec.Equals("PCM16", StringComparison.OrdinalIgnoreCase):

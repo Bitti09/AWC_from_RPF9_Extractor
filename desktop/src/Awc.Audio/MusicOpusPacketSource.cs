@@ -35,10 +35,15 @@ public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
 
     public int SourceChannels { get; }
     public int SampleRate => AudioPipelineConfig.DefaultSampleRate;
-    public int PreSkipSamples => AudioPipelineConfig.StandardOpusPreSkip;
+    /// <summary>
+    /// The frames discarded in front of the decode. The encoder's run-in (the streamed music's, 1920 samples or
+    /// more, whose last 20 ms repeat the track's end) is added here, so playback and seeking start on the track
+    /// (SparkIV's <c>TrimStreamedOpus</c>).
+    /// </summary>
+    public int PreSkipSamples { get; private set; } = AudioPipelineConfig.StandardOpusPreSkip;
     public short OutputGainQ78 { get; }
     public int PacketCount => _packets.Count;
-    public long TotalPcmFrames { get; }
+    public long TotalPcmFrames { get; private set; }
 
     public MusicOpusPacketSource(AwcFile awc, int streamIndex, bool applyHeadroom = true)
     {
@@ -175,6 +180,16 @@ public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
         for (int i = 0; i < _packets.Count; i++)
         {
             _index[i] = new OpusPacketInfo(_packets[i].SampleStart, _packets[i].FrameSamples);
+        }
+
+        // Streamed music carries the encoder's run-in in front (SparkIV's TrimStreamedOpus): when the decode is
+        // that much longer than the stream's declared sample count, the run-in is skipped like the Opus pre-skip.
+        long declared = st.HeaderSamples > 0 ? st.HeaderSamples / (uint)Math.Max(1, st.OpusChannels) : 0;
+        long decoded = Math.Max(0, sampleCursor - AudioPipelineConfig.StandardOpusPreSkip);
+        long extra = declared > 0 ? decoded - declared : 0;
+        if (extra is >= 1920 and <= 60000)
+        {
+            PreSkipSamples = AudioPipelineConfig.StandardOpusPreSkip + (int)extra;
         }
 
         TotalPcmFrames = Math.Max(0, sampleCursor - PreSkipSamples);

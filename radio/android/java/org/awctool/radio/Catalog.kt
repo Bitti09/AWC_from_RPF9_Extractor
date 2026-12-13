@@ -41,6 +41,18 @@ internal class Catalog private constructor(
         const val CLUB_STATION = "Clubmixes"
         private val SCORE_ORDER = arrayOf("openworld", "mission", "compound", "activity", "places", "menu")
 
+        /**
+         * The names of the venue and club packs the exporter writes as playlist packs (shops, lobbies, the mud club).
+         * They are playlists for the on-demand music, not stations of the dial — Python: awc_radio.add_venues.
+         * A pack shows its kind in the manifest: a station pack has "stations", a playlist pack "playlists".
+         */
+        private val VENUE_PLAYLISTS = setOf("thrillbilly mud club")
+
+        /** True for a pack that is a venue or club: its manifest lists the station and the playlist entry. */
+        private fun isVenue(st: Library.Station): Boolean =
+            st.name.lowercase(Locale.ROOT) in VENUE_PLAYLISTS ||
+                (st.fromPlaylistPack && st.name.lowercase(Locale.ROOT) != CLUB_STATION.lowercase(Locale.ROOT))
+
         @JvmStatic
         fun empty(): Catalog = Catalog(
             emptyList(), emptyList(), emptyList(), emptyList(), LinkedHashMap(), ArrayList()
@@ -81,11 +93,19 @@ internal class Catalog private constructor(
                 }
                 if (p == null || key == null) continue
                 packs[key] = p
-                take(p.stations(), p, byName)
+                val stations = p.stations()
+                take(stations, p, byName)
                 take(p.podcasts(), p, podByName)
                 take(p.scores(), p, scoreByName)
                 take(p.playlists(), p, listByName)
                 if (p.news().isNotEmpty() && (news == null || p.created >= news.created)) news = p
+            }
+
+            // A venue or club pack is a playlist for the on-demand music, not a station of the dial.
+            val venues = byName.values.filter { isVenue(it) }
+            for (v in venues) {
+                byName.remove(v.name)
+                listByName[v.name] = v
             }
 
             for (st in byName.values) {
@@ -100,7 +120,7 @@ internal class Catalog private constructor(
                 problems
             )
             out.newsPack = news
-            if (old != null && old.stations === out.stations && old.playlists === out.playlists) {
+            if (old != null && old.stations == out.stations && old.playlists == out.playlists) {
                 out.music = old.music
             }
             return out

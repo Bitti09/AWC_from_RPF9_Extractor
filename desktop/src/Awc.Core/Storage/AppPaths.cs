@@ -20,6 +20,7 @@ public sealed class AppPaths
     public string StationsFile => Path.Combine(NamesDir, "stations.json");
     public string GroupNamesFile => Path.Combine(NamesDir, "groups.json");
     public string AdvertNamesFile => Path.Combine(NamesDir, "adverts.json");
+    public string OpenViNamesFile => Path.Combine(NamesDir, "openvi-ce.json");
 
     public string CacheDir => Path.Combine(NextRoot, "cache");
     public string ScansCacheDir => Path.Combine(CacheDir, "scans");
@@ -126,6 +127,12 @@ public sealed class ToolSettingsDto
     public bool VerboseLogging { get; set; } = true;
     public string ScoreArchivePath { get; set; } = string.Empty;
     public double ScoreMinSeconds { get; set; } = 30.0;
+
+    /// <summary>
+    /// Interactive-score playback: use SparkIV's flat -6 dB per stem instead of the stems' own mix levels from
+    /// the music chunk (the clip's AWC headroom is applied either way).
+    /// </summary>
+    public bool ScoreFlatHeadroom { get; set; } = true;
 
     /// <summary>Apply the AWC headroom (0x48/0x76 centibels) on playback and export (plan section 4).</summary>
     public bool ApplyHeadroom { get; set; } = true;
