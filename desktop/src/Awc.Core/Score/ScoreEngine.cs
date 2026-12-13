@@ -352,7 +352,16 @@ public static class ScoreEngine
                 }
             }
 
-            result.Music = ReadMusic(root);
+            try
+            {
+                result.Music = ReadMusic(root);
+            }
+            catch (Exception ex)
+            {
+                // never lose the pieces because the extra music model does not parse
+                System.Diagnostics.Trace.WriteLine($"[ScoreEngine.LoadCache] music model failed: {ex}");
+            }
+
             return result;
         }
         catch (Exception ex)

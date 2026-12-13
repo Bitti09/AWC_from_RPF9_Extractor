@@ -430,7 +430,7 @@ public static partial class ScoreCatalogBuilder
             int bpbRaw = (int)Math.Min(U32(d, 16), 32u);
             int beatsPerBar = (bpbRaw is >= 1 and <= 16) ? bpbRaw : 4;
             var name = names.TryGetValue(project, out var byNumber) && byNumber.TryGetValue(number, out var nm) ? nm : null;
-            if (name is null || bpm < 20.0 || bpm > 400.0 || 40 + 12L * count > d.Length) continue;
+            if (name is null || !double.IsFinite(bpm) || bpm < 20.0 || bpm > 400.0 || 40 + 12L * count > d.Length) continue;
 
             var clips = new List<SecClip>();
             var listed = new List<string>();
@@ -1439,7 +1439,7 @@ public static partial class ScoreCatalogBuilder
                     .Where(p => p is not null)
                     .Cast<Dictionary<string, object?>>()
                     .ToList();
-                return ApplyNames(pieces);
+                return pieces.Count == 0 ? null : ApplyNames(pieces);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
@@ -1641,7 +1641,17 @@ public static partial class ScoreCatalogBuilder
         var banks = FindBanks(path, waves.Select(w => w.Stream & Joaat.StreamIdMask).ToHashSet(), progress, () => ct.IsCancellationRequested);
         var located = Locate(waves, banks);
         var pieces = BuildPieces(sections, located);
-        var music = BuildMusic(cfg, sections, located);
+        Dictionary<string, object?>? music = null;
+        try
+        {
+            music = BuildMusic(cfg, sections, located);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // The music model is extra data; never lose the pieces (and the cache) because of it.
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] music model failed: {e}");
+        }
+
         if (pieces.Count == 0)
         {
             throw new ScoreError("the sound banks of the score were not found in this file");
@@ -1666,7 +1676,7 @@ public static partial class ScoreCatalogBuilder
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(paths.ScoreCacheFile)!);
-            File.WriteAllText(paths.ScoreCacheFile, PythonJson.DumpCompact(new Dictionary<string, object?>
+            string json = PythonJson.DumpCompact(new Dictionary<string, object?>
             {
                 ["v"] = Version,
                 ["path"] = path,
@@ -1674,11 +1684,16 @@ public static partial class ScoreCatalogBuilder
                 ["mtime"] = new DateTimeOffset(st.LastWriteTimeUtc).ToUnixTimeSeconds(),
                 ["pieces"] = pieces,
                 ["music"] = music,
-            }));
+            });
+            string temp = paths.ScoreCacheFile + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, paths.ScoreCacheFile, overwrite: true);
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] score cache written: {paths.ScoreCacheFile} ({pieces.Count} pieces, {json.Length:N0} chars)");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e)
         {
-            // cache not writable -> return uncached (Python: except OSError)
+            // cache not writable -> return uncached, but leave a trace
+            System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder] score cache write failed: {e}");
         }
 
         return pieces;

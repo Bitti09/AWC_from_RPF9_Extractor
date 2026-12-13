@@ -224,6 +224,38 @@ public sealed class ScoreCatalogTests
     }
 
     [Fact]
+    public void LoadCache_ReadsTheMusicModelNextToThePieces()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"awc_music_{Guid.NewGuid():N}");
+        string next = Path.Combine(root, "AWC-Tool-next");
+        string legacy = Path.Combine(root, "AWC-Tool");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(next, "cache"));
+            File.WriteAllText(
+                Path.Combine(next, "cache", "score.json"),
+                "{\"v\":16,\"path\":\"/x/audio.rpf\",\"size\":123,\"mtime\":456," +
+                "\"pieces\":[{\"id\":\"x\",\"name\":\"OWM_AA\",\"group\":\"openworld\",\"sub\":\"AA\",\"title\":\"Theme\",\"bpm\":120.0,\"sec\":4.0,\"parts\":[{\"sec\":4.0,\"bpm\":120.0,\"bb\":4,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1,0]],\"listed\":[\"DRUMS\"]}]}]," +
+                "\"music\":{\"scores\":[{\"p\":1,\"n\":\"S\",\"stems\":[{\"k\":7,\"n\":\"DRUMS\",\"p\":\"\",\"db\":0.0}]," +
+                "\"sections\":[{\"k\":10,\"num\":1,\"n\":\"A\",\"bpm\":120.0,\"bb\":4,\"f\":null,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1,0]]}]," +
+                "\"events\":[[\"A\",1]]}],\"sets\":[[99,7,8]],\"syncs\":[[124,4,1]]}}");
+
+            var doc = ScoreEngine.LoadCache(new AppPaths(next, legacy));
+            Assert.Single(doc.Pieces);
+            var score = Assert.Single(doc.Music.Scores);
+            var section = Assert.Single(score.Sections);
+            Assert.Equal(10u, section.Key);
+            Assert.Equal("A", section.Title);
+            Assert.NotNull(doc.Music.SectionOf(10));
+            Assert.NotNull(doc.Music.SyncOf(124));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void PartsOf_UsesTheSectionFollowAndFillsALoopToTheBar()
     {
         var score = new MusicScoreDef { Project = 1, Name = "test" };

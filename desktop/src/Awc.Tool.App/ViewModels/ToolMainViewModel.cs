@@ -1676,7 +1676,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }
                 catch (ScoreCatalogBuilder.ScoreError ex)
                 {
-                    CrashLogger.LogInfo($"Score scan: {ex.Message}");
+                    CrashLogger.LogError("Score scan", ex);
+                    Dispatcher.UIThread.Post(() => StatusText = $"Score scan failed: {ex.Message}");
                 }
 
                 return ScoreEngine.LoadCache(_paths);
