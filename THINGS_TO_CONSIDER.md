@@ -48,6 +48,20 @@ actual files. Sketch: header-only first pass (24·n + 4·Σcnt bytes per block),
 parse with a one-block cache, incremental raw→emitted correction, and a fallback to the eager
 path when a block's seek table is missing or non-monotonic.
 
+## 2. Venues and clubs on Android: playlist packs
+
+**What was done.** `GameDataCatalog.ParseVenues` / `ParseClubs` (ports of `awc_gamedata.parse_venues` /
+`parse_clubs`) run inside `BuildFullRadioIndex` and add the venues of `VENUE_PLAYLISTS` (Thrillbilly Mud Club)
+and the sets of `CLUB_SETS` (Jack of Hearts, VYB, The Vault) to `RadioIndexDocument.Stations`, flagged
+`IsClubOrMix`. `AndroidPackExporter` writes them as playlist packs of the same name (Python `pack_sources`
+lets a name key only one pack, so the venue replaces its station pack), and `Catalog.kt` moves a
+`playlistpak`'s station into the on-demand playlists (`Library.Station.fromPlaylistPack`), so the dial is
+unchanged.
+
+**Open.** `Python awc_radio.add_venues` also takes the DJ sets out of the "Clubmixes" collection. The desktop
+radio index has no "Clubmixes" station (that comes from the Python mix detector in `awc_radio.build_mixes`), so
+this port does not prune anything.
+
 ## Also open from the same work
 
 - **7.3 real-data check** (original machine): codec counts (≈ 1,818 XMA2 / 227 Float32 /

@@ -167,6 +167,44 @@ public sealed class ParityVerificationTests
     }
 
     [Fact]
+    public void AndroidPackExporter_VenueClubGoOutAsPlaylistPacksNotStationPacks()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"awc_pack_venue_{Guid.NewGuid():N}");
+        try
+        {
+            var index = new RadioIndexDocument
+            {
+                Stations =
+                [
+                    new RadioStationDefinition
+                    {
+                        Name = "Thrillbilly Mud Club",
+                        IsClubOrMix = true,
+                        Songs = [new RadioTrackEntry { BaseOffset = 0, StreamIndex = 0, DurationSeconds = 200, Title = "Banjo", Artist = "Someone" }],
+                    },
+                ],
+            };
+
+            int written = AndroidPackExporter.ExportAll(string.Empty, index, null, tmpDir);
+            Assert.Equal(1, written);
+
+            string pack = Path.Combine(tmpDir, "thrillbilly_mud_club.playlistpak");
+            Assert.True(File.Exists(pack));
+
+            using var r = new AwcPackReader(pack);
+            using var doc = JsonDocument.Parse(r.ManifestJson);
+            var root = doc.RootElement;
+            Assert.Equal(0, root.GetProperty("stations").GetArrayLength());
+            Assert.Equal(JsonValueKind.Array, root.GetProperty("playlists").ValueKind);
+            Assert.Equal("Banjo", root.GetProperty("playlists")[0].GetProperty("songs")[0].GetProperty("t").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void MissionMixEngine_LoadNameFile_ParsesMultiColumnTsvAliasesAndPrefixes()
     {
         string tmp = Path.Combine(Path.GetTempPath(), $"awc_names_{Guid.NewGuid():N}.tsv");

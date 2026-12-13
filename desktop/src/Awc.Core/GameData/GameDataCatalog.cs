@@ -603,6 +603,110 @@ public static class GameDataCatalog
         return result;
     }
 
+    /// <summary>
+    /// Python <c>parse_venues(files)</c>: <c>{station name: [GameDataTrack, ...]}</c> for the venues of
+    /// <see cref="VenuePlaylists"/> (shops, lobbies, the mud club) — recordings the radio never plays as a station.
+    /// </summary>
+    public static Dictionary<string, List<GameDataTrack>> ParseVenues(IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var wanted = new Dictionary<string, List<uint>>(StringComparer.Ordinal);
+        foreach (var (key, name) in VenuePlaylists)
+        {
+            var d = game.GetBytes(Joaat.Hash(key));
+            if (d is null || d.Length < 64 || d[0] != TypeStation) continue;
+            var refs = new List<uint>();
+            int sc = (int)Math.Min(U32(d, 60), (uint)((d.Length - 64) / 12));
+            for (int k = 0; k < sc; k++) refs.Add(U32(d, 64 + 12 * k));
+            wanted[name] = refs;
+        }
+
+        var probe = new List<uint?>();
+        foreach (var refs in wanted.Values)
+        {
+            foreach (uint r in refs)
+            {
+                var lst = game.FollowBytes(r);
+                if (lst is not { Length: >= 76 } || lst[0] != TypeTrackList) continue;
+                int tc = (int)Math.Min(U32(lst, 72), (uint)((lst.Length - 76) / 4));
+                for (int i = 0; i < tc; i++)
+                {
+                    var tr = game.FollowBytes(U32(lst, 76 + 4 * i));
+                    if (tr is { Length: >= 16 } && tr[0] == TypeTrack)
+                        probe.Add(game.HashAt(U32(tr, 12)));
+                }
+            }
+        }
+
+        var sounds = PickSoundFile(metas, probe);
+        if (sounds is null) return [];
+
+        var result = new Dictionary<string, List<GameDataTrack>>(StringComparer.Ordinal);
+        foreach (var (name, refs) in wanted)
+        {
+            var found = new List<GameDataTrack>();
+            var seen = new HashSet<uint>();
+            foreach (uint r in refs) WalkTracks(game, sounds, r, true, seen, found);
+            if (found.Count > 0) result[name] = found;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Python <c>parse_clubs(files)</c>: <c>{station name: (resident DJ, [[layer, ...] per track of the set])}</c>
+    /// for the venues of <see cref="ClubSets"/>. Each entry is one DJ set in its order, the layers sounding together.
+    /// </summary>
+    public static Dictionary<string, (string Dj, List<List<(uint Bank, uint Stream)>> Tracks)> ParseClubs(
+        IReadOnlyList<byte[]> configFiles)
+    {
+        var (metas, game) = GetGameFile(configFiles);
+        if (game is null) return [];
+
+        var lists = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (var (key, name, _) in ClubSets) lists[name] = Joaat.Hash($"core.radiostation.{key}_music");
+
+        // Which file holds the sounds? The one that knows the sounds of the club tracks.
+        var probe = new List<uint?>();
+        foreach (uint h in lists.Values)
+        {
+            var seen = new HashSet<uint>();
+            var todo = new Stack<uint>();
+            todo.Push(h);
+            while (todo.Count > 0)
+            {
+                uint x = todo.Pop();
+                var d = game.GetBytes(x);
+                if (d is null || d.Length == 0 || !seen.Add(x)) continue;
+                if (d[0] == TypeTrack && d.Length >= 16) probe.Add(game.HashAt(U32(d, 12)));
+                else if (d[0] == TypeListOfLists && d.Length >= 12)
+                {
+                    int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
+                    for (int k = 0; k < n; k++) todo.Push(U32(d, 12 + 4 * k));
+                }
+                else if (d[0] == TypeTrackList && d.Length >= 76)
+                {
+                    int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
+                    for (int k = 0; k < n; k++) todo.Push(U32(d, 76 + 4 * k));
+                    if (U32(d, 68) != NoneRef) todo.Push(U32(d, 68));
+                }
+            }
+        }
+
+        var sounds = PickSoundFile(metas, probe);
+        if (sounds is null) return [];
+
+        var result = new Dictionary<string, (string Dj, List<List<(uint, uint)>> Tracks)>(StringComparer.Ordinal);
+        foreach (var (_, name, dj) in ClubSets)
+        {
+            var tracks = new List<List<(uint, uint)>>();
+            WalkClubTracks(game, sounds, lists[name], [], tracks);
+            if (tracks.Count > 0) result[name] = (dj, tracks);
+        }
+        return result;
+    }
+
     public static Dictionary<string, List<GameDataTrack>> BuildCatalog(IReadOnlyList<byte[]> configFiles)
     {
         var (metas, game) = GetGameFile(configFiles);
@@ -1239,6 +1343,69 @@ public static class GameDataCatalog
                 tracks.Add(MakeTrack(it, s, jbName, title, artist, RadioCategory.Songs, "music"));
             }
             if (tracks.Count > 0) doc.Jukeboxes[jbName] = tracks;
+        }
+
+        // Venues and clubs (Python awc_radio.add_venues): places that play their own music become stations too.
+        try
+        {
+            foreach (var (name, tracks) in ParseVenues(configFiles))
+            {
+                var st = new RadioStationDefinition { Name = name, LogoPath = StationLogoCatalog.ResolveIconPath(name, paths) };
+                int unnamed = 0;
+                foreach (var tr in tracks)
+                {
+                    if (!byId.TryGetValue(tr.Wave.StreamHash & AwcConstants.StreamIdMask, out var cand) || cand.Count == 0) continue;
+                    var (it, s) = cand[0];
+                    if (s.Seconds < SongMinSeconds) continue;
+                    string title, artist;
+                    if (creditFound.TryGetValue(s.Id, out var cf)) (title, artist) = (cf.Title, cf.Artist);
+                    else { unnamed++; title = $"Unnamed song {unnamed}"; artist = "Unknown artist"; }
+                    st.Songs.Add(MakeTrack(it, s, name, title, artist, RadioCategory.Songs, "music"));
+                }
+                if (st.Songs.Count > 0) doc.Stations.Add(st);
+            }
+
+            foreach (var (name, (dj, tracks)) in ParseClubs(configFiles))
+            {
+                var set = new RadioTrackEntry { Title = "DJ set", Artist = dj, Station = name, Category = RadioCategory.DjSet, PoolCategory = "set", IsDjSet = true };
+                var parts = new List<RadioTrackEntry>();
+                foreach (var layers in tracks)
+                {
+                    var ids = layers.Select(w => w.Stream & AwcConstants.StreamIdMask).ToList();
+                    uint main = ids.FirstOrDefault(ClubMainLayers.Contains, ids[0]);
+                    if (!byId.TryGetValue(main, out var cand) || cand.Count == 0) { parts.Clear(); break; }
+                    var (it, s) = cand[0];
+                    var part = MakeTrack(it, s, name, string.Empty, string.Empty, RadioCategory.DjSet, "set");
+                    if (parts.Count == 0)
+                    {
+                        set.BaseOffset = part.BaseOffset;
+                        set.Length = part.Length;
+                        set.StreamIndex = part.StreamIndex;
+                        set.StreamId = part.StreamId;
+                        set.Headroom = part.Headroom;
+                        set.Channels = part.Channels;
+                        set.DurationSeconds = part.DurationSeconds;
+                    }
+                    parts.Add(part);
+                }
+                if (parts.Count != tracks.Count || parts.Count == 0) continue;
+                if (parts.Count > 1)
+                {
+                    set.DurationSeconds = Math.Round(parts.Sum(p => p.DurationSeconds), 2);
+                    set.Parts = parts.Select(p => new RadioPartRef(p.BaseOffset, p.StreamIndex, p.Length)).ToList();
+                }
+                doc.Stations.Add(new RadioStationDefinition
+                {
+                    Name = name,
+                    LogoPath = StationLogoCatalog.ResolveIconPath(name, paths),
+                    IsClubOrMix = true,
+                    Songs = [set],
+                });
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Python: except (OSError, ValueError) — a config that cannot be read leaves the venues out.
         }
 
         doc.Stations.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
