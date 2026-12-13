@@ -172,6 +172,10 @@ public partial class ScoreLiveWindow : Window
         _timer.Start();
         _initialized = true;
 
+        // Only now: the XAML's SelectedIndex="0" raises SelectionChanged while the window is still
+        // populating, before the named fields exist.
+        OutputBox.SelectionChanged += OnOutputChanged;
+
         Opened += async (_, _) => await StartPartAsync(0);
         Closed += (_, _) =>
         {
@@ -310,6 +314,7 @@ public partial class ScoreLiveWindow : Window
 
     private void OnOutputChanged(object? sender, SelectionChangedEventArgs e)
     {
+        if (_restarting || OutputBox is null || _mixer is null || _host is null || _partsForAudio.Count == 0) return;
         int channels = OutputBox.SelectedIndex switch { 1 => 6, 2 => 8, _ => 2 };
         if (channels == _outputChannels) return;
         RestartAudio(channels);
@@ -341,12 +346,36 @@ public partial class ScoreLiveWindow : Window
         }
         catch (Exception ex)
         {
-            // the device may not offer that many channels: back to stereo
+            // the device may not offer that many channels: back to stereo, once
+            _restarting = true;
             OutputBox.SelectedIndex = 0;
             _outputChannels = 2;
-            _restarting = false;
-            RestartAudio(2);
-            StoryStatusText.Text = $"Output {channels} failed ({ex.Message}); stereo.";
+            try
+            {
+                _host?.Dispose();
+                _mixer?.Dispose();
+                var piece = new ScorePiece { Parts = _partsForAudio };
+                var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, 2);
+                var host = new NativeAudioHost();
+                host.Play(mixer, 0.0, ownsProvider: true);
+                host.Volume = 0.8f;
+                _mixer = mixer;
+                _host = host;
+                mixer.Change(current, ScoreSwitchTiming.Now);
+                _stemRows.Clear();
+                foreach (var stem in mixer.Stems.Values) _stemRows.Add(new LiveStemRow(stem));
+                StemsList.ItemsSource = _stemRows;
+                StoryStatusText.Text = $"Output {channels} failed ({ex.Message}); stereo.";
+            }
+            catch (Exception fallback)
+            {
+                StoryStatusText.Text = $"Audio output failed: {fallback.Message}";
+            }
+            finally
+            {
+                _restarting = false;
+            }
+
             return;
         }
         finally

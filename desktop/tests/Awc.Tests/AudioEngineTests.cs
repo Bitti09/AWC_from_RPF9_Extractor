@@ -11,6 +11,26 @@ namespace Awc.Tests;
 
 public sealed class AudioEngineTests
 {
+    [Theory]
+    [InlineData(2)]
+    [InlineData(6)]
+    [InlineData(8)]
+    public void ScoreLiveMixer_ReadsTheConfiguredChannelCount(int channels)
+    {
+        var piece = new Awc.Core.Score.ScorePiece
+        {
+            Parts = [new Awc.Core.Score.ScorePart { Name = "silence", DurationSeconds = 1.0, Bpm = 120 }],
+        };
+        using var mixer = new ScoreLiveMixer("unused.rpf", piece, flatHeadroom: false, outputChannels: channels);
+        Assert.Equal(channels, mixer.Channels);
+        Assert.Equal(channels, mixer.FormatInfo?.ChannelCount);
+        mixer.Change(0, ScoreSwitchTiming.Now);
+
+        var buffer = new float[128 * channels];
+        int got = mixer.ReadBytes(buffer);
+        Assert.Equal(buffer.Length, got);
+    }
+
     private static List<byte[]> EncodeSineOpusPackets(double freqHz, int frameCount20Ms, int channels = 2, float amplitude = 0.5f)
     {
         const int sampleRate = 48_000;

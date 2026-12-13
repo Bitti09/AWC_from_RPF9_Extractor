@@ -29,7 +29,7 @@
           </ComboBox>
           <CheckBox x:Name="FollowBox" Content="Follow on" IsChecked="True" />
           <CheckBox x:Name="LoopBox" Content="Loop piece" />
-          <ComboBox x:Name="OutputBox" Width="82" SelectedIndex="0" SelectionChanged="OnOutputChanged">
+          <ComboBox x:Name="OutputBox" Width="82" SelectedIndex="0">
             <ComboBoxItem Content="Stereo" />
             <ComboBoxItem Content="5.1" />
             <ComboBoxItem Content="7.1" />
