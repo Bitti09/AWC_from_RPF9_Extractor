@@ -36,6 +36,16 @@ public sealed class LiveStemRow : INotifyPropertyChanged
     public string Name => _stem.Name;
     public string Label => string.IsNullOrEmpty(_stem.Group) ? _stem.Name : $"{_stem.Group} · {_stem.Name}";
 
+    public double Depth
+    {
+        get => _stem.Depth;
+        set
+        {
+            _stem.Depth = (float)value;
+            Raise();
+        }
+    }
+
     public double Pan
     {
         get => _stem.Pan;
@@ -106,8 +116,8 @@ public sealed class LiveStemRow : INotifyPropertyChanged
 /// </summary>
 public partial class ScoreLiveWindow : Window
 {
-    private readonly NativeAudioHost? _host;
-    private readonly ScoreLiveMixer? _mixer;
+    private NativeAudioHost? _host;
+    private ScoreLiveMixer? _mixer;
     private readonly ObservableCollection<LiveStemRow> _stemRows = [];
     private readonly DispatcherTimer? _timer;
     private CancellationTokenSource? _prepareCts;
@@ -117,6 +127,11 @@ public partial class ScoreLiveWindow : Window
     private uint[]? _keyByPart;
     private MusicStory? _story;
     private uint _lastSectionKey;
+    private string _archivePath = string.Empty;
+    private bool _flatHeadroom;
+    private List<ScorePart> _partsForAudio = [];
+    private int _outputChannels = 2;
+    private bool _restarting;
 
     public ScoreLiveWindow()
     {
@@ -132,6 +147,9 @@ public partial class ScoreLiveWindow : Window
             return;
         }
 
+        _archivePath = archivePath;
+        _flatHeadroom = flatHeadroom;
+        _partsForAudio = piece.Parts.ToList();
         _mixer = new ScoreLiveMixer(archivePath, piece, flatHeadroom);
         _host = new NativeAudioHost();
         _host.Play(_mixer, 0.0, ownsProvider: true);
@@ -257,7 +275,8 @@ public partial class ScoreLiveWindow : Window
                 if (outcome.Action is { SyncCycle: > 0 } a) tip += $"\nwaits bar {a.SyncAt} of {a.SyncCycle}";
                 if (!string.IsNullOrEmpty(tip)) Avalonia.Controls.ToolTip.SetTip(button, tip);
                 uint key = outcome.SectionKey;
-                button.Click += async (_, _) => await JumpToSectionAsync(key);
+                var action = outcome.Action;
+                button.Click += async (_, _) => await JumpToSectionAsync(key, action);
                 StoryList.Children.Add(button);
             }
         }
@@ -265,13 +284,77 @@ public partial class ScoreLiveWindow : Window
         StoryStatusText.Text = count == 0 ? "No story events for this score." : $"{count} events";
     }
 
-    private async Task JumpToSectionAsync(uint key)
+    private async Task JumpToSectionAsync(uint key, StoryAction? action = null)
     {
-        if (_keyByPart is null) return;
+        if (_keyByPart is null || _mixer is null) return;
         int index = Array.IndexOf(_keyByPart, key);
         if (index < 0) return;
         _lastSectionKey = key;
-        await StartPartAsync(index);
+
+        _prepareCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _prepareCts = cts;
+        try
+        {
+            await Task.Run(() => _mixer.Prepare(index, cts.Token), cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (cts.IsCancellationRequested) return;
+        if (action is { SyncCycle: > 0 }) _mixer.ChangeOnGrid(index, action.SyncCycle, action.SyncAt);
+        else _mixer.Change(index, SelectedTiming);
+    }
+
+    private void OnOutputChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        int channels = OutputBox.SelectedIndex switch { 1 => 6, 2 => 8, _ => 2 };
+        if (channels == _outputChannels) return;
+        RestartAudio(channels);
+    }
+
+    private void RestartAudio(int channels)
+    {
+        if (_restarting || _mixer is null || _partsForAudio.Count == 0) return;
+        int current = _mixer.PartIndex;
+        _restarting = true;
+        try
+        {
+            _host?.Dispose();
+            _mixer.Dispose();
+
+            var piece = new ScorePiece { Parts = _partsForAudio };
+            var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, channels);
+            var host = new NativeAudioHost(new AudioPipelineConfig(Channels: channels));
+            host.Play(mixer, 0.0, ownsProvider: true);
+            host.Volume = 0.8f;
+            _mixer = mixer;
+            _host = host;
+            _outputChannels = channels;
+            mixer.Change(current, ScoreSwitchTiming.Now);
+
+            _stemRows.Clear();
+            foreach (var stem in mixer.Stems.Values) _stemRows.Add(new LiveStemRow(stem));
+            StemsList.ItemsSource = _stemRows;
+        }
+        catch (Exception ex)
+        {
+            // the device may not offer that many channels: back to stereo
+            OutputBox.SelectedIndex = 0;
+            _outputChannels = 2;
+            _restarting = false;
+            RestartAudio(2);
+            StoryStatusText.Text = $"Output {channels} failed ({ex.Message}); stereo.";
+            return;
+        }
+        finally
+        {
+            _restarting = false;
+        }
+
+        StoryStatusText.Text = channels == 2 ? "Stereo output." : $"{channels} channel output.";
     }
 
     private ScoreSwitchTiming SelectedTiming => TimingBox.SelectedIndex switch
@@ -352,5 +435,6 @@ public partial class ScoreLiveWindow : Window
                             $"{moment.Voices.Count} clip(s)";
         MasterL.Value = moment.PeakLeft;
         MasterR.Value = moment.PeakRight;
+        if (moment.ChannelPeaks.Length > 2) PositionText.Text += $"   {moment.ChannelPeaks.Length} ch";
     }
 }

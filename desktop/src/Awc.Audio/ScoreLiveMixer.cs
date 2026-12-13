@@ -18,6 +18,7 @@ public sealed class LiveStem
 {
     private float _gain = 1.0f;
     private float _pan;
+    private float _depth;
     private int _muted;
     private int _soloed;
 
@@ -38,6 +39,13 @@ public sealed class LiveStem
     {
         get => Volatile.Read(ref _pan);
         set => Volatile.Write(ref _pan, Math.Clamp(value, -1.0f, 1.0f));
+    }
+
+    /// <summary>0 front .. 1 back (5.1 / 7.1 output only).</summary>
+    public float Depth
+    {
+        get => Volatile.Read(ref _depth);
+        set => Volatile.Write(ref _depth, Math.Clamp(value, 0.0f, 1.0f));
     }
 
     public bool Muted
@@ -70,6 +78,8 @@ public sealed class LiveMoment
     public float MasterPeak { get; init; }
     public float PeakLeft { get; init; }
     public float PeakRight { get; init; }
+    /// <summary>Peak per output channel (after the master and the limit).</summary>
+    public float[] ChannelPeaks { get; init; } = [];
 }
 
 /// <summary>
@@ -108,6 +118,10 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     private readonly Dictionary<string, LiveStem> _stems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<(LiveMoment Moment, long Frame)> _moments = new();
     private readonly HashSet<uint> _playedHandles = [];
+    private readonly int _channels;
+    private readonly float[] _channelPeaks = [];
+    private readonly float[] _gl = [];
+    private readonly float[] _gr = [];
 
     private long _now;
     private long _partStart;
@@ -119,10 +133,15 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     private float _masterL;
     private float _masterR;
 
-    public ScoreLiveMixer(string archivePath, ScorePiece piece, bool flatHeadroom = false)
+    public ScoreLiveMixer(string archivePath, ScorePiece piece, bool flatHeadroom = false, int outputChannels = 2)
     {
         _archivePath = archivePath;
         _flatHeadroom = flatHeadroom;
+        _channels = outputChannels is 6 or 8 ? outputChannels : 2;
+        _channelPeaks = new float[_channels];
+        _gl = new float[_channels];
+        _gr = new float[_channels];
+        FormatInfo = new SoundFormatInfo { SampleRate = Rate, ChannelCount = _channels };
         _parts = piece.Parts.ToList();
         foreach (var stem in piece.Parts.SelectMany(p => p.Clips).Select(c => c.StemName).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -150,13 +169,18 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     /// <summary>The level of the whole mix (linear, 1 = 0 dB).</summary>
     public float Master { get => _master; set => _master = Math.Clamp(value, 0f, 4f); }
 
-    public int Position => (int)Math.Min(int.MaxValue, _now * 2);
+    public int Channels => _channels;
+    /// <summary>The speakers of the channels (WAVE_FORMAT_EXTENSIBLE), 0 for stereo.</summary>
+    public int ChannelMask => _channels == 6
+        ? 0x3F   // L R C LFE Ls Rs
+        : _channels == 8 ? 0x63F : 0; // L R C LFE Lb Rb Ls Rs
+    public int Position => (int)Math.Min(int.MaxValue, _now * _channels);
     public int Length => int.MaxValue & ~1;
     public bool CanSeek => false;
     public SampleFormat SampleFormat => SampleFormat.F32;
     public int SampleRate => Rate;
     public bool IsDisposed { get; private set; }
-    public SoundFormatInfo? FormatInfo { get; } = new() { SampleRate = Rate, ChannelCount = 2 };
+    public SoundFormatInfo? FormatInfo { get; private set; }
 
     public event EventHandler<EventArgs>? EndOfStreamReached;
     public event EventHandler<PositionChangedEventArgs>? PositionChanged;
@@ -204,6 +228,36 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
 
             _partQueue.Clear();
             _partQueue.Add((at, partIndex));
+        }
+    }
+
+    /// <summary>
+    /// Starts a section on a sync grid of the playing one: at bar <paramref name="at"/> (1-based) of every
+    /// <paramref name="cycle"/> bars counted from its start (a story action's type 124 grid). Now if nothing plays.
+    /// </summary>
+    public void ChangeOnGrid(int partIndex, int cycle, int at)
+    {
+        if (partIndex < 0 || partIndex >= _parts.Count)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            long when = _now;
+            var current = CurrentPart();
+            if (current is not null && cycle > 0 && _voices.Any(v => !v.Done))
+            {
+                long bar = Math.Max(1, (long)Math.Round(SecondsPerBar(current) * Rate));
+                long since = Math.Max(0, _now - _partStart);
+                long k = (since + bar - 1) / bar;
+                int target = Math.Clamp(at, 1, cycle) - 1;
+                while (k % cycle != target) k++;
+                when = _partStart + k * bar;
+            }
+
+            _partQueue.Clear();
+            _partQueue.Add((when, partIndex));
         }
     }
 
@@ -267,6 +321,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 MasterPeak = peaks.Count == 0 ? 0 : peaks.Values.Max(),
                 PeakLeft = _masterL,
                 PeakRight = _masterR,
+                ChannelPeaks = (float[])_channelPeaks.Clone(),
             };
         }
     }
@@ -280,7 +335,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 return 0;
             }
 
-            int frames = buffer.Length / 2;
+            int channels = _channels;
+            int frames = buffer.Length / channels;
             buffer.Clear();
             if (frames <= 0)
             {
@@ -298,7 +354,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 int n = (int)(end - _now);
                 if (n > 0)
                 {
-                    Render(buffer, done * 2, n, peaks);
+                    Render(buffer, done * channels, n, peaks);
                     done += n;
                     _now += n;
                 }
@@ -311,8 +367,9 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             }
 
             // master + soft limit, with a peak per output channel
-            float peak = 0, peakL = 0, peakR = 0;
-            for (int i = 0; i < frames * 2; i++)
+            float peak = 0;
+            Array.Clear(_channelPeaks);
+            for (int i = 0; i < frames * channels; i++)
             {
                 float v = buffer[i] * _master;
                 if (v > 0.95f) v = 0.95f + 0.05f * MathF.Tanh((v - 0.95f) / 0.05f);
@@ -320,12 +377,12 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 buffer[i] = v;
                 float a = Math.Abs(v);
                 if (a > peak) peak = a;
-                if ((i & 1) == 0) { if (a > peakL) peakL = a; }
-                else if (a > peakR) peakR = a;
+                int c = i % channels;
+                if (a > _channelPeaks[c]) _channelPeaks[c] = a;
             }
 
-            _masterL = peakL;
-            _masterR = peakR;
+            _masterL = _channelPeaks[0];
+            _masterR = channels > 1 ? _channelPeaks[1] : _channelPeaks[0];
 
             _voices.RemoveAll(v => v.Done);
             _masterPeak = peak > _masterPeak ? peak : Math.Max(0, _masterPeak - 0.01f);
@@ -336,8 +393,8 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             }, _now));
             while (_moments.Count > 2) _moments.Dequeue();
 
-            PositionChanged?.Invoke(this, new PositionChangedEventArgs((int)Math.Min(int.MaxValue, _now * 2)));
-            return frames * 2;
+            PositionChanged?.Invoke(this, new PositionChangedEventArgs((int)Math.Min(int.MaxValue, _now * channels)));
+            return frames * channels;
         }
     }
 
@@ -507,8 +564,41 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 muted = stem.Muted || (anySolo && !stem.Soloed);
             }
 
-            float gainL = gain * (pan > 0 ? 1f - pan : 1f);
-            float gainR = gain * (pan < 0 ? 1f + pan : 1f);
+            float gl0 = gain * (pan > 0 ? 1f - pan : 1f);
+            float gr0 = gain * (pan < 0 ? 1f + pan : 1f);
+            Array.Clear(_gl);
+            Array.Clear(_gr);
+            if (_channels == 2)
+            {
+                _gl[0] = gl0;
+                _gr[1] = gr0;
+            }
+            else
+            {
+                float depth = _stems.TryGetValue(v.Clip.StemName, out var st2) ? st2.Depth : 0f;
+                depth = Math.Clamp(depth, 0f, 1f);
+                if (_channels == 6)
+                {
+                    float front = MathF.Cos(depth * MathF.PI / 2), back = MathF.Sin(depth * MathF.PI / 2);
+                    _gl[0] = gl0 * front; _gl[4] = gl0 * back;   // L, Ls
+                    _gr[1] = gr0 * front; _gr[5] = gr0 * back;   // R, Rs
+                }
+                else
+                {
+                    if (depth <= 0.5f)
+                    {
+                        float t = depth * 2f, a = MathF.Cos(t * MathF.PI / 2), b = MathF.Sin(t * MathF.PI / 2);
+                        _gl[0] = gl0 * a; _gl[6] = gl0 * b;      // L, Ls
+                        _gr[1] = gr0 * a; _gr[7] = gr0 * b;      // R, Rs
+                    }
+                    else
+                    {
+                        float t = (depth - 0.5f) * 2f, a = MathF.Cos(t * MathF.PI / 2), b = MathF.Sin(t * MathF.PI / 2);
+                        _gl[6] = gl0 * a; _gl[4] = gl0 * b;      // Ls, Lb
+                        _gr[7] = gr0 * a; _gr[5] = gr0 * b;      // Rs, Rb
+                    }
+                }
+            }
 
             float peak = 0;
             int i = 0;
@@ -552,16 +642,24 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                     }
                 }
 
-                l *= f * gainL;
-                r *= f * gainR;
+                l *= f;
+                r *= f;
+                float p = 0;
                 if (!muted)
                 {
-                    int k = offset + i * 2;
-                    buffer[k] += l;
-                    buffer[k + 1] += r;
+                    int k = offset + i * _channels;
+                    for (int c = 0; c < _channels; c++)
+                    {
+                        float mixV = l * _gl[c] + r * _gr[c];
+                        buffer[k + c] += mixV;
+                        float av = Math.Abs(mixV);
+                        if (av > p) p = av;
+                    }
                 }
-
-                float p = Math.Max(Math.Abs(l), Math.Abs(r));
+                else
+                {
+                    for (int c = 0; c < _channels; c++) p = Math.Max(p, Math.Abs(l * _gl[c] + r * _gr[c]));
+                }
                 if (p > peak) peak = p;
                 v.Pos++;
             }
