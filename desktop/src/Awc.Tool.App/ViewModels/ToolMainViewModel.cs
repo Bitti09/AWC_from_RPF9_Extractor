@@ -377,7 +377,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _exportReplayGain;
     [ObservableProperty] private bool _exportJsonSidecar;
     [ObservableProperty] private bool _applyHeadroom = true;
-    [ObservableProperty] private string _selectedCodecFilter = "All";
+    [ObservableProperty] private string _selectedCodecFilter = "Music";
     [ObservableProperty] private StreamInfoRow? _selectedStreamInfo;
     [ObservableProperty] private bool _isInfoDrawerOpen;
     [ObservableProperty] private double[] _waveformPeaks = [];
@@ -413,7 +413,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     partial void OnSelectedCodecFilterChanged(string value) => RefreshFilteredStreams();
 
     /// <summary>Codec filter entries for the stream list (plan section 6).</summary>
-    public IReadOnlyList<string> CodecFilterOptions { get; } = ["All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
+    public IReadOnlyList<string> CodecFilterOptions { get; } = ["Music", "All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
     public bool CanToggleScoreStems => ParseSelectedFormat() != ExportFormat.AudacityLof;
     partial void OnSelectedExportFormatChanged(string value)
     {
@@ -3722,9 +3722,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 continue;
             }
 
-            // Codec filter (plan section 6): Opus / PCM16 / Float32 / XMA2, or the bank kind.
+            // Codec filter (plan section 6): music only by default (the speech/score/SFX banks are
+            // hundreds of thousands of streams), then Opus / PCM16 / Float32 / XMA2, or the bank kind.
             switch (SelectedCodecFilter)
             {
+                case "Music" when string.Equals(s.Kind, "bank", StringComparison.Ordinal):
                 case "Banks" when !string.Equals(s.Kind, "bank", StringComparison.Ordinal):
                 case "Opus" when !s.Codec.Equals("Opus", StringComparison.Ordinal):
                 case "PCM16" when !s.Codec.Equals("PCM", StringComparison.OrdinalIgnoreCase) && !s.Codec.Equals("PCM16", StringComparison.OrdinalIgnoreCase):
