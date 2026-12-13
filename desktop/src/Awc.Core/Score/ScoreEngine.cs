@@ -621,14 +621,15 @@ public static class ScoreEngine
     /// A score's sections as live parts: duration from the follow (beats) or the section's own end (a loop-ended
     /// section filled to its bar), and FollowIndex from the section's follow so the live player goes on as the game.
     /// </summary>
-    public static List<ScorePart> PartsOf(MusicScoreDef score)
+    public static List<ScorePart> PartsOf(MusicScoreDef score, IReadOnlyList<ScoreSectionDef>? sections = null)
     {
-        var parts = new List<ScorePart>(score.Sections.Count);
+        var list = sections ?? score.Sections;
+        var parts = new List<ScorePart>(list.Count);
         var index = new Dictionary<uint, int>();
-        for (int i = 0; i < score.Sections.Count; i++) index.TryAdd(score.Sections[i].Key, i);
-        for (int i = 0; i < score.Sections.Count; i++)
+        for (int i = 0; i < list.Count; i++) index.TryAdd(list[i].Key, i);
+        for (int i = 0; i < list.Count; i++)
         {
-            var section = score.Sections[i];
+            var section = list[i];
             double beat = section.Bpm > 1 ? 60.0 / section.Bpm : 0.5;
             double bar = beat * Math.Max(1, section.BeatsPerBar);
             double seconds;

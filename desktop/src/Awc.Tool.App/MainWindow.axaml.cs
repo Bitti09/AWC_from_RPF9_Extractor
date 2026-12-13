@@ -405,7 +405,7 @@ public partial class MainWindow : Window
             ? (string.IsNullOrWhiteSpace(piece.Title) ? piece.Subgroup : $"{piece.Subgroup} — {piece.Title}")
             : piece.Title;
         var window = score is not null
-            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom, display)
+            ? new ScoreLiveWindow(ViewModel.ScoreMusic, score, archive, ViewModel.ScoreFlatHeadroom, display, piece.Title)
             : new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
         await window.ShowDialog(this);
     }

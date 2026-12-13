@@ -133,6 +133,7 @@ public partial class ScoreLiveWindow : Window
     private int _outputChannels = 2;
     private bool _restarting;
     private bool _sequentialParts = true;
+    private int _startIndex;
 
     public ScoreLiveWindow()
     {
@@ -179,7 +180,7 @@ public partial class ScoreLiveWindow : Window
         // populating, before the named fields exist.
         OutputBox.SelectionChanged += OnOutputChanged;
 
-        Opened += async (_, _) => await StartPartAsync(0);
+        Opened += async (_, _) => await StartPartAsync(_startIndex);
         Closed += (_, _) =>
         {
             _timer?.Stop();
@@ -189,16 +190,38 @@ public partial class ScoreLiveWindow : Window
     }
 
     /// <summary>The every-section player of one score (the catalog's sections), with the story's mission flow.</summary>
-    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom, string? displayName = null)
-        : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score) }, archivePath, flatHeadroom, sequentialParts: false)
+    public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom,
+        string? displayName = null, string? startTitle = null)
+        : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score, OrderedSections(score)) }, archivePath, flatHeadroom, sequentialParts: false)
     {
         _model = model;
         _score = score;
-        var parts = ScoreEngine.PartsOf(score);
-        _keyByPart = parts.Select((_, i) => score.Sections[i].Key).ToArray();
+        // Mission order: the type 103 event numbers, not the order the objects happen to sit in the file.
+        var ordered = OrderedSections(score);
+        var parts = ScoreEngine.PartsOf(score, ordered);
+        _keyByPart = ordered.Select(s => s.Key).ToArray();
         string name = !string.IsNullOrWhiteSpace(displayName) ? displayName! : score.Name;
         HeaderText.Text = $"{name} · {parts.Count} sections";
-        PartsList.ItemsSource = parts.Select((p, i) => new LivePartRow(i, p, score.Sections[i].Title)).ToList();
+
+        var rows = new List<LivePartRow>(parts.Count);
+        for (int i = 0; i < parts.Count; i++) rows.Add(new LivePartRow(i, parts[i], ordered[i].Title));
+        PartsList.ItemsSource = rows;
+
+        string target = NormalizeName(startTitle ?? displayName ?? string.Empty);
+        if (target.Length > 0)
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                string section = NormalizeName(rows[i].Title);
+                if (section.Length == 0) continue;
+                if (section.Contains(target, StringComparison.Ordinal) || target.Contains(section, StringComparison.Ordinal))
+                {
+                    _startIndex = i;
+                    break;
+                }
+            }
+        }
+
         var parents = score.Stems.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Parent, StringComparer.OrdinalIgnoreCase);
         foreach (var row in _stemRows)
         {
@@ -206,6 +229,21 @@ public partial class ScoreLiveWindow : Window
         }
 
         PopulateStory(_story);
+    }
+
+    private static List<ScoreSectionDef> OrderedSections(MusicScoreDef score) =>
+        score.Sections.OrderBy(s => s.Number).ToList();
+
+    private static string NormalizeName(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c)) sb.Append(c);
+            else if (sb.Length > 0 && sb[^1] != ' ') sb.Append(' ');
+        }
+
+        return sb.ToString().Trim();
     }
 
     private async void OnLoadStoryClick(object? sender, RoutedEventArgs e)
@@ -419,6 +457,12 @@ public partial class ScoreLiveWindow : Window
         }
     }
 
+    private void OnSectionSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (PartsList.SelectedIndex < 0) return;
+        _ = StartPartAsync(PartsList.SelectedIndex);
+    }
+
     private async void OnPlaySelectedClick(object? sender, RoutedEventArgs e)
     {
         if (PartsList.SelectedIndex >= 0)
@@ -485,9 +529,5 @@ public partial class ScoreLiveWindow : Window
         SectionProgress.Value = total > 0 ? Math.Clamp((looping ? s % total : s) / total, 0, 1) : 0;
         MasterL.Value = moment.PeakLeft;
         MasterR.Value = moment.PeakRight;
-        if (moment.PartIndex >= 0 && PartsList.SelectedIndex != moment.PartIndex && !PartsList.IsFocused)
-        {
-            PartsList.SelectedIndex = moment.PartIndex;
-        }
     }
 }

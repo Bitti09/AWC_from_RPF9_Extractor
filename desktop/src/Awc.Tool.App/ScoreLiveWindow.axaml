@@ -64,7 +64,7 @@
                   HorizontalAlignment="Stretch" Margin="0,6,0,0" />
           <TextBlock DockPanel.Dock="Bottom" Text="Double-click a section, or select it and press Play."
                      FontSize="10.5" Foreground="{DynamicResource VcMutedBrush}" Margin="2,4,2,0" TextWrapping="Wrap" />
-          <ListBox x:Name="PartsList" DoubleTapped="OnPartDoubleTapped">
+          <ListBox x:Name="PartsList" DoubleTapped="OnPartDoubleTapped" SelectionChanged="OnSectionSelectionChanged">
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <StackPanel Spacing="1">
