@@ -965,6 +965,25 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 CrashLogger.LogInfo($"Finished {fileName}: {scanResult.Items.Count} music AWCs ({scanResult.TotalAwc} total headers), fromCache={scanResult.FromCache}, elapsed={sw.Elapsed.TotalSeconds:F1}s");
                 AwcScanner.AddGroups(scanResult.Items);
 
+                // The station view is driven by radio-index.json; the Radio app built it, the Tool only read it.
+                // Build it once from audio.rpf when it is missing (it reuses the scan cache just written).
+                bool isAudioArchive = fileName.Equals("audio.rpf", StringComparison.OrdinalIgnoreCase);
+                if (isAudioArchive && RadioIndexLoader.Load(_paths).Stations.Count == 0)
+                {
+                    Dispatcher.UIThread.Post(() => StatusText = $"Building the station index from {fileName}…");
+                    var stationIndex = await Task.Run(() => RadioIndexBuilder.LoadOrBuild(
+                        target,
+                        null,
+                        _paths,
+                        (frac, msg) => Dispatcher.UIThread.Post(() =>
+                        {
+                            ProgressValue = frac;
+                            StatusText = msg;
+                        }),
+                        ct), ct);
+                    CrashLogger.LogInfo($"Station index: {stationIndex.Stations.Count} station(s), {stationIndex.Stations.Sum(s => s.Songs.Count)} song(s).");
+                }
+
                 // Build station / track / podcast lookup from migrated radio-index.json + group_names + advert_names
                 var radioIdx = RadioIndexLoader.Load(_paths);
                 var byTrackKey = new Dictionary<string, (string Station, string Title, string Artist)>(StringComparer.Ordinal);
