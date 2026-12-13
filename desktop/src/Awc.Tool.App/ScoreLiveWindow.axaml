@@ -15,13 +15,13 @@
     <Border DockPanel.Dock="Top" Classes="card" Padding="12,10" Margin="0,0,0,10">
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Spacing="2">
-          <TextBlock x:Name="HeaderText" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
-          <TextBlock x:Name="PositionText" FontSize="12" FontFamily="Consolas,Monospace" Foreground="{StaticResource VcMutedBrush}" />
+          <TextBlock x:Name="HeaderText" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
+          <TextBlock x:Name="PositionText" FontSize="12" FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}" />
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button x:Name="PlayPauseButton" Content="Pause" Click="OnPlayPauseClick" Width="78" />
           <Button Content="Stop" Click="OnStopClick" Width="70" />
-          <TextBlock Text="Switch" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+          <TextBlock Text="Switch" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
           <ComboBox x:Name="TimingBox" Width="106" SelectedIndex="0">
             <ComboBoxItem Content="next bar" />
             <ComboBoxItem Content="next beat" />
@@ -42,14 +42,14 @@
       <Border Classes="card">
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="SECTIONS" FontSize="11" FontWeight="Bold"
-                     Foreground="{StaticResource VcSunBrush}" Margin="4,2,0,8" />
+                     Foreground="{DynamicResource VcSunBrush}" Margin="4,2,0,8" />
           <ListBox x:Name="PartsList" DoubleTapped="OnPartDoubleTapped">
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <StackPanel Spacing="1">
                   <TextBlock Text="{Binding Title}" FontSize="12.5" />
                   <TextBlock Text="{Binding DurationText}" FontSize="11" FontFamily="Consolas,Monospace"
-                             Foreground="{StaticResource VcMutedBrush}" />
+                             Foreground="{DynamicResource VcMutedBrush}" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -60,7 +60,7 @@
                 <TextBox x:Name="StoryPathBox" Width="170" FontSize="11" PlaceholderText="story pack .rpf" />
                 <Button Content="Load" Click="OnLoadStoryClick" FontSize="11" Padding="6,2" />
               </StackPanel>
-              <TextBlock x:Name="StoryStatusText" FontSize="10.5" Foreground="{StaticResource VcMutedBrush}" TextWrapping="Wrap" />
+              <TextBlock x:Name="StoryStatusText" FontSize="10.5" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
               <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="StoryList" Spacing="2" />
               </ScrollViewer>
@@ -73,7 +73,7 @@
       <Border Grid.Column="2" Classes="card">
         <DockPanel>
           <TextBlock DockPanel.Dock="Top" Text="STEMS" FontSize="11" FontWeight="Bold"
-                     Foreground="{StaticResource VcSunBrush}" Margin="4,2,0,8" />
+                     Foreground="{DynamicResource VcSunBrush}" Margin="4,2,0,8" />
           <ScrollViewer VerticalScrollBarVisibility="Auto">
             <ItemsControl x:Name="StemsList">
               <ItemsControl.ItemTemplate>

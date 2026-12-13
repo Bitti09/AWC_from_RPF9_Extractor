@@ -14,7 +14,7 @@
   <DockPanel Margin="18">
     <!-- Clean Footer -->
     <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,14,0,0">
-      <TextBlock Text="{Binding AppVersionLabel}" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+      <TextBlock Text="{Binding AppVersionLabel}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
       <Button Grid.Column="1" Classes="accent" Content="{Binding Loc[btn_close]}" Click="OnCloseClick" Width="96" />
     </Grid>
 
@@ -25,7 +25,7 @@
           <StackPanel Spacing="14">
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="SCANNING &amp; EXPORT" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="SCANNING &amp; EXPORT" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" />
                 <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" />
                 <CheckBox Content="{Binding Loc[set_verbose]}" IsChecked="{Binding VerboseLogging}" />
@@ -34,15 +34,15 @@
                   <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
                   <Button Content="{Binding Loc[set_open_data]}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
                 </WrapPanel>
-                <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+                <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
               </StackPanel>
             </Border>
 
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="AUDIO OUTPUT (SOUNDFLOW)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="AUDIO OUTPUT (SOUNDFLOW)" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <Grid ColumnDefinitions="130,*">
-                  <TextBlock Text="{Binding Loc[set_playback_device]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="{Binding Loc[set_playback_device]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
                   <ComboBox Grid.Column="1" ItemsSource="{Binding AudioDevices}" SelectedItem="{Binding SelectedAudioDevice}" HorizontalAlignment="Stretch" />
                 </Grid>
               </StackPanel>
@@ -50,9 +50,9 @@
 
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="APPEARANCE &amp; LANGUAGE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="APPEARANCE &amp; LANGUAGE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <Grid ColumnDefinitions="130,Auto,20,Auto">
-                  <TextBlock Text="{Binding Loc[lang_label]}" VerticalAlignment="Center" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="{Binding Loc[lang_label]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
                   <ComboBox Grid.Column="1" ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" Width="90" />
                   <Button Grid.Column="3" Content="{Binding Loc[theme_label]}" Command="{Binding ToggleThemeCommand}" />
                 </Grid>
@@ -73,7 +73,7 @@
             </StackPanel>
             <TextBox Text="{Binding LogText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                      FontFamily="Consolas,Monospace" FontSize="11.5"
-                     Background="{StaticResource VcNightBrush}" Foreground="{StaticResource VcTextBrush}" />
+                     Background="{DynamicResource VcNightBrush}" Foreground="{DynamicResource VcTextBrush}" />
           </DockPanel>
         </Border>
       </TabItem>
@@ -84,18 +84,18 @@
           <StackPanel Spacing="14">
             <Border Classes="card">
               <StackPanel Spacing="8">
-                <TextBlock Text="LIVE OUTPUT METERS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="LIVE OUTPUT METERS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <Grid ColumnDefinitions="24,*,170">
-                  <TextBlock Text="L" FontWeight="Bold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock Text="L" FontWeight="Bold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                   <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakLeft}" Height="10"
-                               Foreground="{StaticResource VcSunBrush}" Margin="6,0,10,0" />
+                               Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
                   <TextBlock Grid.Column="2" Text="{Binding DebugMeterLeftText}" FontFamily="Consolas,Monospace" FontSize="11"
                              HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
                 <Grid ColumnDefinitions="24,*,170">
-                  <TextBlock Text="R" FontWeight="Bold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock Text="R" FontWeight="Bold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                   <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakRight}" Height="10"
-                               Foreground="{StaticResource VcSunBrush}" Margin="6,0,10,0" />
+                               Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
                   <TextBlock Grid.Column="2" Text="{Binding DebugMeterRightText}" FontFamily="Consolas,Monospace" FontSize="11"
                              HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
@@ -104,14 +104,14 @@
 
             <Border Classes="card">
               <StackPanel Spacing="8">
-                <TextBlock Text="CURRENT RENDER PIPELINE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="CURRENT RENDER PIPELINE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <ItemsControl ItemsSource="{Binding DebugPipelineRows}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
                       <Grid ColumnDefinitions="155,*" Margin="0,0,0,5">
-                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource VcMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                         <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace"
-                                             Foreground="{StaticResource VcTextBrush}" HorizontalAlignment="Right" TextWrapping="Wrap" Margin="8,0,4,0" />
+                                             Foreground="{DynamicResource VcTextBrush}" HorizontalAlignment="Right" TextWrapping="Wrap" Margin="8,0,4,0" />
                       </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
@@ -121,8 +121,8 @@
 
             <Border Classes="card">
               <StackPanel Spacing="8">
-                <TextBlock Text="ACTIVE AUDIO DEVICE CAPABILITIES" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
-                <TextBlock Text="{Binding DebugDeviceHeader}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource VcTextBrush}" />
+                <TextBlock Text="ACTIVE AUDIO DEVICE CAPABILITIES" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
+                <TextBlock Text="{Binding DebugDeviceHeader}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource VcTextBrush}" />
                 <DataGrid ItemsSource="{Binding DebugSupportedFormats}" IsReadOnly="True" AutoGenerateColumns="False"
                           GridLinesVisibility="Horizontal" Height="150">
                   <DataGrid.Columns>
@@ -144,22 +144,22 @@
           <StackPanel Spacing="14">
             <Border Classes="card">
               <Grid ColumnDefinitions="76,*">
-                <Border Width="64" Height="64" CornerRadius="14" ClipToBounds="True" Background="{StaticResource VcNightBrush}" VerticalAlignment="Center">
+                <Border Width="64" Height="64" CornerRadius="14" ClipToBounds="True" Background="{DynamicResource VcNightBrush}" VerticalAlignment="Center">
                   <Image Source="avares://Awc.UI.Common/Assets/app-icon.png" Stretch="UniformToFill" />
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4" Margin="8,0,0,0">
-                  <TextBlock Text="AWC-Tool — Cross-Platform .NET Suite" FontSize="17" FontWeight="Bold" Foreground="{StaticResource VcTextBrush}" />
-                  <TextBlock Text="{Binding AppVersionLabel}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource VcSunBrush}" />
-                  <TextBlock Text="{Binding RuntimeInfoLabel}" FontSize="12" Foreground="{StaticResource VcMutedBrush}" />
+                  <TextBlock Text="AWC-Tool — Cross-Platform .NET Suite" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource VcTextBrush}" />
+                  <TextBlock Text="{Binding AppVersionLabel}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
+                  <TextBlock Text="{Binding RuntimeInfoLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
                 </StackPanel>
               </Grid>
             </Border>
 
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="UPSTREAM ACKNOWLEDGMENT &amp; CREDITS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource VcSunBrush}" />
+                <TextBlock Text="UPSTREAM ACKNOWLEDGMENT &amp; CREDITS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <TextBlock Text="Built on top of and inspired by the upstream open-source project Albotterin/AWC_from_RPF9_Extractor, with research notes from the Leonida project (ItsNotRexed) and SixFM (jaylikesbunda)."
-                           TextWrapping="Wrap" Foreground="{StaticResource VcTextBrush}" />
+                           TextWrapping="Wrap" Foreground="{DynamicResource VcTextBrush}" />
                 <WrapPanel Orientation="Horizontal">
                   <Button Classes="accent" Content="Open CREDITS.md" Command="{Binding OpenCreditsFileCommand}" Margin="0,0,8,6" />
                   <Button Content="Open Upstream Repository" Command="{Binding OpenUpstreamRepoCommand}" Margin="0,0,0,6" />
