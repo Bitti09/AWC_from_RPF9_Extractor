@@ -444,14 +444,13 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit) v.FadeLeft = FadeFrames;
         }
 
-        if (_followSections)
+        // Follow on: the section's follow (or the piece's next part). Follow off: the picked section loops,
+        // as SparkIV's player does ("Plays on by itself" off).
+        int follow = _followSections ? NextPart(index) : index;
+        if (follow >= 0)
         {
-            int next = NextPart(index);
-            if (next >= 0)
-            {
-                long at = _now + (long)Math.Round(_parts[index].DurationSeconds * Rate);
-                _partQueue.Add((at, next));
-            }
+            long at = _now + (long)Math.Round(_parts[index].DurationSeconds * Rate);
+            _partQueue.Add((at, follow));
         }
     }
 
