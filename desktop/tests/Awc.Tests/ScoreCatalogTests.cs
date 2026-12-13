@@ -99,7 +99,7 @@ public sealed class ScoreCatalogTests
             Headroom = 0,
         };
         Assert.Equal(
-            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1]",
+            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1,0]",
             PythonJson.DumpCompact(clip.ToList()));
     }
 
@@ -234,7 +234,7 @@ public sealed class ScoreCatalogTests
             Directory.CreateDirectory(Path.Combine(next, "cache"));
             File.WriteAllText(
                 Path.Combine(next, "cache", "score.json"),
-                "{\"v\":12,\"path\":\"/x/audio.rpf\",\"size\":123,\"mtime\":456,\"pieces\":[{\"id\":\"x\",\"name\":\"OWM_AA\",\"group\":\"openworld\",\"sub\":\"AA\",\"title\":\"Theme\",\"bpm\":120.0,\"sec\":45.2,\"parts\":[{\"sec\":45.2,\"bb\":4,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,0.89125,4800]],\"listed\":[\"BASS\",\"DRUMS\"]}]}]}");
+                "{\"v\":12,\"path\":\"/x/audio.rpf\",\"size\":123,\"mtime\":456,\"pieces\":[{\"id\":\"x\",\"name\":\"OWM_AA\",\"group\":\"openworld\",\"sub\":\"AA\",\"title\":\"Theme\",\"bpm\":120.0,\"sec\":45.2,\"parts\":[{\"sec\":45.2,\"bb\":4,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,0.89125,4800,0]],\"listed\":[\"BASS\",\"DRUMS\"]}]}]}");
 
             var doc = ScoreEngine.LoadCache(new AppPaths(next, legacy));
             var piece = Assert.Single(doc.Pieces);
