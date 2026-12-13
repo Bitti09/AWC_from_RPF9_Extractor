@@ -58,9 +58,13 @@
           <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding ProgressValue}" Width="220" Height="6"
                        Foreground="{DynamicResource VcSunBrush}" Margin="12,0,0,0" IsVisible="{Binding IsBusy}" />
         </Grid>
-        <!-- SoundFlow playback features: speed, balance, loop, EQ, night mode, spectrum -->
-        <Expander Header="{Binding Loc[lbl_speed]}" IsExpanded="False" FontSize="12">
-          <StackPanel Spacing="8">
+        <!-- Playback features: a compact button with a flyout, not a floating expander -->
+        <Button Content="{Binding Loc[lbl_speed]}" HorizontalAlignment="Left" Padding="10,5"
+                ToolTip.Tip="Speed, balance, loop points, EQ, night mode and the spectrum">
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft">
+              <StackPanel Width="620" Spacing="8">
+
             <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
               <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
               <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
@@ -77,8 +81,11 @@
             <StackPanel x:Name="EqSliderPanel" />
             <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
                        Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-          </StackPanel>
-        </Expander>
+          
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
       </StackPanel>
     </Border>
 

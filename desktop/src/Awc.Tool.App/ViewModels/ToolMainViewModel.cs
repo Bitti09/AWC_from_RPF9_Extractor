@@ -413,6 +413,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     partial void OnApplyHeadroomChanged(bool value) { _settings.ApplyHeadroom = value; SaveSettings(); }
     partial void OnSelectedCodecFilterChanged(string value) => RefreshFilteredStreams();
 
+    /// <summary>Opens or closes the stream-info drawer on the right of the stream list.</summary>
+    [RelayCommand]
+    private void ToggleInfoDrawer() => IsInfoDrawerOpen = !IsInfoDrawerOpen;
+
     /// <summary>Codec filter entries for the stream list (plan section 6).</summary>
     public IReadOnlyList<string> CodecFilterOptions { get; } = ["Music", "All", "Opus", "PCM16", "Float32", "XMA2", "Banks"];
     public bool CanToggleScoreStems => ParseSelectedFormat() != ExportFormat.AudacityLof;

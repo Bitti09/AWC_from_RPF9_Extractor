@@ -98,9 +98,13 @@
           <Slider Grid.Column="5" Minimum="0" Maximum="1" Value="{Binding Volume}" VerticalAlignment="Center" />
         </Grid>
 
-        <!-- SoundFlow playback features: speed, balance, loop, EQ, night mode, spectrum -->
-        <Expander Header="{Binding Loc[lbl_speed]}" IsExpanded="False" FontSize="12">
-          <StackPanel Spacing="8">
+        <!-- Playback features: a compact button with a flyout, not a floating expander -->
+        <Button Content="{Binding Loc[lbl_speed]}" HorizontalAlignment="Left" Padding="10,5"
+                ToolTip.Tip="Speed, balance, loop points, EQ, night mode and the spectrum">
+          <Button.Flyout>
+            <Flyout Placement="TopEdgeAlignedLeft">
+              <StackPanel Width="620" Spacing="8">
+
             <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
               <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
               <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
@@ -117,8 +121,11 @@
             <StackPanel x:Name="EqSliderPanel" />
             <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
                        Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-          </StackPanel>
-        </Expander>
+          
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
 
         <!-- Export Controls Row -->
         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
@@ -177,6 +184,7 @@
               <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding StreamSearch}" Width="220" Margin="0,0,10,0" />
               <Button Content="{Binding Loc[btn_expand_all]}" Command="{Binding ExpandAllStreamsCommand}" Padding="10,5" Margin="0,0,6,0" />
               <Button Content="{Binding Loc[btn_collapse_all]}" Command="{Binding CollapseAllStreamsCommand}" Padding="10,5" Margin="0,0,10,0" />
+              <Button Content="{Binding Loc[tool_info_drawer]}" Command="{Binding ToggleInfoDrawerCommand}" Padding="9,5" Margin="0,0,10,0" />
               <TextBlock Text="{Binding StreamSummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
             </WrapPanel>
 
@@ -193,50 +201,18 @@
               </Grid>
             </Border>
 
-            <TreeView ItemsSource="{Binding StreamTreeNodes}"
-                      SelectedItem="{Binding SelectedStreamNode}"
-                      DoubleTapped="OnStreamDoubleTapped">
-              <TreeView.ContextMenu>
-                <ContextMenu>
-                  <MenuItem Header="{Binding Loc[ctx_set_title_artist]}" Click="OnContextSetTitleArtistClick" />
-                  <MenuItem Header="{Binding Loc[ctx_remove_name]}" Click="OnContextRemoveNameClick" />
-                  <Separator />
-                  <MenuItem Header="{Binding Loc[ctx_rename_group]}" Click="OnContextRenameGroupClick" />
-                </ContextMenu>
-              </TreeView.ContextMenu>
-              <TreeView.Styles>
-                <Style Selector="TreeViewItem" x:CompileBindings="False">
-                  <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay, FallbackValue=False}" />
-                </Style>
-              </TreeView.Styles>
-              <TreeView.DataTemplates>
-                <TreeDataTemplate DataType="vm:StreamGroupNode" ItemsSource="{Binding Children}">
-                  <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,2">
-                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" />
-                    <Border Background="{DynamicResource VcElevatedBrush}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                      <TextBlock Text="{Binding CountText}" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
-                    </Border>
-                  </StackPanel>
-                </TreeDataTemplate>
-                <DataTemplate DataType="vm:StreamRowItem">
-                  <Grid ColumnDefinitions="2.2*,1.3*,94,64,62,74,82" Margin="0,1">
-                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Text="{Binding Artist}" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding StreamIdHex}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="3" Text="{Binding CodecBadge}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="4" Text="{Binding ChannelsLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Consolas,Monospace" FontSize="12" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="6" Text="{Binding SizeText}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                  </Grid>
-                </DataTemplate>
-              </TreeView.DataTemplates>
-            </TreeView>
-
-            <!-- Stream info drawer (plan section 6): waveform with markers + loop region, stream
-                 fields, marker table, chunk map and the raw 0xB2/0x5C payloads. -->
-            <Expander DockPanel.Dock="Bottom" IsExpanded="{Binding IsInfoDrawerOpen, Mode=TwoWay}"
-                      Header="{Binding Loc[tool_info_drawer]}" Margin="0,10,0,0">
-              <StackPanel Spacing="10">
+            <!-- Stream info: a right drawer, not an expander over the list -->
+            <Border DockPanel.Dock="Right" Width="380" Margin="12,0,0,0" Padding="10"
+                    Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}"
+                    BorderThickness="1" CornerRadius="10" IsVisible="{Binding IsInfoDrawerOpen}">
+              <DockPanel>
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                  <TextBlock Text="{Binding Loc[tool_info_drawer]}" FontSize="14" FontWeight="SemiBold"
+                             Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Content="✕" Command="{Binding ToggleInfoDrawerCommand}" Padding="8,2" />
+                </Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                  <StackPanel Spacing="10">
                 <Canvas x:Name="WaveformCanvas" Height="72" Background="{DynamicResource VcNightBrush}"
                         IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}" />
                 <Grid ColumnDefinitions="Auto,Auto,Auto" HorizontalAlignment="Left"
@@ -307,8 +283,52 @@
                     </ScrollViewer>
                   </DockPanel>
                 </Grid>
-              </StackPanel>
-            </Expander>
+              
+                  </StackPanel>
+                </ScrollViewer>
+              </DockPanel>
+            </Border>
+
+            <TreeView ItemsSource="{Binding StreamTreeNodes}"
+                      SelectedItem="{Binding SelectedStreamNode}"
+                      DoubleTapped="OnStreamDoubleTapped">
+              <TreeView.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="{Binding Loc[ctx_set_title_artist]}" Click="OnContextSetTitleArtistClick" />
+                  <MenuItem Header="{Binding Loc[ctx_remove_name]}" Click="OnContextRemoveNameClick" />
+                  <Separator />
+                  <MenuItem Header="{Binding Loc[ctx_rename_group]}" Click="OnContextRenameGroupClick" />
+                </ContextMenu>
+              </TreeView.ContextMenu>
+              <TreeView.Styles>
+                <Style Selector="TreeViewItem" x:CompileBindings="False">
+                  <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay, FallbackValue=False}" />
+                </Style>
+              </TreeView.Styles>
+              <TreeView.DataTemplates>
+                <TreeDataTemplate DataType="vm:StreamGroupNode" ItemsSource="{Binding Children}">
+                  <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,2">
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" />
+                    <Border Background="{DynamicResource VcElevatedBrush}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding CountText}" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
+                    </Border>
+                  </StackPanel>
+                </TreeDataTemplate>
+                <DataTemplate DataType="vm:StreamRowItem">
+                  <Grid ColumnDefinitions="2.2*,1.3*,94,64,62,74,82" Margin="0,1">
+                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding Artist}" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="{Binding StreamIdHex}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="{Binding CodecBadge}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="{Binding ChannelsLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Consolas,Monospace" FontSize="12" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="6" Text="{Binding SizeText}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+                  </Grid>
+                </DataTemplate>
+              </TreeView.DataTemplates>
+            </TreeView>
+
+
           </DockPanel>
         </Border>
       </TabItem>
