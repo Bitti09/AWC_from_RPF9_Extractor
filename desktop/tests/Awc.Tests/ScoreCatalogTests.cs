@@ -224,6 +224,17 @@ public sealed class ScoreCatalogTests
     }
 
     [Fact]
+    public void MetaFile_RejectsMalformedConfigBlocks()
+    {
+        Assert.Throws<InvalidDataException>(() => new Awc.Core.GameData.MetaFile(new byte[16]));
+
+        var bad = new byte[64];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(8), Awc.Core.GameData.MetaFile.Magic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(4), uint.MaxValue);
+        Assert.Throws<InvalidDataException>(() => new Awc.Core.GameData.MetaFile(bad));
+    }
+
+    [Fact]
     public void LoadCache_ReadsTheMusicModelNextToThePieces()
     {
         string root = Path.Combine(Path.GetTempPath(), $"awc_music_{Guid.NewGuid():N}");

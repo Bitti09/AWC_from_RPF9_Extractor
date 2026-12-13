@@ -40,25 +40,31 @@ public sealed class MetaFile
         }
 
         _data = data;
-        int length = (int)ReadU32(data, 4);
-        int p = 8 + length;
+        long length64 = ReadU32(data, 4);
+        if (length64 < 0 || 8 + length64 > data.Length) throw new InvalidDataException("MetaFile length outside file.");
+        int length = (int)length64;
+        long p64 = 8L + length;
         for (int i = 0; i < 2; i++)
         {
-            if (p + 4 > data.Length) throw new InvalidDataException("MetaFile header truncated.");
-            p += 4 + (int)ReadU32(data, p);
+            if (p64 + 4 > data.Length) throw new InvalidDataException("MetaFile header truncated.");
+            p64 += 4 + ReadU32(data, (int)p64);
         }
 
-        if (p + 4 > data.Length) throw new InvalidDataException("MetaFile index count out of bounds.");
-        int count = (int)ReadU32(data, p);
+        if (p64 + 4 > data.Length) throw new InvalidDataException("MetaFile index count out of bounds.");
+        int p = (int)p64;
+        long count64 = ReadU32(data, p);
         p += 4;
-        if (p + 8L * count > data.Length) throw new InvalidDataException("MetaFile index outside file.");
+        if (count64 < 0 || count64 > (data.Length - p) / 8) throw new InvalidDataException("MetaFile index outside file.");
+        int count = (int)count64;
 
         var entries = new (uint Hash, int Offset)[count];
         var uniqueOffsets = new SortedSet<int> { length };
         for (int k = 0; k < count; k++)
         {
             uint h = ReadU32(data, p + 8 * k);
-            int o = (int)ReadU32(data, p + 8 * k + 4);
+            uint rawOffset = ReadU32(data, p + 8 * k + 4);
+            if (rawOffset > (uint)data.Length) throw new InvalidDataException("MetaFile object offset outside file.");
+            int o = (int)rawOffset;
             entries[k] = (h, o);
             uniqueOffsets.Add(o);
         }
@@ -81,13 +87,16 @@ public sealed class MetaFile
         for (int i = 0; i < 3; i++)
         {
             if (q + 4 > data.Length) throw new InvalidDataException("MetaFile array truncated.");
-            q += 4 + 4 * (int)ReadU32(data, q);
+            long cnt = ReadU32(data, q);
+            if (cnt > (data.Length - q - 4) / 4) throw new InvalidDataException("MetaFile array outside file.");
+            q += 4 + 4 * (int)cnt;
         }
 
         if (q + 4 > data.Length) throw new InvalidDataException("MetaFile ref count out of bounds.");
-        int n = (int)ReadU32(data, q);
+        long n64 = ReadU32(data, q);
         q += 4;
-        if (q + 8L * n > data.Length) throw new InvalidDataException("MetaFile reference table outside file.");
+        if (n64 > (data.Length - q) / 8) throw new InvalidDataException("MetaFile reference table outside file.");
+        int n = (int)n64;
 
         _refs = new uint[n];
         for (int k = 0; k < n; k++)

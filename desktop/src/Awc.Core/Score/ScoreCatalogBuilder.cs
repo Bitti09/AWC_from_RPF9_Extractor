@@ -169,8 +169,15 @@ public static partial class ScoreCatalogBuilder
             var metas = new List<MetaFile>();
             foreach (var data in MetaFile.ReadConfigFiles(path))
             {
-                try { metas.Add(new MetaFile(data)); }
-                catch (InvalidDataException) { /* not a metadata file */ }
+                try
+                {
+                    metas.Add(new MetaFile(data));
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // a coalesced config block can be malformed; the other files are still good
+                    System.Diagnostics.Trace.WriteLine($"[ScoreCatalogBuilder.Config] skipped a config block: {e.Message}");
+                }
             }
 
             int best = 0;
