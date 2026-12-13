@@ -95,6 +95,7 @@ class ScoreWindow(tk.Toplevel):
         self.minsec = tk.StringVar(value=str(int(score_min())))
         self.fmt = tk.StringVar(value=tr("score_fmt_opus"))
         self.stems_only = tk.BooleanVar(value=False)
+        self.flat_headroom = tk.BooleanVar(value=False)
         self.branch_var = tk.StringVar()
         self._branch_sub = ""
         self._branch_list = []
@@ -161,6 +162,7 @@ class ScoreWindow(tk.Toplevel):
         self.cmb_fmt.bind("<<ComboboxSelected>>", lambda _e: self._sync_fmt_widgets())
         self.chk_stems = ttk.Checkbutton(act, text=tr("score_chk_stems"), variable=self.stems_only)
         self.chk_stems.pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(act, text=tr("score_chk_flat_headroom"), variable=self.flat_headroom).pack(side="left", padx=(0, 8))
         self.btn_packs = ttk.Button(act, text=tr("score_packs"), command=self.packs)
         self.btn_packs.pack(side="left")
         self.btn_cancel = ttk.Button(act, text=tr("btn_cancel"), command=self.cancel.set, state="disabled")
@@ -815,7 +817,7 @@ class ScoreWindow(tk.Toplevel):
                 os.makedirs(spare, exist_ok=True)
                 folder = self.preview = spare
             out = os.path.join(folder, piece["id"] + ".opus")
-            sec = score.render(path, piece, out, ffmpeg, cancel=self.cancel.is_set)
+            sec = score.render(path, piece, out, ffmpeg, cancel=self.cancel.is_set, flat_headroom=self.flat_headroom.get())
             self.q.put(("mixed", piece, out, sec))
         self._work(job)
 
@@ -965,7 +967,7 @@ class ScoreWindow(tk.Toplevel):
                     def one_copy(item):
                         p, dst, tags = item
                         if not self.cancel.is_set():
-                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt, check_space=False)
+                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt, check_space=False, flat_headroom=self.flat_headroom.get())
                     with ThreadPoolExecutor(max_workers=min(workers, len(todo_copy))) as pool:
                         futures = [pool.submit(one_copy, x) for x in todo_copy]
                         try:
@@ -1022,19 +1024,19 @@ class ScoreWindow(tk.Toplevel):
                         if os.path.isfile(lof):
                             kept[0] += 1
                         else:
-                            score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set)
+                            score.export_audacity(path, p, dst_dir, ffmpeg, cancel=self.cancel.is_set, flat_headroom=self.flat_headroom.get())
                     elif as_stems:
                         dst_dir = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]))
                         if os.path.isdir(dst_dir) and any(f.lower().endswith("." + fmt) for f in os.listdir(dst_dir)):
                             kept[0] += 1
                         else:
-                            score.export_stems(path, p, dst_dir, fmt=fmt, ffmpeg=ffmpeg, cancel=self.cancel.is_set, tags=tags)
+                            score.export_stems(path, p, dst_dir, fmt=fmt, ffmpeg=ffmpeg, cancel=self.cancel.is_set, tags=tags, flat_headroom=self.flat_headroom.get())
                     else:
                         dst = os.path.join(out, safe(group_name(p["group"])), safe(p["sub"]), safe(p["title"]) + "." + fmt)
                         if os.path.isfile(dst):
                             kept[0] += 1
                         else:
-                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt)
+                            score.render(path, p, dst, ffmpeg, cancel=self.cancel.is_set, tags=tags, fmt=fmt, flat_headroom=self.flat_headroom.get())
                     done[0] += 1
                     self.q.put(("count", done[0], len(pieces)))
                 with ThreadPoolExecutor(max_workers=score.worker_count()) as pool:

@@ -41,7 +41,7 @@ import awc_core as core
 import awc_gamedata as gamedata
 from awc_names import STREAM_ID_MASK
 
-VERSION = 10                                 # of the cached catalog
+VERSION = 13                                 # of the cached catalog (shared with the .NET tool)
 RATE = 48000
 FRAME = 4                                    # bytes of a decoded stereo frame (16 bit)
 BANK_FLAGS = (0xFF21, 0xFF61)
@@ -205,6 +205,24 @@ def parse_sections(cfg):
                 count = min(struct.unpack_from("<H", lst, 6)[0], (len(lst) - 8) // 68)
                 names[h] = {_u32(lst, 72 + 68 * k): lst[8 + 68 * k:72 + 68 * k].split(b"\0")[0].decode("latin-1")
                             for k in range(count)}
+    # The stems' bus levels (SparkIV's MusicStem): parent ref at +72, own volume in dB (f32) at +76.
+    stem_nodes = {}
+    for h in m.index:
+        d = m.get(h)
+        if len(d) >= 80 and d[0] == T_STEM:
+            db = _f32(d, 76)
+            if not math.isfinite(db) or abs(db) > 24.0:
+                db = 0.0
+            stem_nodes[h] = (db, m.hash_at(_u32(d, 72)))
+
+    def stem_db(h):
+        total, cur, seen = 0.0, h, set()
+        while cur is not None and cur in stem_nodes and cur not in seen:
+            seen.add(cur)
+            db, cur = stem_nodes[cur]
+            total += db
+        return max(-24.0, min(12.0, total))
+
     out = {}
     for h in m.index:
         d = m.get(h)
@@ -214,24 +232,29 @@ def parse_sections(cfg):
         name = names.get(project, {}).get(number)
         if not name or not 20.0 <= bpm <= 400.0 or 40 + 12 * count > len(d):
             continue
+        beats_per_bar = _u32(d, 16)
+        beats_per_bar = beats_per_bar if 1 <= beats_per_bar <= 16 else 4
         clips, listed = [], []
         for k in range(count):
-            stem = cfg.obj(_u32(d, 40 + 12 * k), T_STEM)
+            stem_ref = _u32(d, 40 + 12 * k)
+            stem = cfg.obj(stem_ref, T_STEM)
             if not stem:
                 continue
             layer = stem[5:69].split(b"\0")[0].decode("latin-1")
             listed.append(layer)                                 # listed without a clip: the layer stops here
+            gain = stem_db(stem_ref)
             fade = cfg.obj(_u32(d, 44 + 12 * k), T_FADE)
             fade_out = _u32(fade, 40) if fade and len(fade) >= 52 and _u32(fade, 40) < 60000 else 0
             fade_in = _u32(fade, 48) if fade and len(fade) >= 52 and _u32(fade, 48) < 60000 else 0
             for begin, wave, loop, until in _clip_chain(cfg, _u32(d, 48 + 12 * k)):
                 clips.append({"stem": layer, "wave": wave, "loop": loop, "from": begin, "until": until,
-                              "fade_in": fade_in, "fade_out": fade_out})
+                              "fade_in": fade_in, "fade_out": fade_out, "gain": gain})
         follow = None
         f = cfg.obj(_u32(d, 20), T_FOLLOW)
         if f and len(f) >= 28 and _u32(f, 12) >= 1 and 0 < _f32(f, 8) <= 100000:
             follow = (_f32(f, 8), _u32(f, 16))                   # beats, the section that comes next
-        out[h] = {"name": name, "project": project, "bpm": bpm, "follow": follow, "clips": clips, "listed": listed}
+        out[h] = {"name": name, "project": project, "bpm": bpm, "bb": beats_per_bar, "follow": follow,
+                  "clips": clips, "listed": listed}
     return out
 
 
@@ -298,7 +321,10 @@ def find_banks(path, wanted, progress=None, cancel=None):
                                     _u32(form, 0), struct.unpack_from("<H", form, 8)[0],
                                     struct.unpack_from("<h", form, 10)[0], form[28], form[29])
                                 if codec == 0x0B and rate == RATE and channels in (1, 2):
-                                    streams.append((sid, at + data[0], data[1], samples // channels, channels, stream_idx, at, headroom))
+                                    frames = samples // channels
+                                    loop_raw = struct.unpack_from("<i", form, 4)[0]
+                                    loop = loop_raw // channels if 0 <= loop_raw < samples and frames > 0 else -1
+                                    streams.append((sid, at + data[0], data[1], frames, channels, stream_idx, at, headroom, loop))
                             if streams:
                                 out.append((at, streams))
                 i = buf.find(b"ADAT", i + 1)
@@ -389,8 +415,10 @@ def _adopt(sections, open_world, found):
 def _section_data(sec, places):
     """The section with its audio as a part of a piece, or None if none of it is there.
 
-    A clip entry is [data position, data size, frames, channels, loop, layer, from second, until second (0: open)]."""
+    A clip entry is [data position, data size, frames, channels, loop, layer, from second, until second (0: open),
+    fade in, fade out, stream id, stream number, bank position, bank hash, headroom, stem gain, loop start]."""
     beat = 60.0 / sec["bpm"]
+    bar = beat * max(1, sec.get("bb", 4))
     clips = []
     for c in sec["clips"]:
         src = places.get(c["wave"])
@@ -398,12 +426,15 @@ def _section_data(sec, places):
             clips.append([src[0], src[1], src[2], src[3], int(c["loop"]), c["stem"], round(c["from"] * beat, 4),
                           round(c["until"] * beat, 4) if c["until"] else 0,
                           c.get("fade_in", 0), c.get("fade_out", 0),
-                          src[4], src[5], src[6], c["wave"][0], src[7]])
+                          src[4], src[5], src[6], c["wave"][0], src[7],
+                          round(10 ** (c.get("gain", 0.0) / 20.0), 5), src[8]])
     if sec["follow"]:
         seconds = sec["follow"][0] * beat
         clips = [c for c in clips if c[6] < seconds]
     elif clips:
-        seconds = max(min(c[6] + c[2] / float(RATE), c[7] or 1e9) for c in clips)
+        natural = max(min(c[6] + c[2] / float(RATE), c[7] or 1e9) for c in clips)
+        ends_in_loop = any(c[4] and c[6] < natural for c in clips)
+        seconds = math.ceil(natural / bar - 1e-9) * bar if ends_in_loop and 0 < bar <= 8.0 else natural
     if not clips:
         return None
     return {"sec": round(seconds, 4), "clips": clips, "listed": sorted(set(sec["listed"]))}
@@ -969,14 +1000,29 @@ def _decode_sources(path, piece, work, ffmpeg, cancel=None):
                     f.cancel()
                 raise
 
+    run_ins = {}
+
     @functools.lru_cache(maxsize=48)                         # some pieces use hundreds of recordings
     def audio(position):
         i, _size, frames, _hr = sources[position]
         with open(os.path.join(work, "w%d.pcm" % i), "rb") as fh:
-            data = fh.read(FRAME * frames)                   # the exact length: the packets cover a little more
-        return data + bytes(FRAME * frames - len(data))
+            data = fh.read()                                 # the decode carries the run-in in front
+        if len(data) < FRAME * frames:
+            data = data + bytes(FRAME * frames - len(data))
+        extra = len(data) // FRAME - frames
+        if extra >= 1920:
+            # SparkIV: the track is the last `frames`; the run-in's last 20 ms stay for the loop joint
+            run_ins[position] = data[(extra - 960) * FRAME:extra * FRAME]
+            data = data[extra * FRAME:]
+        else:
+            data = data[:FRAME * frames]
+        return data
 
-    return sources, audio
+    def run_in(position):
+        audio(position)
+        return run_ins.get(position)
+
+    return sources, audio, run_in
 
 
 def predecode_clips(path, pieces, pcm_dir, ffmpeg, cancel=None):
@@ -1035,33 +1081,136 @@ def predecode_clips(path, pieces, pcm_dir, ffmpeg, cancel=None):
 
 
 def _pcm_loader(pcm_dir, frames_by_pos):
+    run_ins = {}
+
     @functools.lru_cache(maxsize=64)
     def audio(position):
         frames = frames_by_pos[position]
         with open(os.path.join(pcm_dir, "c_%d.pcm" % position), "rb") as fh:
-            data = fh.read(FRAME * frames)
-        return data + bytes(FRAME * frames - len(data))
-    return audio
+            data = fh.read()
+        if len(data) < FRAME * frames:
+            data = data + bytes(FRAME * frames - len(data))
+        extra = len(data) // FRAME - frames
+        if extra >= 1920:
+            run_ins[position] = data[(extra - 960) * FRAME:extra * FRAME]
+            data = data[extra * FRAME:]
+        else:
+            data = data[:FRAME * frames]
+        return data
+
+    def run_in(position):
+        audio(position)
+        return run_ins.get(position)
+
+    return audio, run_in
 
 
-def _clip_pcm(data, length, is_loop, fade_in_ms=0):
-    """Trim or loop-tile `data` to `length` frames, applying a 5 ms de-click fade only when cut mid-waveform."""
-    want, one = FRAME * length, len(data)
-    if is_loop:                                              # repeat the loop as often as it takes
-        cut = min(want % one, one - want % one) > FRAME * 480        # in the middle (not just rounding)
-        data = (data * (want // one + 1))[:want]
+def _apply_gain(data, gain):
+    """Scale 16-bit stereo PCM by a linear gain, clamped to the sample range."""
+    if not gain or abs(gain - 1.0) < 1e-4:
+        return data
+    a = array.array("h")
+    a.frombytes(data)
+    for i in range(len(a)):
+        v = int(a[i] * gain)
+        a[i] = -32768 if v < -32768 else (32767 if v > 32767 else v)
+    return a.tobytes()
+
+
+def _loop_fades(data, raw, src_frames, loop_start, run_in):
+    """Fade every loop's last 10 ms into the run-in (whole track) or the 10 ms before the loop start."""
+    if src_frames <= 960:
+        return data
+    if 0 < loop_start < src_frames and loop_start >= 480:
+        target = array.array("h")
+        target.frombytes(raw[(loop_start - 480) * FRAME:loop_start * FRAME])
+        linear = False
+    elif loop_start <= 0 and run_in and len(run_in) >= 960 * FRAME:
+        target = array.array("h")
+        target.frombytes(run_in[-960 * FRAME:])
+        linear = True
+    else:
+        return data
+    a = array.array("h")
+    a.frombytes(data)
+    n = len(a) // 2
+    cycle = (src_frames - loop_start) if 0 < loop_start < src_frames else src_frames
+    boundary = src_frames
+    while boundary <= n and cycle > 0:
+        begin = boundary - 480
+        if begin >= 0:
+            for i in range(480):
+                t = (i + 0.5) / 480.0
+                keep = (1.0 - t) if linear else math.cos(t * math.pi / 2)
+                take = t if linear else math.sin(t * math.pi / 2)
+                j = 2 * (begin + i)
+                a[j] = int(a[j] * keep + target[2 * i] * take)
+                a[j + 1] = int(a[j + 1] * keep + target[2 * i + 1] * take)
+        boundary += cycle
+    return a.tobytes()
+
+
+def _clip_pcm(data, length, is_loop, fade_in_ms=0, loop_start=0, run_in=None):
+    """Trim or loop-tile `data` to `length` frames (an intro once, then from the AWC loop start), fading each
+    loop's last 10 ms into the run-in (whole track) or into the 10 ms before the loop start, as SparkIV."""
+    raw = data
+    want, one = FRAME * length, len(raw)
+    src_frames = one // FRAME
+    if one < FRAME:
+        return raw
+    if is_loop and 0 < loop_start < src_frames:
+        cycle = (src_frames - loop_start) * FRAME
+        out = bytearray(raw[:min(want, one)])
+        need = want - len(out)
+        if need > 0 and cycle > 0:
+            tail = raw[loop_start * FRAME:]
+            out += (tail * (need // cycle + 1))[:need]
+        cut = min(want % cycle, cycle - want % cycle) > FRAME * 480 if cycle else False
+        data = bytes(out)
+    elif is_loop:
+        cut = min(want % one, one - want % one) > FRAME * 480
+        data = (raw * (want // one + 1))[:want]
     else:
         cut = one - want > FRAME * 480
-        data = data[:want]
+        data = raw[:want]
+
     total_frames = len(data) // FRAME
     if fade_in_ms > 0 and total_frames > 0:
         data = _fade_in(data, min(int(fade_in_ms * RATE / 1000), total_frames // 2))
+    if is_loop:
+        data = _loop_fades(data, raw, src_frames, loop_start if 0 <= loop_start < src_frames else 0, run_in)
     if cut:
         data = _fade_out(data)
     return data
 
 
-def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE, fmt="opus", pcm_dir=None, check_space=True):
+def _clip_entry(raw_pcm, length, c, run_in, flat_headroom=False):
+    """The clip's audio for a part: loop start and run-in, then the stem's mix gain (or SparkIV's flat -6 dB)."""
+    loop_start = c[16] if len(c) >= 17 else 0
+    data = _clip_pcm(raw_pcm, length, c[4], c[8] if len(c) >= 10 else 0, loop_start, run_in(c[0]))
+    gain = 0.501187 if flat_headroom else (c[15] if len(c) >= 16 else 1.0)
+    return _apply_gain(data, gain)
+
+
+def _fade_lane_tail(fh, frames):
+    """Fade the last `frames` frames of an open lane file to silence (a section change)."""
+    n = min(frames, 480)
+    end = fh.tell()
+    if n <= 0 or end < FRAME * n:
+        return
+    fh.seek(end - FRAME * n)
+    tail = array.array("h")
+    tail.frombytes(fh.read(FRAME * n))
+    for i in range(n):
+        g = (n - i) / float(n)
+        tail[2 * i] = int(tail[2 * i] * g)
+        tail[2 * i + 1] = int(tail[2 * i + 1] * g)
+    fh.seek(end - FRAME * n)
+    fh.write(tail.tobytes())
+    fh.seek(end)
+
+
+def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE, fmt="opus", pcm_dir=None, check_space=True, flat_headroom=False):
     """Mix the piece into `out` in the requested format ('opus', 'flac', 'wav', 'mp3'). Returns its length in seconds
     (silence at its end is left out, so it can be shorter than piece["sec"])."""
     ffmpeg = ffmpeg or find_ffmpeg()
@@ -1078,9 +1227,9 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
             for part in piece["parts"]:
                 for c in part["clips"]:
                     frames_by_pos.setdefault(c[0], c[2])
-            audio = _pcm_loader(pcm_dir, frames_by_pos)
+            audio, run_in = _pcm_loader(pcm_dir, frames_by_pos)
         else:
-            _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+            _sources, audio, run_in = _decode_sources(path, piece, work, ffmpeg, cancel)
         placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
                          timeline(piece["parts"])[0]), key=lambda x: x[0])
         ends, lane_of = [], []                                   # clips that do not overlap share one lane
@@ -1092,13 +1241,13 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
             lane_of.append(k)
         if check_space:
             _need_space(work, FRAME * sum(ends))
-        lanes = [[0, open(os.path.join(work, "l%d.pcm" % k), "wb"), 0] for k in range(len(ends))]
-        stem_last_end = {}
+        lanes = [[0, open(os.path.join(work, "l%d.pcm" % k), "w+b"), 0] for k in range(len(ends))]
+        stem_last_end, stem_last_pos = {}, {}
         try:
             for (first, length, c), k in zip(placed, lane_of):
                 _cancelled(cancel)
                 raw_pcm = audio(c[0])
-                data = _clip_pcm(raw_pcm, length, c[4], c[8] if len(c) >= 10 else 0)
+                data = _clip_entry(raw_pcm, length, c, run_in, flat_headroom)
                 raw_hr = c[14] if len(c) >= 15 else 0
                 hr = raw_hr - 65536 if raw_hr >= 32768 else raw_hr
                 peak, peak_db = _pcm_peak_dbfs(data)
@@ -1115,6 +1264,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                         flags.append("MID_LOOP_CUT(%.2fs/%.2fs)" % (length / float(RATE), (one // FRAME) / float(RATE)))
                     elif not c[4] and one - want > FRAME * 480:
                         flags.append("ONESHOT_CUT_EARLY(%.2fs/%.2fs)" % (length / float(RATE), (one // FRAME) / float(RATE)))
+                prev_end, prev_pos = stem_last_end.get(c[5]), stem_last_pos.get(c[5])
                 if c[5] in stem_last_end and first < stem_last_end[c[5]] - 480:
                     flags.append("STEM_OVERLAP(%.2fs)" % ((stem_last_end[c[5]] - first) / float(RATE)))
                 stem_last_end[c[5]] = max(stem_last_end.get(c[5], 0), first + len(data) // FRAME)
@@ -1124,6 +1274,8 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                        c[4], c[10] if len(c) >= 11 else 0, hr, -hr / 100.0, peak_db,
                        ("  [" + ",".join(flags) + "]") if flags else ""))
                 lane = lanes[k]
+                if prev_end == first and prev_pos is not None and prev_pos != c[0]:
+                    _fade_lane_tail(lane[1], 480)
                 gap = first - lane[0]
                 while gap > 0:
                     step = min(gap, RATE)
@@ -1131,6 +1283,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
                     gap -= step
                 lane[1].write(data)
                 lane[0] = first + len(data) // FRAME
+                stem_last_pos[c[5]] = c[0]
                 tail_sound = _last_sound_pcm(data)
                 if tail_sound:
                     lane[2] = max(lane[2], first + tail_sound)
@@ -1150,7 +1303,7 @@ def render(path, piece, out, ffmpeg=None, cancel=None, tags=None, bitrate=BITRAT
         mix = [ffmpeg, "-v", "info", "-hide_banner", "-nostats", "-y", "-threads", "1"]
         for i in range(len(lanes)):
             mix += ["-f", "s16le", "-ar", str(RATE), "-ac", "2", "-i", os.path.join(work, "l%d.pcm" % i)]
-        chain = "volume=-3dB,volumedetect,alimiter=limit=0.95:level=disabled"  # headroom: -0.45 dBFS safety ceiling for Opus overshoot
+        chain = "volumedetect,alimiter=limit=0.95:level=disabled"  # stems carry their mix gain; -0.45 dBFS safety ceiling
         if len(lanes) > 1:
             chain = "".join("[%d:a]" % i for i in range(len(lanes))) + "amix=inputs=%d:normalize=0:duration=longest," % len(lanes) + chain
         mix += ["-filter_threads", "1", "-filter_complex_threads", "1", "-filter_complex", chain,
@@ -1184,7 +1337,7 @@ def _render_worker(args):
     return piece["id"], out, sec
 
 
-def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE):
+def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tags=None, bitrate=BITRATE, flat_headroom=False):
     """Export individual instrument layers (stems) of `piece` into `out_dir` in `fmt` ('opus', 'flac', 'wav', 'mp3').
     Interactive pieces align every stem from t=0 so all layers stay in sync. Returns list of written file paths."""
     ffmpeg = ffmpeg or find_ffmpeg()
@@ -1224,7 +1377,7 @@ def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tag
                          + codec_args + extra + ["-f", container, dst], cancel)
                 written.append(fname)
         else:
-            _sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+            _sources, audio, run_in = _decode_sources(path, piece, work, ffmpeg, cancel)
             placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
                              timeline(piece["parts"])[0]), key=lambda x: x[0])
             stem_lanes, stem_end = [], []
@@ -1251,7 +1404,8 @@ def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tag
                 fname = "%02d_%s%s.%s" % (track_idx, _safe_stem(stem), suffix, ext)
                 pcm_path = os.path.join(work, "s%d.pcm" % track_idx)
                 cursor = 0
-                with open(pcm_path, "wb") as pf:
+                prev_pos = None
+                with open(pcm_path, "w+b") as pf:
                     for first, length, c in clips:
                         _cancelled(cancel)
                         gap = first - cursor
@@ -1259,9 +1413,12 @@ def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tag
                             step = min(gap, RATE)
                             pf.write(_ZERO_SEC[:FRAME * step])
                             gap -= step
-                        data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
+                        if cursor == first and prev_pos is not None and prev_pos != c[0]:
+                            _fade_lane_tail(pf, 480)
+                        data = _clip_entry(audio(c[0]), length, c, run_in, flat_headroom)
                         pf.write(data)
                         cursor = first + len(data) // FRAME
+                        prev_pos = c[0]
                         ts = _last_sound_pcm(data)
                         if ts:
                             max_sound = max(max_sound, first + ts)
@@ -1303,7 +1460,7 @@ def export_stems(path, piece, out_dir, fmt="opus", ffmpeg=None, cancel=None, tag
         shutil.rmtree(work, ignore_errors=True)
 
 
-def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
+def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None, flat_headroom=False):
     """Export `piece` as an Audacity .lof project folder:
     - assembled stem WAVs with exact timings + `<title>.lof` (offset per stem)
     - `raw/` subfolder containing the untouched decoded original stem/clip WAVs
@@ -1348,7 +1505,7 @@ def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
                     shutil.copy2(wav_path, raw_dst)
                 lof_lines.append('file "%s" offset 0.000000' % fname)
         else:
-            sources, audio = _decode_sources(path, piece, work, ffmpeg, cancel)
+            sources, audio, run_in = _decode_sources(path, piece, work, ffmpeg, cancel)
             placed = sorted(((int(round(begin * RATE)), int(round(length * RATE)), c) for begin, length, c in
                              timeline(piece["parts"])[0]), key=lambda x: x[0])
 
@@ -1415,7 +1572,7 @@ def export_audacity(path, piece, out_dir, ffmpeg=None, cancel=None):
                             step = min(gap, RATE)
                             wf.writeframes(_ZERO_SEC[:FRAME * step])
                             gap -= step
-                        data = _clip_pcm(audio(c[0]), length, c[4], c[8] if len(c) >= 10 else 0)
+                        data = _clip_entry(audio(c[0]), length, c, run_in, flat_headroom)
                         wf.writeframes(data)
                         cursor = first + len(data) // FRAME
                 lof_lines.append('file "%s" offset %.6f' % (fname, start_frame / float(RATE)))
