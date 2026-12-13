@@ -1,4 +1,6 @@
 using Awc.Audio;
+using Awc.Core.GameData;
+using Awc.Core.Hashing;
 using Awc.Core.Json;
 using Awc.Core.Score;
 using Awc.Core.Storage;
@@ -221,6 +223,38 @@ public sealed class ScoreCatalogTests
         Assert.Equal(12.0, merged[1].Begin);
         Assert.Equal(2.0, merged[1].Length); // the loop fills its section
         Assert.Equal(14.0, total);
+    }
+
+    [Fact]
+    public void OpenViStrings_ImportsAudioNamesAndResolvesStreamIds()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"awc_openvi_{Guid.NewGuid():N}");
+        string next = Path.Combine(root, "AWC-Tool-next");
+        string legacy = Path.Combine(root, "AWC-Tool");
+        try
+        {
+            Directory.CreateDirectory(root);
+            string audio = Path.Combine(root, "audio.txt");
+            File.WriteAllText(audio,
+                "# GTA6-StringsDatabase by OpenVI-CE | file names | audio\n" +
+                "0748_drunk_male_white_all_01.awc\n");
+
+            var paths = new AppPaths(next, legacy);
+            int count = OpenViStrings.Import(audio, paths);
+            Assert.True(count >= 2);
+            Assert.True(File.Exists(paths.OpenViNamesFile));
+
+            uint id = Joaat.Hash("0748_drunk_male_white_all_01");
+            Assert.Equal("0748_drunk_male_white_all_01", OpenViStrings.Resolve(id));
+
+            OpenViStrings.Load(paths);
+            Assert.Equal("0748_drunk_male_white_all_01", OpenViStrings.Resolve(id));
+        }
+        finally
+        {
+            OpenViStrings.Load(new AppPaths(Path.Combine(root, "none"), Path.Combine(root, "none2")));
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

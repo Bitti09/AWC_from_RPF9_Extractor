@@ -20,6 +20,7 @@ public sealed class AppPaths
     public string StationsFile => Path.Combine(NamesDir, "stations.json");
     public string GroupNamesFile => Path.Combine(NamesDir, "groups.json");
     public string AdvertNamesFile => Path.Combine(NamesDir, "adverts.json");
+    public string OpenViNamesFile => Path.Combine(NamesDir, "openvi-ce.json");
 
     public string CacheDir => Path.Combine(NextRoot, "cache");
     public string ScansCacheDir => Path.Combine(CacheDir, "scans");

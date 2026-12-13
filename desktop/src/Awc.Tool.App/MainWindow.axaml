@@ -27,6 +27,8 @@
               <Flyout Placement="BottomEdgeAlignedLeft">
                 <StackPanel Spacing="6" Width="240" Margin="4">
                   <Button Content="{Binding Loc[btn_names_game]}" Command="{Binding ReadNamesFromGameFilesCommand}" HorizontalAlignment="Stretch" />
+                  <Button Content="OpenVI-CE names…" Click="OnImportOpenViNamesClick" HorizontalAlignment="Stretch"
+                          ToolTip.Tip="Rename streams from your local copy of OpenVI-CE/GTA6-StringsDatabase (GTA6/ArchiveItems/audio.txt). Data stays in your AppData; credit: OpenVI-CE." />
                   <Button Content="{Binding Loc[btn_names_credits]}" Click="OnImportCreditsClick" HorizontalAlignment="Stretch" />
                   <Button Content="{Binding Loc[btn_names_import]}" Click="OnImportNamesClick" HorizontalAlignment="Stretch" />
                   <Button Content="{Binding Loc[btn_names_export]}" Click="OnExportStreamNamesClick" HorizontalAlignment="Stretch" />

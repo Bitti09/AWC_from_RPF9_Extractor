@@ -8,6 +8,7 @@ using Awc.Core.Localization;
 using Awc.Core.Metadata;
 using Awc.Core.Mission;
 using Awc.Core.Rpf;
+using Awc.Core.GameData;
 using Awc.Core.Score;
 using Awc.Core.Storage;
 using Awc.Core.Textures;
@@ -448,6 +449,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         _settings = NextJson.LoadOrDefault(_paths.ToolSettingsFile, () => new ToolSettingsDto());
         _nameStore = new NameStore(_paths.TrackNamesFile);
+        OpenViStrings.Load(_paths);
 
         _selectedLanguage = _settings.Language;
         I18n.CurrentLanguage = _settings.Language;
@@ -1061,9 +1063,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             ? idxInfo.Station
                             : (!string.IsNullOrWhiteSpace(rec?.Station) ? rec.Station : "Unassigned");
 
+                        string? openVi = OpenViStrings.Resolve(st.Id);
                         string title = !string.IsNullOrWhiteSpace(idxInfo.Title) ? idxInfo.Title
                             : !string.IsNullOrWhiteSpace(rec?.Title) ? rec.Title
                             : !string.IsNullOrWhiteSpace(adName) ? adName
+                            : !string.IsNullOrWhiteSpace(openVi) ? openVi
                             : $"{Path.GetFileNameWithoutExtension(target)}_{st.Index}_{sidHex}";
                         string artist = !string.IsNullOrWhiteSpace(idxInfo.Artist) ? idxInfo.Artist
                             : (rec?.Artist ?? string.Empty);
@@ -1071,7 +1075,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             || !string.IsNullOrWhiteSpace(idxInfo.Artist)
                             || !string.IsNullOrWhiteSpace(rec?.Title)
                             || !string.IsNullOrWhiteSpace(rec?.Artist)
-                            || !string.IsNullOrWhiteSpace(adName);
+                            || !string.IsNullOrWhiteSpace(adName)
+                            || !string.IsNullOrWhiteSpace(openVi);
 
                         long itemLen = item.Length ?? 0;
                         var cueList = new List<(double, int, uint)>();
@@ -1716,6 +1721,47 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         {
             CrashLogger.LogError("ScanScoreArchiveAsync", ex);
             StatusText = $"Score scan error: {ex.Message}";
+        }
+        finally
+        {
+            EndWork();
+        }
+    }
+
+    /// <summary>
+    /// Imports the user's copy of OpenVI-CE's GTA6-StringsDatabase (GTA6/ArchiveItems/audio.txt) and renames the
+    /// streams the game config did not name. The data stays in the user's AppData; credit stays in the cache and UI.
+    /// </summary>
+    public async Task ImportOpenViNamesAsync(string path)
+    {
+        if (IsBusy) return;
+        BeginWork("Reading OpenVI-CE names…");
+        try
+        {
+            int count = await Task.Run(() => OpenViStrings.Import(path, _paths));
+            int renamed = 0;
+            foreach (var s in _allStreams)
+            {
+                string? name = OpenViStrings.Resolve(s.StreamId);
+                if (name is null) continue;
+                // only replace the synthesized "<file>_<index>_<sid>" title, never a user/credits/game name
+                if (s.Title.EndsWith($"_{s.StreamIndex}_{s.StreamIdHex}", StringComparison.Ordinal))
+                {
+                    s.Title = name;
+                    renamed++;
+                }
+            }
+
+            RefreshFilteredStreams();
+            StatusText = count == 0
+                ? "No audio.txt found in that folder. Pick the GTA6/ArchiveItems folder of the OpenVI-CE database."
+                : $"Imported {count:N0} OpenVI-CE names; {renamed:N0} stream(s) renamed. Credit: {OpenViStrings.Credit}.";
+            CrashLogger.LogInfo($"OpenVI-CE names: {count} imported, {renamed} streams renamed. Source {OpenViStrings.SourceUrl}");
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.LogError("ImportOpenViNamesAsync", ex);
+            StatusText = $"OpenVI-CE import failed: {ex.Message}";
         }
         finally
         {

@@ -375,6 +375,16 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnImportOpenViNamesClick(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await StorageDialogService.PickFolderAsync(this,
+            "Pick the OpenVI-CE GTA6-StringsDatabase folder (it contains GTA6/ArchiveItems/audio.txt)");
+        if (!string.IsNullOrEmpty(folder))
+        {
+            await ViewModel.ImportOpenViNamesAsync(folder);
+        }
+    }
+
     private async void OnOpenScoreLiveClick(object? sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedScorePiece is not { } piece)
