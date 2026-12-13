@@ -13,14 +13,16 @@ using Awc.Core.Storage;
 namespace Awc.Core.Score;
 
 /// <summary>
-/// Builds the interactive score catalog from <c>audio.rpf</c>: exact 1:1 port of
+/// Builds the interactive score catalog from <c>audio.rpf</c>: a 1:1 port of
 /// <c>extractor/awc_score.py</c> (<c>_Config</c>, <c>parse_sections</c>, <c>find_banks</c>, <c>locate</c>,
 /// <c>pretty</c>/<c>classify</c>, <c>timeline</c>, <c>build_pieces</c>, <c>place_pieces</c>, <c>menu_pieces</c>,
-/// <c>piece_streams</c>, <c>load</c>). Output is the Python <c>score.json</c> cache format.
+/// <c>piece_streams</c>, <c>load</c>), extended with SparkIV's reading of the music chunks: the stems' mix levels
+/// (type 105, parent bus +72 / volume dB +76), the sections' metre (+16) and the bar-aligned end of an open section.
+/// Output is the Python <c>score.json</c> cache format plus those fields.
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 10;
+    public const int Version = 12;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -330,13 +332,17 @@ public static partial class ScoreCatalogBuilder
         double From,
         double? Until,
         int FadeIn,
-        int FadeOut);
+        int FadeOut,
+        // The stem bus's own volume plus the volumes above it, in dB (SparkIV MusicStem.TotalDb).
+        float GainDb);
 
     /// <summary>A parsed section dict (Python <c>parse_sections</c> value).</summary>
     public sealed record Section(
         string Name,
         uint Project,
         double Bpm,
+        // The metre from the section object (u32 at +16; 4 in every section SparkIV checked).
+        int BeatsPerBar,
         (double Beats, uint Target)? Follow,
         List<SecClip> Clips,
         List<string> Listed);
@@ -403,6 +409,8 @@ public static partial class ScoreCatalogBuilder
             names[h] = map;
         }
 
+        var stemDb = ParseStemBus(m);
+
         var outp = new Dictionary<uint, Section>();
         foreach (var h in m.Index.Keys)
         {
@@ -412,6 +420,10 @@ public static partial class ScoreCatalogBuilder
             uint number = U32(d, 24);
             uint project = m.HashAt(U32(d, 32)) ?? 0xFFFFFFFF;
             uint count = U32(d, 36);
+            // The section object's metre (u32 at +16). The parser ignored it while every section was 4/4;
+            // the bar grid is needed for a section that ends without a follow action.
+            int bpbRaw = (int)Math.Min(U32(d, 16), 32u);
+            int beatsPerBar = (bpbRaw is >= 1 and <= 16) ? bpbRaw : 4;
             var name = names.TryGetValue(project, out var byNumber) && byNumber.TryGetValue(number, out var nm) ? nm : null;
             if (name is null || bpm < 20.0 || bpm > 400.0 || 40 + 12L * count > d.Length) continue;
 
@@ -419,18 +431,20 @@ public static partial class ScoreCatalogBuilder
             var listed = new List<string>();
             for (int k = 0; k < count; k++)
             {
-                var stem = cfg.Obj(U32(d, 40 + 12 * k), TStem);
+                uint stemRef = U32(d, 40 + 12 * k);
+                var stem = cfg.Obj(stemRef, TStem);
                 if (stem.IsEmpty) continue;
                 var raw = stem.Slice(5, Math.Min(64, stem.Length) - 5);
                 int nul = raw.IndexOf((byte)0);
                 string layer = Encoding.Latin1.GetString(nul >= 0 ? raw[..nul] : raw);
                 listed.Add(layer); // listed without a clip: the layer stops here
+                float gainDb = stemDb.TryGetValue(stemRef, out var db) ? db : 0f;
                 var fade = cfg.Obj(U32(d, 44 + 12 * k), TFade);
                 int fadeOut = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 40) < 60000 ? (int)U32(fade, 40) : 0;
                 int fadeIn = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 48) < 60000 ? (int)U32(fade, 48) : 0;
                 foreach (var (begin, wave, loop, until) in ClipChain(cfg, U32(d, 48 + 12 * k)))
                 {
-                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut));
+                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut, gainDb));
                 }
             }
 
@@ -441,15 +455,62 @@ public static partial class ScoreCatalogBuilder
                 follow = (F32(f, 8), U32(f, 16)); // beats, the section that comes next
             }
 
-            outp[h] = new Section(name, project, bpm, follow, clips, listed);
+            outp[h] = new Section(name, project, bpm, beatsPerBar, follow, clips, listed);
         }
 
         return outp;
     }
 
+    /// <summary>
+    /// The stems' mix levels from the music chunk's type 105 objects (SparkIV's <c>MusicStem</c>):
+    /// the parent bus ref at +72 and the own volume in dB (f32) at +76. A stem's effective level is its own
+    /// volume plus every bus above it (<c>TotalDb</c>). Values outside ±24 dB are ignored as a bad read.
+    /// </summary>
+    /// <returns>stem object hash -> effective dB.</returns>
+    public static Dictionary<uint, float> ParseStemBus(MetaFile m)
+    {
+        var nodes = new Dictionary<uint, (float Db, uint Parent)>();
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.Length < 80 || d[0] != TStem) continue;
+            float db = F32(d, 76);
+            if (!float.IsFinite(db) || Math.Abs(db) > 24f) db = 0f;
+            nodes[h] = (db, m.HashAt(U32(d, 72)) ?? 0u);
+        }
+
+        var totals = new Dictionary<uint, float>(nodes.Count);
+        foreach (var h in nodes.Keys)
+        {
+            float total = 0f;
+            uint cur = h;
+            var seen = new HashSet<uint>();
+            while (cur != 0 && seen.Add(cur) && nodes.TryGetValue(cur, out var node))
+            {
+                total += node.Db;
+                cur = node.Parent;
+            }
+
+            totals[h] = Math.Clamp(total, -24f, 12f);
+        }
+
+        return totals;
+    }
+
+    /// <summary>
+    /// The end of a section that has no follow action, moved up to the next bar boundary: the game switches
+    /// sections on the bar (SparkIV plays them that way; the follow beats are always a bar multiple, so only
+    /// the open end needs the grid). <paramref name="secondsPerBar"/> comes from <c>60 / BPM × beats per bar</c>.
+    /// </summary>
+    public static double RoundUpToBar(double seconds, double secondsPerBar)
+    {
+        if (seconds <= 0 || secondsPerBar <= 0) return seconds;
+        return Math.Ceiling(seconds / secondsPerBar - 1e-9) * secondsPerBar;
+    }
+
     // ------------------------------------------------------------------ awc_score.find_banks / locate
     /// <summary>One located bank stream (Python <c>find_banks</c> stream tuple).</summary>
-    public readonly record struct BankSrc(long Pos, long Size, long Frames, int Channels, uint Sid, int StreamIdx, long BankAt, short Headroom);
+    public readonly record struct BankSrc(long Pos, long Size, long Frames, int Channels, uint Sid, int StreamIdx, long BankAt, short Headroom, long LoopStart);
 
     private static readonly (uint Tag, (long Pos, long Size))?[] NoChunks = [];
 
@@ -562,7 +623,14 @@ public static partial class ScoreCatalogBuilder
                                     int channels = format.Channels is 1 or 2 ? format.Channels : 2;
                                     if (format.Codec == 0x0B && format.SampleRate == Rate)
                                     {
-                                        streams.Add(new BankSrc(at + data.Pos, data.Size, format.SampleCount / (uint)channels, channels, sid, streamIdx, at, format.Headroom));
+                                        long frames = format.SampleCount / (uint)channels;
+                                        // The loop start is the signed i32 at +4 of the 0x76 chunk, in the sample count's
+                                        // unit (all channels): -1 none, 0 whole track, n an intro then from n (SparkIV).
+                                        int loopRaw = unchecked((int)format.LoopPoint);
+                                        long loopStart = loopRaw >= 0 && loopRaw < format.SampleCount && frames > 0
+                                            ? Math.Clamp(loopRaw / channels, 0, frames - 1)
+                                            : -1;
+                                        streams.Add(new BankSrc(at + data.Pos, data.Size, frames, channels, sid, streamIdx, at, format.Headroom, loopStart));
                                     }
                                 }
                             }
@@ -628,7 +696,12 @@ public static partial class ScoreCatalogBuilder
     }
 
     // ------------------------------------------------------------------ awc_score._section_data / timeline
-    /// <summary>A clip entry: [pos, size, frames, ch, loop, stem, from, until, fade_in, fade_out, sid, snum, bank_at, bank_hash, headroom].</summary>
+    /// <summary>
+    /// A clip entry: [pos, size, frames, ch, loop, stem, from, until, fade_in, fade_out, sid, snum, bank_at,
+    /// bank_hash, headroom, stem_gain, loop_start]. <c>stem_gain</c> is the linear gain of the stem's mix level from
+    /// the music chunk (index 15), <c>loop_start</c> the AWC loop point in frames (index 16; -1 none). Python's cache
+    /// ends at headroom, so a missing entry means 1.0 / -1.
+    /// </summary>
     public sealed class ClipEntry
     {
         public long Pos, Size, Frames;
@@ -642,12 +715,15 @@ public static partial class ScoreCatalogBuilder
         public long BankAt;
         public uint BankHash;
         public short Headroom;
+        public float StemGain = 1.0f;
+        /// <summary>The AWC loop start in frames: -1 none, 0 the whole track, n an intro then from n.</summary>
+        public long LoopStart = -1;
 
         public object[] ToList() =>
         [
             Pos, Size, Frames, Channels, Loop ? 1 : 0, Stem, From, UntilValue(Until), FadeIn, FadeOut,
             new PyInt(Sid), Snum is null ? string.Empty : new PyInt(Snum.Value), new PyInt(BankAt),
-            new PyInt(BankHash), Headroom,
+            new PyInt(BankHash), Headroom, StemGain, new PyInt(LoopStart),
         ];
 
         /// <summary>Python <c>round(...) if c["until"] else 0</c>: int 0 when open-ended, float otherwise.</summary>
@@ -657,6 +733,7 @@ public static partial class ScoreCatalogBuilder
     private sealed class PartData
     {
         public double Sec;
+        public int BeatsPerBar = 4;
         public List<ClipEntry> Clips = [];
         public List<string> Listed = [];
     }
@@ -689,18 +766,26 @@ public static partial class ScoreCatalogBuilder
                 BankAt = src.BankAt,
                 BankHash = c.Wave.Bank,
                 Headroom = src.Headroom,
+                StemGain = (float)Math.Round(Math.Pow(10.0, c.GainDb / 20.0), 5),
+                LoopStart = src.LoopStart,
             });
         }
 
         double seconds;
         if (sec.Follow is { } follow)
         {
+            // The follow action counts beats; SparkIV's chains are always whole bars, so the switch is on the bar already.
             seconds = follow.Beats * beat;
             clips = clips.Where(c => c.From < seconds).ToList();
         }
         else if (clips.Count > 0)
         {
-            seconds = clips.Max(c => Math.Min(c.From + c.Frames / (double)Rate, c.Until != 0 ? c.Until : 1e9));
+            double natural = clips.Max(c => Math.Min(c.From + c.Frames / (double)Rate, c.Until != 0 ? c.Until : 1e9));
+            // A section that ends while one of its loops still plays is filled to its last bar, so the music ends
+            // on the bar (as the game's sections do). A section that ends with a one-shot keeps the sound's own end.
+            bool endsInLoop = clips.Any(c => c.Loop && c.From < natural);
+            double bar = beat * Math.Max(1, sec.BeatsPerBar);
+            seconds = endsInLoop && bar > 0 && bar <= 8.0 ? RoundUpToBar(natural, bar) : natural;
         }
         else
         {
@@ -711,6 +796,7 @@ public static partial class ScoreCatalogBuilder
         return new PartData
         {
             Sec = Math.Round(seconds, 4),
+            BeatsPerBar = Math.Max(1, sec.BeatsPerBar),
             Clips = clips,
             Listed = sec.Listed.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList(),
         };
@@ -912,6 +998,7 @@ public static partial class ScoreCatalogBuilder
                 ["parts"] = parts.Select(p => new Dictionary<string, object?>
                 {
                     ["sec"] = p.Sec,
+                    ["bb"] = p.BeatsPerBar,
                     ["clips"] = p.Clips.Select(c => (object)c.ToList()).ToList(),
                     ["listed"] = p.Listed,
                 }).ToList(),

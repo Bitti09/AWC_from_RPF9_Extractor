@@ -127,6 +127,12 @@ public sealed class ToolSettingsDto
     public string ScoreArchivePath { get; set; } = string.Empty;
     public double ScoreMinSeconds { get; set; } = 30.0;
 
+    /// <summary>
+    /// Interactive-score playback: use SparkIV's flat -6 dB per stem instead of the stems' own mix levels from
+    /// the music chunk (the clip's AWC headroom is applied either way).
+    /// </summary>
+    public bool ScoreFlatHeadroom { get; set; }
+
     /// <summary>Apply the AWC headroom (0x48/0x76 centibels) on playback and export (plan section 4).</summary>
     public bool ApplyHeadroom { get; set; } = true;
 

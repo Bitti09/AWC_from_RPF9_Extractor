@@ -25,12 +25,21 @@ public sealed class ScoreClip
     public long? BankAt { get; set; }
     public uint? BankHash { get; set; }
     public short Headroom { get; set; }
+    /// <summary>
+    /// Linear gain of the stem's mix level from the music chunk (SparkIV <c>MusicStem.TotalDb</c> → 10^(dB/20)).
+    /// 1.0 when the catalog has no stem levels (older caches).
+    /// </summary>
+    public float StemGain { get; set; } = 1.0f;
+    /// <summary>The AWC loop start in frames: -1 none, 0 the whole track, n an intro then from n (SparkIV).</summary>
+    public long LoopStart { get; set; } = -1;
 }
 
 public sealed class ScorePart
 {
     public string Name { get; set; } = string.Empty;
     public double DurationSeconds { get; set; }
+    /// <summary>The section's metre (4 in every section SparkIV checked).</summary>
+    public int BeatsPerBar { get; set; } = 4;
     public List<ScoreClip> Clips { get; set; } = [];
 }
 
@@ -169,6 +178,7 @@ public static class ScoreEngine
                             var part = new ScorePart
                             {
                                 DurationSeconds = GetDouble(partEl, "sec"),
+                                BeatsPerBar = Math.Clamp((int)GetDouble(partEl, "bb", 4), 1, 32),
                             };
                             if (partEl.TryGetProperty("clips", out var clipsEl) && clipsEl.ValueKind == JsonValueKind.Array)
                             {
@@ -192,6 +202,10 @@ public static class ScoreEngine
                                     int hrRaw = clipEl.GetArrayLength() > 14 && clipEl[14].ValueKind == JsonValueKind.Number ? clipEl[14].GetInt32() : 0;
                                     if (hrRaw >= 32768) hrRaw -= 65536;
                                     short hr = (short)Math.Clamp(hrRaw, short.MinValue, short.MaxValue);
+                                    float stemGain = (float)Math.Clamp(GetArrDouble(clipEl, 15, 1.0), 0.0, 4.0);
+                                    long loopStart = clipEl.GetArrayLength() > 16 && clipEl[16].ValueKind == JsonValueKind.Number
+                                        ? clipEl[16].GetInt64()
+                                        : -1;
 
                                     var sc = new ScoreClip
                                     {
@@ -210,6 +224,8 @@ public static class ScoreEngine
                                         BankAt = bankAt,
                                         BankHash = bankHash,
                                         Headroom = hr,
+                                        StemGain = stemGain,
+                                        LoopStart = loopStart,
                                     };
                                     part.Clips.Add(sc);
 

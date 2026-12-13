@@ -219,11 +219,16 @@ public sealed partial class StemToggleItem : ObservableObject
     [ObservableProperty]
     private bool _isEnabled = true;
 
+    /// <summary>The stem's fader (linear gain on top of the mix the catalog describes).</summary>
+    [ObservableProperty]
+    private double _volume = 1.0;
+
     public StemToggleItem(string name, StemChannel? channel = null, ScoreStemLane? timelineLane = null)
     {
         Name = name;
         Channel = channel;
         TimelineLane = timelineLane;
+        _volume = channel?.Gain ?? timelineLane?.Gain ?? 1.0;
     }
 
     partial void OnIsEnabledChanged(bool value)
@@ -235,6 +240,19 @@ public sealed partial class StemToggleItem : ObservableObject
         if (TimelineLane is not null)
         {
             TimelineLane.IsEnabled = value;
+        }
+    }
+
+    partial void OnVolumeChanged(double value)
+    {
+        float gain = (float)Math.Clamp(value, 0.0, 4.0);
+        if (Channel is not null)
+        {
+            Channel.Gain = gain;
+        }
+        if (TimelineLane is not null)
+        {
+            TimelineLane.Gain = gain;
         }
     }
 }
@@ -296,6 +314,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _scoreSearch = string.Empty;
     [ObservableProperty] private double _scoreMinSeconds = 30.0;
     [ObservableProperty] private bool _scoreStemsOnly;
+    [ObservableProperty] private bool _scoreFlatHeadroom;
     [ObservableProperty] private ScoreGroupNode? _selectedScoreCategory;
     [ObservableProperty] private ScorePiece? _selectedScorePiece;
     [ObservableProperty] private ScoreStemInfo? _selectedScoreStem;
@@ -436,6 +455,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             : _settings.LastOutputDir;
         _scoreArchivePath = !string.IsNullOrWhiteSpace(_settings.ScoreArchivePath) ? _settings.ScoreArchivePath : _settings.LastArchivePath;
         _scoreMinSeconds = _settings.ScoreMinSeconds;
+        _scoreFlatHeadroom = _settings.ScoreFlatHeadroom;
         _rpfArchivePath = _settings.LastArchivePath;
         _scriptsFolder = _settings.LastScriptsDir;
         _extraNamesPath = _settings.LastNamesPath;
@@ -687,6 +707,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     }
     partial void OnScoreSearchChanged(string value) => RefreshFilteredScore();
     partial void OnScoreMinSecondsChanged(double value) => RefreshFilteredScore();
+    partial void OnScoreFlatHeadroomChanged(bool value)
+    {
+        _settings.ScoreFlatHeadroom = value;
+        SaveSettings();
+    }
     partial void OnOnlyMatchedMissionsChanged(bool value) => RefreshMissionList();
     partial void OnUseScanCacheChanged(bool value)
     {
@@ -1957,7 +1982,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static SoundFlow.Interfaces.ISoundDataProvider CreateScorePieceProvider(
+    private SoundFlow.Interfaces.ISoundDataProvider CreateScorePieceProvider(
         string archive,
         ScorePiece piece,
         List<StemToggleItem>? toggles = null,
@@ -1965,7 +1990,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (!piece.IsDirectCopy && piece.Parts.Count > 0)
         {
-            var timeline = new ScoreTimelineDataProvider(archive, piece, cancellationToken);
+            var timeline = new ScoreTimelineDataProvider(archive, piece, cancellationToken, ScoreFlatHeadroom);
             if (toggles is not null && timeline.Lanes.Count > 1)
             {
                 foreach (var lane in timeline.Lanes)

@@ -1,3 +1,4 @@
+using Awc.Audio;
 using Awc.Core.Json;
 using Awc.Core.Score;
 using Awc.Core.Storage;
@@ -78,7 +79,7 @@ public sealed class ScoreCatalogTests
     [Fact]
     public void ClipEntry_SerializesLikePythonScoreJson()
     {
-        // Python json.dumps(clip, separators=(",", ":")) for the 15-element clip entry.
+        // Python json.dumps(clip, separators=(",", ":")) for the clip entry plus the SparkIV stem gain at index 15.
         var clip = new ScoreCatalogBuilder.ClipEntry
         {
             Pos = 100,
@@ -98,8 +99,62 @@ public sealed class ScoreCatalogTests
             Headroom = 0,
         };
         Assert.Equal(
-            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0]",
+            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1]",
             PythonJson.DumpCompact(clip.ToList()));
+    }
+
+    [Theory]
+    [InlineData(1.0, 1.875, 1.875)]
+    [InlineData(1.875, 1.875, 1.875)]
+    [InlineData(1.9, 1.875, 3.75)]
+    [InlineData(0.5, 1.875, 1.875)]
+    [InlineData(52.0, 2.0083682, 52.217570)]
+    public void RoundUpToBar_LandsOnTheBarGrid(double natural, double secondsPerBar, double expected)
+    {
+        Assert.Equal(expected, ScoreCatalogBuilder.RoundUpToBar(natural, secondsPerBar), 5);
+    }
+
+    [Fact]
+    public void SplitRunIn_CutsTheRunInAndKeepsItsLast20ms()
+    {
+        const int trackFrames = 96_000;       // 2 s
+        const int runInFrames = 2_345;        // a longer run-in than the usual 1,920
+        var pcm = new float[(runInFrames + trackFrames) * 2];
+        for (int i = 0; i < pcm.Length; i++) pcm[i] = i;
+
+        var runIn = ScoreTimelineDataProvider.SplitRunIn(ref pcm, trackFrames);
+
+        Assert.NotNull(runIn);
+        Assert.Equal(trackFrames * 2, pcm.Length);
+        Assert.Equal((float)(runInFrames * 2), pcm[0]);                  // the track starts at the run-in's end
+        Assert.Equal(960 * 2, runIn!.Length);                            // the last 20 ms before the track
+        Assert.Equal(pcm[0] - 1f, runIn[^1]);                            // and it is the sample just before it
+    }
+
+    [Fact]
+    public void SplitRunIn_WithoutARunInTrimsFromTheFront()
+    {
+        var pcm = new float[1_000 * 2];
+        for (int i = 0; i < pcm.Length; i++) pcm[i] = i;
+
+        var runIn = ScoreTimelineDataProvider.SplitRunIn(ref pcm, 800);
+
+        Assert.Null(runIn);
+        Assert.Equal(800 * 2, pcm.Length);
+        Assert.Equal(0f, pcm[0]);
+    }
+
+    [Fact]
+    public void LoopPhase_PlaysAnIntroOnceThenFromTheLoopStart()
+    {
+        var clip = new ScoreClip { IsLoop = true, LoopStart = 12_000 };
+        const int frames = 48_000;
+
+        Assert.Equal(0, ScoreTimelineDataProvider.LoopPhase(clip, 0, frames, 12_000));
+        Assert.Equal(47_999, ScoreTimelineDataProvider.LoopPhase(clip, 47_999, frames, 12_000));
+        Assert.Equal(12_000, ScoreTimelineDataProvider.LoopPhase(clip, frames, frames, 12_000));
+        Assert.Equal(12_001, ScoreTimelineDataProvider.LoopPhase(clip, frames + 1, frames, 12_000));
+        Assert.Equal(12_000, ScoreTimelineDataProvider.LoopPhase(clip, frames + (frames - 12_000), frames, 12_000));
     }
 
     [Fact]
@@ -179,7 +234,7 @@ public sealed class ScoreCatalogTests
             Directory.CreateDirectory(Path.Combine(next, "cache"));
             File.WriteAllText(
                 Path.Combine(next, "cache", "score.json"),
-                "{\"v\":10,\"path\":\"/x/audio.rpf\",\"size\":123,\"mtime\":456,\"pieces\":[{\"id\":\"x\",\"name\":\"OWM_AA\",\"group\":\"openworld\",\"sub\":\"AA\",\"title\":\"Theme\",\"bpm\":120.0,\"sec\":45.2,\"parts\":[{\"sec\":45.2,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0]],\"listed\":[\"BASS\",\"DRUMS\"]}]}]}");
+                "{\"v\":12,\"path\":\"/x/audio.rpf\",\"size\":123,\"mtime\":456,\"pieces\":[{\"id\":\"x\",\"name\":\"OWM_AA\",\"group\":\"openworld\",\"sub\":\"AA\",\"title\":\"Theme\",\"bpm\":120.0,\"sec\":45.2,\"parts\":[{\"sec\":45.2,\"bb\":4,\"clips\":[[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,0.89125,4800]],\"listed\":[\"BASS\",\"DRUMS\"]}]}]}");
 
             var doc = ScoreEngine.LoadCache(new AppPaths(next, legacy));
             var piece = Assert.Single(doc.Pieces);
@@ -203,6 +258,9 @@ public sealed class ScoreCatalogTests
             Assert.Equal(2, clip.StreamNumber);
             Assert.Equal(4096, clip.BankAt);
             Assert.Equal(12345678u, clip.BankHash);
+            Assert.Equal(4, Assert.Single(piece.Parts).BeatsPerBar);
+            Assert.Equal(0.89125f, clip.StemGain, 5);
+            Assert.Equal(4800, clip.LoopStart);
 
             var stem = Assert.Single(piece.Stems);
             Assert.Equal(100, stem.BaseOffset);
