@@ -73,6 +73,5 @@ this port does not prune anything.
   "needs FFmpeg" badge by design.
 - **0xA3 seek-table chunk** is parsed and exposed but not used for seeking — its entry semantics
   are unconfirmed without real data.
-- **Speech play-begin trim**: the 0x76 `play_begin` (u8) is applied in the PCM provider path and
-  as Ogg pre-skip for music; speech Ogg export trims to the declared sample count / `play_end`
-  but not sample-exactly at `play_begin`.
+- **Speech play-begin trim**: done. The 0x76 `play_begin` is extra Ogg pre-skip for speech too,
+  and granules are scaled to 48 kHz when a stream declares another rate.

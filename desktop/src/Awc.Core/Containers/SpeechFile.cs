@@ -210,10 +210,12 @@ public sealed class SpeechFile
                 var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
                 files.Add(fs);
                 createdPaths.Add(outPath);
-                var writer = new OggOpusWriter(fs, streamInfo.Id, streamInfo.SampleRate, tags: tags, outputGain: gainQ78, leaveOpen: true)
+                // Speech 0x76 declares the exact length and play range: play_begin becomes extra
+                // pre-skip (sample-exact start), the declared count / play_end the final granule.
+                int preSkip = AwcConstants.OpusPreSkip + AwcFile.PlayBeginPreSkip(streamInfo);
+                var writer = new OggOpusWriter(fs, streamInfo.Id, streamInfo.SampleRate, tags: tags, outputGain: gainQ78, leaveOpen: true, preSkip: preSkip)
                 {
-                    // Speech 0x76 declares the exact length; the play range trims where present.
-                    FinalGranule = AwcFile.DeclaredFinalGranule(streamInfo, AwcConstants.OpusPreSkip),
+                    FinalGranule = AwcFile.DeclaredFinalGranule(streamInfo, preSkip),
                 };
                 writers[idx] = writer;
             }

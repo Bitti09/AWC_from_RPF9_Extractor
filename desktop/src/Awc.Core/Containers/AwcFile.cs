@@ -747,8 +747,8 @@ public sealed class AwcFile
             tags?.TryGetValue(idx, out stTags);
             short gain = applyHeadroom ? OggOpusWriter.HeadroomToOpusGain(st.Headroom) : (short)0;
             var writer = new OggOpusWriter(outPath, (uint)(0x4157 + idx), st.SampleRate, stTags, gain,
-                preSkip: AwcConstants.OpusPreSkip + st.PlayBegin);
-            writer.FinalGranule = DeclaredFinalGranule(st, AwcConstants.OpusPreSkip + st.PlayBegin);
+                preSkip: AwcConstants.OpusPreSkip + PlayBeginPreSkip(st));
+            writer.FinalGranule = DeclaredFinalGranule(st, AwcConstants.OpusPreSkip + PlayBeginPreSkip(st));
             writers[idx] = writer;
         }
 
@@ -790,8 +790,15 @@ public sealed class AwcFile
             frames = frames > 0 ? Math.Min(frames, st.PlayEnd) : st.PlayEnd;
         }
 
-        return frames > 0 ? preSkip + frames : null;
+        // Ogg Opus granules always count 48 kHz samples, whatever rate the container declares.
+        return frames > 0 ? preSkip + ToOpusGranules(frames, st.SampleRate) : null;
     }
+
+    /// <summary>The 0x76 play-begin offset as extra Opus pre-skip (48 kHz samples).</summary>
+    internal static int PlayBeginPreSkip(AwcStream st) => (int)ToOpusGranules(st.PlayBegin, st.SampleRate);
+
+    private static long ToOpusGranules(long frames, int sampleRate) =>
+        sampleRate is > 0 and not 48000 ? (long)Math.Round(frames * 48000.0 / sampleRate) : frames;
 
     public static double JoinStreams(
         IReadOnlyList<(AwcFile Awc, int StreamIndex)> parts,
