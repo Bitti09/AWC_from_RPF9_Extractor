@@ -376,7 +376,6 @@ public static partial class MissionMixEngine
         if (format == "sixng")
         {
             var funcs = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            string? curFn = null;
             List<string>? curLines = null;
             foreach (string rawLine in text.Split('\n'))
             {
@@ -384,7 +383,7 @@ public static partial class MissionMixEngine
                 var fm = SixngFuncRegex().Match(line);
                 if (fm.Success)
                 {
-                    curFn = fm.Groups[1].Value.ToLowerInvariant();
+                    string curFn = fm.Groups[1].Value.ToLowerInvariant();
                     curLines = [];
                     funcs[curFn] = curLines;
                 }

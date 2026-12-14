@@ -73,7 +73,6 @@ public static partial class GameConfigReader
         var results = new List<byte[]>();
         // Copy once to a backing array so MemoryStream slices don't allocate per probe.
         byte[] backing = data.ToArray();
-        var outMs = new MemoryStream(65536);
         int pos = 0;
         while (pos + 2 < backing.Length)
         {

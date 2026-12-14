@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Globalization;
 using Awc.Core.Json;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Awc.Radio.Engine.Packs;
@@ -29,12 +28,6 @@ public sealed class AwcPackWriter : IDisposable
     private readonly Dictionary<string, (long Offset, long Length)> _entries = new(StringComparer.Ordinal);
     private bool _finalized;
     private bool _disposed;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // json.dumps(ensure_ascii=False)
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-    };
 
     public AwcPackWriter(string outputPath)
     {

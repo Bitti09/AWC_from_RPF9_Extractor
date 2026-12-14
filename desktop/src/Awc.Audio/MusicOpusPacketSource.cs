@@ -67,7 +67,6 @@ public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
         var counts = new int[nch];
         int subBlockCount = (awc.BlockSize + AwcBlockReader.SubBlockSize - 1) / AwcBlockReader.SubBlockSize;
         var packets = new AwcPacketRef[subBlockCount * 700 + 64];
-        var seekTables = new uint[subBlockCount];
         var state = new AwcSubStreamState();
         var seek = new List<uint>();
         long sampleCursor = 0;

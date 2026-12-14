@@ -2823,7 +2823,9 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
 
                     long? len = stream.Length > 0 ? stream.Length : null;
-                    var awc = new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
+                    bool isBank = string.Equals(stream.Kind, "bank", StringComparison.Ordinal);
+                    AwcFile? awc = isBank ? null : new AwcFile(stream.ContainerPath, stream.BaseOffset, len);
+                    AwcBankFile? bank = isBank ? new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len) : null;
 
                     // Python awc_tool._extract_worker: rec = self.names.get(s.id), or {"title": label} for a
                     // station-view row label; names.make_tags(rec, station or self._station(ref, s),
@@ -2849,21 +2851,40 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     Dictionary<string, string> tags = rec is not null
                         ? NameStore.MakeTags(rec, station, m3uEntries.Count)
                         : new Dictionary<string, string>();
-                    if (awc.Streams.Count > stream.StreamIndex)
+                    AwcStream? awcSt = awc is not null && stream.StreamIndex < awc.Streams.Count
+                        ? awc.Streams[stream.StreamIndex]
+                        : bank is not null && stream.StreamIndex < bank.Streams.Count
+                            ? bank.Streams[stream.StreamIndex]
+                            : null;
+                    if (awcSt is not null)
                     {
-                        // ReplayGain from the container's own fields (0x48 headroom, 0x36/0x76 peak).
-                        AwcLoudness.ApplyReplayGain(tags, awc.Streams[stream.StreamIndex], awc.FileRawChunks);
+                        var markers = awc?.Markers ?? bank?.Markers;
+                        var extraTags = AwcExportMetadata.BuildTags(
+                            title: null, artist: null, album: null, trackNumber: null,
+                            stream: awcSt,
+                            markers: markers,
+                            loopTags: ExportLoopChunks,
+                            replayGain: false,
+                            awcTags: true);
+                        foreach (var (k, v) in extraTags)
+                        {
+                            tags.TryAdd(k, v);
+                        }
+                        if (ExportReplayGain)
+                        {
+                            AwcLoudness.ApplyReplayGain(tags, awcSt, awc?.FileRawChunks);
+                        }
                     }
 
-                    // Python awc_tool: cover = icons.icon_path(station) for flac / mp3 (station logo as attached picture).
-                    string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3
+                    // Python awc_tool: cover = icons.icon_path(station) for flac / mp3 (plus Opus METADATA_BLOCK_PICTURE).
+                    string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3 or ExportFormat.Opus
                         && stream.ContainerPath.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase)
                         ? StationLogoCatalog.ResolveIconPath(station, _paths)
                         : string.Empty;
 
-                    if (string.Equals(stream.Kind, "bank", StringComparison.Ordinal))
+                    if (bank is not null)
                     {
-                        await ExportBankStreamAsync(stream, dst, fmt, tags, cover, ct);
+                        await ExportBankStreamAsync(stream, bank, dst, fmt, tags, cover, ct);
                     }
                     else if (fmt == ExportFormat.Opus)
                     {
@@ -2878,7 +2899,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             }
                         }
 
-                        awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
+                        awc!.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
                             tags: opusTags.Count > 0
                                 ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = opusTags }
                                 : null,
@@ -2886,10 +2907,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                     else if (fmt == ExportFormat.Wav)
                     {
-                        using var pkt = new MusicOpusPacketSource(awc, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
+                        using var pkt = new MusicOpusPacketSource(awc!, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        byte[]? cueChunks = ExportChapters ? BuildWavCueChunks(awc) : null;
-                        WavWriter.WriteFloat32(prov, dst, tags, null, ct, cueChunks);
+                        byte[]? cueChunks = ExportChapters ? BuildWavCueChunks(awc!) : null;
+                        byte[]? smplChunk = ExportLoopChunks && awcSt is not null
+                            ? AwcExportMetadata.BuildSmplChunk(awcSt, awcSt.SampleRate)
+                            : null;
+                        byte[]? extraChunks = CombineChunks(cueChunks, smplChunk);
+                        WavWriter.WriteFloat32(prov, dst, tags, null, ct, extraChunks);
                     }
                     else if (fmt == ExportFormat.AudacityLof)
                     {
@@ -2897,11 +2922,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string rawDir = Path.Combine(projDir, "raw");
                         Directory.CreateDirectory(rawDir);
                         var lofLines = new List<string> { "window" };
-                        for (int si = 0; si < awc.Streams.Count; si++)
+                        for (int si = 0; si < awc!.Streams.Count; si++)
                         {
                             string wavName = $"{si + 1:D2}_Track_{awc.Streams[si].Id:X8}.wav";
                             string wavPath = Path.Combine(projDir, wavName);
-                            using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: true);
+                            using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: _settings.ApplyHeadroom);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
                             WavWriter.WriteFloat32(prov, wavPath, null, ct);
                             File.Copy(wavPath, Path.Combine(rawDir, wavName), overwrite: true);
@@ -2945,7 +2970,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string tmpOpus = dst + ".tmp.opus";
                         try
                         {
-                            awc.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct,
+                            awc!.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct,
                                 applyHeadroom: _settings.ApplyHeadroom);
                             // Python names.ffmpeg_meta_args: keys are lowercased for -metadata.
                             var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
@@ -2970,7 +2995,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string sidecar = dst.EndsWith(".lof", StringComparison.OrdinalIgnoreCase)
                             ? dst
                             : Path.ChangeExtension(dst, ".awc.json");
-                        AwcExportMetadata.WriteSidecar(sidecar, awc, null, stream.StreamIndex, tags, Path.GetFileName(dst));
+                        AwcExportMetadata.WriteSidecar(sidecar, awc, bank, stream.StreamIndex, tags, Path.GetFileName(dst));
                     }
 
                     // Python awc_tool._extract_worker/_split_mix: cut the exported mix at its track
@@ -3073,8 +3098,19 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     /// decodes through the cached FFmpeg float pipeline. Missing FFmpeg is reported as the
     /// "needs FFmpeg" state instead of failing the batch.
     /// </summary>
+    private static byte[]? CombineChunks(byte[]? a, byte[]? b)
+    {
+        if (a is null or { Length: 0 }) return b;
+        if (b is null or { Length: 0 }) return a;
+        var combined = new byte[a.Length + b.Length];
+        Buffer.BlockCopy(a, 0, combined, 0, a.Length);
+        Buffer.BlockCopy(b, 0, combined, a.Length, b.Length);
+        return combined;
+    }
+
     private async Task ExportBankStreamAsync(
         StreamRowItem stream,
+        AwcBankFile bank,
         string dst,
         ExportFormat fmt,
         IReadOnlyDictionary<string, string> tags,
@@ -3082,8 +3118,6 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         CancellationToken ct)
     {
         bool applyHeadroom = _settings.ApplyHeadroom;
-        long? len = stream.Length > 0 ? stream.Length : null;
-        var bank = new AwcBankFile(stream.ContainerPath, stream.BaseOffset, len);
         if (stream.StreamIndex < 0 || stream.StreamIndex >= bank.Streams.Count)
         {
             throw new AwcError("Bank stream index out of range.");
@@ -3091,10 +3125,6 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         var st = bank.Streams[stream.StreamIndex];
         var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
-        // ReplayGain from the 0x76 headroom / peak.
-        var rgTags = new Dictionary<string, string>(tags);
-        AwcLoudness.ApplyReplayGain(rgTags, st);
-        tags = rgTags;
         var support = AwcCodecs.Support(st.Codec, FfmpegLocator.FindFfmpeg());
         if (support == AwcCodecSupport.NeedsFfmpeg)
         {
@@ -3131,11 +3161,20 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         {
             if (st.Codec == AwcConstants.OpusCodecId)
             {
-                // A non-Opus source with the Opus format chosen: encode through FFmpeg.
-                exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.wav");
                 long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
-                var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
+                using var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
                     st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
+                byte[]? smpl = ExportLoopChunks ? AwcExportMetadata.BuildSmplChunk(st, st.SampleRate) : null;
+                byte[]? cues = ExportChapters ? BuildBankCueChunks(bank) : null;
+                if (fmt == ExportFormat.Wav)
+                {
+                    using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
+                    WavWriter.WriteFloat32(prov, dst, tags, null, ct, CombineChunks(cues, smpl));
+                    return;
+                }
+
+                // FLAC / MP3: write Ogg Opus to a temp .opus file so FFmpeg detects the container properly.
+                exactWav = Path.Combine(Path.GetTempPath(), $"awc_bank_{Guid.NewGuid():N}.opus");
                 pkt.WriteOggOpus(exactWav);
             }
             else

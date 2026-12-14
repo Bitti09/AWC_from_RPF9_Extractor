@@ -25,7 +25,6 @@ public sealed class PcmStreamDataProvider : ISoundDataProvider
     private const int OutputRate = AudioPipelineConfig.DefaultSampleRate;
 
     private readonly float[] _samples;     // interleaved source samples at the source rate
-    private readonly int _sourceRate;
     private readonly int _sourceChannels;
     private readonly double _ratio;        // output frames per source frame
     private long _outputFrames;
@@ -58,7 +57,6 @@ public sealed class PcmStreamDataProvider : ISoundDataProvider
             throw new ArgumentOutOfRangeException(nameof(sourceRate));
         }
 
-        _sourceRate = sourceRate;
         _sourceChannels = Math.Clamp(sourceChannels, 1, 2);
 
         int bytesPerSample = sampleFormat == PcmSampleFormat.S16Le ? 2 : 4;

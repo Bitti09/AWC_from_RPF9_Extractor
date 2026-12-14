@@ -524,8 +524,6 @@ public static partial class ScoreCatalogBuilder
     /// <summary>One located bank stream (Python <c>find_banks</c> stream tuple).</summary>
     public readonly record struct BankSrc(long Pos, long Size, long Frames, int Channels, uint Sid, int StreamIdx, long BankAt, short Headroom, long LoopStart);
 
-    private static readonly (uint Tag, (long Pos, long Size))?[] NoChunks = [];
-
     private static List<(uint Sid, Dictionary<uint, (long Pos, long Size)> Chunks)>? ParseBankHead(
         ReadOnlySpan<byte> head, ushort flags, int n, int end)
     {

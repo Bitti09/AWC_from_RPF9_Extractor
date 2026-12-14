@@ -62,16 +62,14 @@ unchanged.
 radio index has no "Clubmixes" station (that comes from the Python mix detector in `awc_radio.build_mixes`), so
 this port does not prune anything.
 
-## Also open from the same work
+## Also verified on `audio.rpf` (7,160 AWC entries: 3,008 music, 4,152 bank)
 
-- **7.3 real-data check** (original machine): codec counts (≈ 1,818 XMA2 / 227 Float32 /
-  19 PCM16), decoded stems vs declared `0x48` lengths, Ogg durations vs declared counts.
-- **7b unknown-field analysis**: the headroom sign/scale and the peak-field scale (the
-  `REPLAYGAIN_TRACK_PEAK` reading uses float bits with a 0–8 sanity check).
-- **XMA2 decode**: the RIFF XMA2 wrapper is per-spec but the FFmpeg decode path is unverified
-  end-to-end (no FFmpeg, no real XMA2 stream on the dev machine); it degrades to the
-  "needs FFmpeg" badge by design.
-- **0xA3 seek-table chunk** is parsed and exposed but not used for seeking — its entry semantics
-  are unconfirmed without real data.
-- **Speech play-begin trim**: done. The 0x76 `play_begin` is extra Ogg pre-skip for speech too,
-  and granules are scaled to 48 kHz when a stream declares another rate.
+- **7.3 real-data check**: verified in `69684d0` (7,160/7,160 containers open; 1,818 XMA2 / 227 Float32 / 19 PCM16; 40/40 Ogg final granules match).
+- **7b unknown-field analysis**:
+  - **Headroom (`0x48` / `0x76`)**: confirmed as signed centibels (`gain = -headroom / 100 dB`). Music streams sit around `-0.5` to `-5.8 dBFS` with headroom from `-190` (`+1.90 dB`) to `+2421` (`-24.21 dB`); 32-bit float WAV preserves positive-gain peaks losslessly.
+  - **`0x36` / `0x76` peak**: `0x76` 24-byte `peak` has `0` occurrences in `audio.rpf`; `0x36` (`1,588,850` occurrences) is an even-length `u16` peak-envelope array rather than an IEEE `f32`, so `AwcLoudness.ReplayGainTrackPeak` safely ignores non-float values instead of emitting bogus tags.
+  - **`0x00400000` (`ExtraWord`)**: present on `810` bank containers (`0` music), always 16-byte-aligned and smaller than container size (kept display-only).
+- **`0xA3` seek-table chunk**: `0` occurrences across all 7,160 AWC entries in `audio.rpf`; `AwcFile` parses and exposes it if present in other archives.
+- **Music sub-stream seek tables**: confirmed entries are 48 kHz frame offsets on 960-sample (20 ms Opus) boundaries.
+- **XMA2 decode**: verified against FFmpeg 9 in `69684d0` after fixing `XMA2WAVEFORMAT` (`wNumStreams` u16 + `dwChannelMask` at `+2`).
+- **Speech play-begin trim**: done in `3a847c4`. The `0x76` `play_begin` is extra Ogg pre-skip for speech too, and granules are scaled to 48 kHz when a stream declares another rate.

@@ -87,7 +87,6 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private string _activePodcastShowName = string.Empty;
     private DateTimeOffset _lastPodcastAutoSaveUtc = DateTimeOffset.MinValue;
     private string _currentLiveTrackKey = string.Empty;
-    private double _currentLiveDurationSeconds = 1.0;
 
     public LocalizationProxy Loc => LocalizationProxy.Instance;
 
@@ -956,7 +955,6 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             "AD" => "ADVERT",
             var k => k,
         };
-        _currentLiveDurationSeconds = Math.Max(1.0, item.OnAirSeconds);
         var voices = _activeSchedule.GetVoices(item);
         var talkOver = _activeSchedule.GetTalkOverSpans(item);
         var bedTrack = _activeSchedule.GetMusicBed(item);

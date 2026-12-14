@@ -54,7 +54,6 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
     private const int Rate = AudioPipelineConfig.DefaultSampleRate; // 48000
     private const int FadeOutFrames = 240;                          // 5 ms de-click fade when a clip is cut
     private const int LoopFadeFrames = 480;                         // 10 ms fade at a loop / section change
-    private const int StreamedOpusRunIn = 1920;                     // samples in front of a score track (SparkIV)
     private const float CeilingLimit = 0.95f;                       // -0.45 dBFS ceiling
     private const float QuietThreshold = 64f / 32768f;              // matches awc_score.py QUIET = 64
     private const double TailSeconds = 1.5;                         // matches awc_score.py TAIL = 1.5s
