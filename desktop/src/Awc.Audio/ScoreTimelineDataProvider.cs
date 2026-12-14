@@ -140,7 +140,11 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             int fadeInFrames = item.Clip.FadeInMs > 0
                 ? Math.Min((int)(item.Clip.FadeInMs * (long)Rate / 1000), renderFrames / 2)
                 : 0;
-            int fadeOutFrames = cutMidWaveform ? Math.Min(FadeOutFrames, renderFrames) : 0;
+            int metaFadeOut = item.Clip.FadeOutMs > 0
+                ? Math.Min((int)(item.Clip.FadeOutMs * (long)Rate / 1000), Math.Max(0, renderFrames - fadeInFrames))
+                : 0;
+            int cutFadeOut = cutMidWaveform ? Math.Min(FadeOutFrames, renderFrames) : 0;
+            int fadeOutFrames = Math.Max(metaFadeOut, cutFadeOut);
             int fadeOutStart = renderFrames - fadeOutFrames;
 
             // The stem's mix level from the music chunk (10^(dB/20)); without a level the gain is 1. The flat

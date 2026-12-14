@@ -105,8 +105,10 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
         public bool LinearTarget;
         public bool Done;
         public long FadeLeft = -1;
+        public long FadeOutTotal = FadeFrames;
         public bool IsHit;
         public long FadeIn;
+        public long FadeInTotal = FadeFrames;
     }
 
     private readonly object _gate = new();
@@ -469,6 +471,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                     Pos = pos,
                     LoopStart = loopStart,
                     FadeIn = fadeIn,
+                    FadeInTotal = fadeIn > 0 ? fadeIn : FadeFrames,
                 };
                 (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, loopStart);
                 if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
@@ -571,12 +574,17 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             }
 
             long start = _now + (long)Math.Round(clip.FromSeconds * Rate);
+            long metaFadeIn = clip.FadeInMs > 0
+                ? Math.Min(clip.FadeInMs * (long)Rate / 1000, Math.Max(1, audio.Pcm.Length / 4))
+                : 0;
             var fresh = new Voice
             {
                 Clip = clip,
                 Audio = audio,
                 Start = Math.Max(_now, start),
                 LoopStart = LoopStartOf(clip, audio),
+                FadeIn = metaFadeIn,
+                FadeInTotal = metaFadeIn > 0 ? metaFadeIn : FadeFrames,
             };
             (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, fresh.LoopStart);
             if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
@@ -586,7 +594,12 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
 
         foreach (var v in _voices)
         {
-            if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit) v.FadeLeft = FadeFrames;
+            if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit)
+            {
+                long fo = v.Clip.FadeOutMs > 0 ? Math.Max(FadeFrames, v.Clip.FadeOutMs * (long)Rate / 1000) : FadeFrames;
+                v.FadeLeft = fo;
+                v.FadeOutTotal = fo;
+            }
         }
 
         // Follow on: only a follow the data names (or the next piece part) changes the section; no follow means
@@ -709,12 +722,24 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 }
 
                 float f = 1f;
-                if (v.FadeIn > 0) { f = 1f - (float)v.FadeIn / FadeFrames; v.FadeIn--; }
+                if (v.FadeIn > 0)
+                {
+                    f *= 1f - (float)v.FadeIn / Math.Max(1, v.FadeInTotal);
+                    v.FadeIn--;
+                }
                 if (v.FadeLeft >= 0)
                 {
                     if (v.FadeLeft == 0) { v.Done = true; break; }
-                    f = (float)v.FadeLeft / FadeFrames;
+                    f *= (float)v.FadeLeft / Math.Max(1, v.FadeOutTotal);
                     v.FadeLeft--;
+                }
+                else if (v.LoopStart < 0 && v.Clip.FadeOutMs > 0)
+                {
+                    long oneShotFade = Math.Min(v.Clip.FadeOutMs * (long)Rate / 1000, frames / 2);
+                    if (oneShotFade > 0 && v.Pos >= frames - oneShotFade)
+                    {
+                        f *= Math.Max(0f, (frames - v.Pos) / (float)oneShotFade);
+                    }
                 }
 
                 long src = v.Pos * 2;
