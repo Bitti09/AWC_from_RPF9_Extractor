@@ -629,9 +629,13 @@ public partial class ScoreLiveWindow : Window
                     Stroke = barBrush,
                     StrokeThickness = 1,
                 });
+                double barPx = (barSec / _laneShownSpan) * trackW;
+                double barTime = bar * barSec;
+                int tSec = (int)Math.Round(barTime);
+                string barText = barPx >= 52 ? $"{bar + 1} ({tSec / 60}:{tSec % 60:D2})" : $"{bar + 1}";
                 var lbl = new TextBlock
                 {
-                    Text = $"{bar + 1}",
+                    Text = barText,
                     FontSize = 10,
                     Foreground = textBrush,
                 };
