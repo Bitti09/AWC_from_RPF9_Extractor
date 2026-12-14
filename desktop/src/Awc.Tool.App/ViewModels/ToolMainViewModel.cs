@@ -974,7 +974,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 // The station view is driven by radio-index.json; the Radio app built it, the Tool only read it.
                 // Build it once from audio.rpf when it is missing (it reuses the scan cache just written).
                 bool isAudioArchive = fileName.Equals("audio.rpf", StringComparison.OrdinalIgnoreCase);
-                if (isAudioArchive && RadioIndexLoader.Load(_paths).Stations.Count == 0)
+                var existingRadio = isAudioArchive ? RadioIndexLoader.Load(_paths) : null;
+                if (isAudioArchive && (existingRadio!.Stations.Count == 0 || !existingRadio.Stations.Any(s => s.IsClubOrMix)))
                 {
                     Dispatcher.UIThread.Post(() => StatusText = $"Building the station index from {fileName}…");
                     var stationIndex = await Task.Run(() => RadioIndexBuilder.LoadOrBuild(
@@ -986,7 +987,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             ProgressValue = frac;
                             StatusText = msg;
                         }),
-                        ct), ct);
+                        ct,
+                        forceRebuild: true), ct);
                     CrashLogger.LogInfo($"Station index: {stationIndex.Stations.Count} station(s), {stationIndex.Stations.Sum(s => s.Songs.Count)} song(s).");
                 }
 
@@ -998,6 +1000,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     foreach (var tr in stDef.Songs.Concat(stDef.Jingles).Concat(stDef.Talk).Concat(stDef.Adverts).Concat(stDef.MusicBeds))
                     {
                         byTrackKey.TryAdd(tr.Key, (stDef.Name, tr.Title, tr.Artist));
+                        foreach (var pt in tr.Parts)
+                        {
+                            byTrackKey.TryAdd($"{pt.BaseOffset}_{pt.StreamIndex}", (stDef.Name, tr.Title, tr.Artist));
+                        }
                     }
                 }
                 foreach (var pod in radioIdx.Podcasts)

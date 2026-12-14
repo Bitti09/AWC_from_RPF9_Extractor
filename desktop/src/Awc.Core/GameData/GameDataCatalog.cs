@@ -672,24 +672,24 @@ public static class GameDataCatalog
         foreach (uint h in lists.Values)
         {
             var seen = new HashSet<uint>();
-            var todo = new Stack<uint>();
+            var todo = new Stack<uint?>();
             todo.Push(h);
             while (todo.Count > 0)
             {
-                uint x = todo.Pop();
+                if (todo.Pop() is not uint x || !seen.Add(x)) continue;
                 var d = game.GetBytes(x);
-                if (d is null || d.Length == 0 || !seen.Add(x)) continue;
+                if (d is null || d.Length == 0) continue;
                 if (d[0] == TypeTrack && d.Length >= 16) probe.Add(game.HashAt(U32(d, 12)));
                 else if (d[0] == TypeListOfLists && d.Length >= 12)
                 {
                     int n = (int)Math.Min(U32(d, 8), (uint)((d.Length - 12) / 4));
-                    for (int k = 0; k < n; k++) todo.Push(U32(d, 12 + 4 * k));
+                    for (int k = 0; k < n; k++) todo.Push(game.HashAt(U32(d, 12 + 4 * k)));
                 }
                 else if (d[0] == TypeTrackList && d.Length >= 76)
                 {
                     int n = (int)Math.Min(U32(d, 72), (uint)((d.Length - 76) / 4));
-                    for (int k = 0; k < n; k++) todo.Push(U32(d, 76 + 4 * k));
-                    if (U32(d, 68) != NoneRef) todo.Push(U32(d, 68));
+                    for (int k = 0; k < n; k++) todo.Push(game.HashAt(U32(d, 76 + 4 * k)));
+                    if (U32(d, 68) != NoneRef) todo.Push(game.HashAt(U32(d, 68)));
                 }
             }
         }
