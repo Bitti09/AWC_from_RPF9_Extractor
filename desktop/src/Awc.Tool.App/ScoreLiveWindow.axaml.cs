@@ -138,6 +138,7 @@ public partial class ScoreLiveWindow : Window
     private bool _restarting;
     private bool _sequentialParts = true;
     private int _startIndex;
+    private int _preparedFollowPart = -1;
 
     // Lanes zoom/pan state
     private double _laneZoom;
@@ -554,6 +555,15 @@ public partial class ScoreLiveWindow : Window
         MasterL.Value = moment.PeakLeft;
         MasterR.Value = moment.PeakRight;
         DrawLanes(moment);
+
+        // Pre-decode the follow section in the background so automatic Follow transitions never stall the audio thread.
+        int nextPart = _mixer.NextPartIndex(moment.PartIndex);
+        if (nextPart >= 0 && nextPart != _preparedFollowPart)
+        {
+            _preparedFollowPart = nextPart;
+            var mixer = _mixer;
+            _ = Task.Run(() => mixer.Prepare(nextPart));
+        }
     }
 
     // ------------------------------------------------------------------ Timeline Lanes (zoom + jump)

@@ -92,7 +92,8 @@ public sealed class LiveMoment
 public sealed class ScoreLiveMixer : ISoundDataProvider
 {
     public const int Rate = AudioPipelineConfig.DefaultSampleRate;
-    private const int FadeFrames = 480; // 10 ms, so a clip that is cut off does not click
+    private const int FadeFrames = 480;         // 10 ms de-click for Jump() and loop crossfades
+    private const int SectionFadeFrames = 2400; // 50 ms smooth fade-out when a section change cuts a running stem
 
     private sealed class Voice
     {
@@ -596,7 +597,9 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
         {
             if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit)
             {
-                long fo = v.Clip.FadeOutMs > 0 ? Math.Max(FadeFrames, v.Clip.FadeOutMs * (long)Rate / 1000) : FadeFrames;
+                long fo = v.Clip.FadeOutMs > 0
+                    ? Math.Max(SectionFadeFrames, v.Clip.FadeOutMs * (long)Rate / 1000)
+                    : SectionFadeFrames;
                 v.FadeLeft = fo;
                 v.FadeOutTotal = fo;
             }
