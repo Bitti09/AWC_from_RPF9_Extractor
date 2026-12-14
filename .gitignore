@@ -54,3 +54,6 @@ TestResults/
 .claude/
 .claude-memory/
 .claude-sessions/
+
+# --- Reference repos ---
+reference/

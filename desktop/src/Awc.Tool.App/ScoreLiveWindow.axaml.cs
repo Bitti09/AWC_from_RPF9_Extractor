@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Awc.Audio;
 using Awc.Core.Score;
@@ -135,6 +139,16 @@ public partial class ScoreLiveWindow : Window
     private bool _sequentialParts = true;
     private int _startIndex;
 
+    // Lanes zoom/pan state
+    private double _laneZoom;
+    private double _laneViewStart;
+    private double _laneShownFrom;
+    private double _laneShownSpan = 1.0;
+    private bool _laneDragging;
+    private bool _laneDragged;
+    private double _laneDragX;
+    private double _laneDragStart;
+
     public ScoreLiveWindow()
     {
         InitializeComponent();
@@ -170,6 +184,15 @@ public partial class ScoreLiveWindow : Window
         LoopBox.IsChecked = _mixer.LoopPiece;
         FollowBox.IsCheckedChanged += (_, _) => { if (_mixer is not null) _mixer.FollowSections = FollowBox.IsChecked == true; };
         LoopBox.IsCheckedChanged += (_, _) => { if (_mixer is not null) _mixer.LoopPiece = LoopBox.IsChecked == true; };
+        ZoomSlider.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == Avalonia.Controls.Primitives.RangeBase.ValueProperty)
+            {
+                _laneZoom = ZoomSlider.Value;
+                DrawLanes(_mixer?.Peek());
+            }
+        };
+        LanesCanvas.SizeChanged += (_, _) => DrawLanes(_mixer?.Peek());
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _timer.Tick += (_, _) => RefreshMeters();
@@ -529,5 +552,247 @@ public partial class ScoreLiveWindow : Window
         SectionProgress.Value = total > 0 ? Math.Clamp((looping ? s % total : s) / total, 0, 1) : 0;
         MasterL.Value = moment.PeakLeft;
         MasterR.Value = moment.PeakRight;
+        DrawLanes(moment);
+    }
+
+    // ------------------------------------------------------------------ Timeline Lanes (zoom + jump)
+
+    private (double Total, double BarSec, int BeatsPerBar) GetSectionTiming(ScorePart part)
+    {
+        double bpm = part.Bpm > 1 ? part.Bpm : 120.0;
+        int bpb = Math.Clamp(part.BeatsPerBar, 1, 32);
+        double beat = 60.0 / bpm;
+        double bar = beat * bpb;
+        double total = Math.Max(bar, part.DurationSeconds);
+        return (total, bar, bpb);
+    }
+
+    private void ComputeLaneWindow(ScorePart part)
+    {
+        var (total, bar, _) = GetSectionTiming(part);
+        double minSpan = Math.Min(total, Math.Max(bar, 1.0));
+        double t = Math.Clamp(_laneZoom / 100.0, 0.0, 1.0);
+        // Smooth exponential zoom from full section down to ~1 bar
+        _laneShownSpan = total * Math.Pow(minSpan / total, t);
+        _laneViewStart = Math.Clamp(_laneViewStart, 0.0, Math.Max(0.0, total - _laneShownSpan));
+        _laneShownFrom = _laneViewStart;
+    }
+
+    private void DrawLanes(LiveMoment? moment)
+    {
+        if (LanesCanvas is null || _mixer is null) return;
+        double w = LanesCanvas.Bounds.Width;
+        double h = LanesCanvas.Bounds.Height;
+        if (w < 20 || h < 20) return;
+
+        LanesCanvas.Children.Clear();
+        int pi = moment?.PartIndex ?? PartsList.SelectedIndex;
+        if (pi < 0 || pi >= _mixer.Parts.Count) return;
+
+        var part = _mixer.Parts[pi];
+        ComputeLaneWindow(part);
+        var (total, barSec, bpb) = GetSectionTiming(part);
+        double beatSec = barSec / bpb;
+        double endSec = _laneShownFrom + _laneShownSpan;
+
+        const double rulerH = 18.0;
+        const double labelW = 96.0;
+        double trackW = Math.Max(10.0, w - labelW);
+        double XOf(double sec) => labelW + (sec - _laneShownFrom) / _laneShownSpan * trackW;
+
+        // 1. Beat & bar grid
+        var gridBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+        var barBrush = new SolidColorBrush(Color.FromArgb(95, 255, 210, 130));
+        var textBrush = new SolidColorBrush(Color.FromArgb(190, 220, 220, 230));
+        int firstBar = Math.Max(0, (int)Math.Floor(_laneShownFrom / barSec));
+        int lastBar = (int)Math.Ceiling(endSec / barSec);
+        for (int bar = firstBar; bar <= lastBar; bar++)
+        {
+            double bx = XOf(bar * barSec);
+            if (bx >= labelW && bx <= w)
+            {
+                LanesCanvas.Children.Add(new Line
+                {
+                    StartPoint = new Point(bx, 0),
+                    EndPoint = new Point(bx, h),
+                    Stroke = barBrush,
+                    StrokeThickness = 1,
+                });
+                var lbl = new TextBlock
+                {
+                    Text = $"{bar + 1}",
+                    FontSize = 10,
+                    Foreground = textBrush,
+                };
+                Canvas.SetLeft(lbl, bx + 3);
+                Canvas.SetTop(lbl, 1);
+                LanesCanvas.Children.Add(lbl);
+            }
+
+            if (_laneShownSpan / beatSec <= 48)
+            {
+                for (int bt = 1; bt < bpb; bt++)
+                {
+                    double tx = XOf(bar * barSec + bt * beatSec);
+                    if (tx >= labelW && tx <= w)
+                    {
+                        LanesCanvas.Children.Add(new Line
+                        {
+                            StartPoint = new Point(tx, rulerH),
+                            EndPoint = new Point(tx, h),
+                            Stroke = gridBrush,
+                            StrokeThickness = 1,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Stem lanes
+        var stems = part.Clips
+            .Where(c => c.Frames > 0)
+            .GroupBy(c => string.IsNullOrWhiteSpace(c.StemName) ? "Stem" : c.StemName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (stems.Count > 0)
+        {
+            double laneH = Math.Clamp((h - rulerH - 4) / stems.Count, 12.0, 28.0);
+            var activeClipBrush = new SolidColorBrush(Color.FromArgb(175, 255, 110, 199));
+            var loopClipBrush = new SolidColorBrush(Color.FromArgb(145, 70, 210, 255));
+            var mutedBrush = new SolidColorBrush(Color.FromArgb(70, 140, 140, 150));
+
+            for (int si = 0; si < stems.Count; si++)
+            {
+                double y = rulerH + si * laneH;
+                if (y >= h) break;
+                string stemName = stems[si].Key;
+                bool isMuted = _mixer.Stems.TryGetValue(stemName, out var st) && st.Muted;
+
+                var stemLbl = new TextBlock
+                {
+                    Text = stemName,
+                    FontSize = 10.5,
+                    Width = labelW - 6,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = isMuted ? new SolidColorBrush(Color.FromArgb(120, 180, 180, 190)) : textBrush,
+                };
+                Canvas.SetLeft(stemLbl, 4);
+                Canvas.SetTop(stemLbl, y + Math.Max(0, (laneH - 14) / 2));
+                LanesCanvas.Children.Add(stemLbl);
+
+                foreach (var clip in stems[si])
+                {
+                    double clipStart = clip.FromSeconds;
+                    double clipDur = clip.Frames / (double)ScoreLiveMixer.Rate;
+                    double clipEnd = clip.IsLoop ? total : Math.Min(total, clipStart + clipDur);
+                    if (clipEnd < _laneShownFrom || clipStart > endSec) continue;
+
+                    double x0 = Math.Max(labelW, XOf(clipStart));
+                    double x1 = Math.Min(w, XOf(clipEnd));
+                    if (x1 - x0 < 2) continue;
+
+                    var rect = new Rectangle
+                    {
+                        Width = x1 - x0,
+                        Height = Math.Max(6, laneH - 4),
+                        RadiusX = 3,
+                        RadiusY = 3,
+                        Fill = isMuted ? mutedBrush : (clip.IsLoop ? loopClipBrush : activeClipBrush),
+                    };
+                    Canvas.SetLeft(rect, x0);
+                    Canvas.SetTop(rect, y + 2);
+                    LanesCanvas.Children.Add(rect);
+
+                    // Mark loop-start inside the clip when present
+                    if (clip.IsLoop && clip.LoopStart > 0)
+                    {
+                        double lx = XOf(clipStart + clip.LoopStart / (double)ScoreLiveMixer.Rate);
+                        if (lx >= x0 && lx <= x1)
+                        {
+                            LanesCanvas.Children.Add(new Line
+                            {
+                                StartPoint = new Point(lx, y + 2),
+                                EndPoint = new Point(lx, y + laneH - 2),
+                                Stroke = Brushes.White,
+                                StrokeThickness = 1.2,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Playhead cursor
+        if (moment is not null && moment.PartIndex == pi)
+        {
+            double curSec = total > 0 ? moment.Seconds % total : moment.Seconds;
+            double px = XOf(curSec);
+            if (px >= labelW && px <= w)
+            {
+                LanesCanvas.Children.Add(new Line
+                {
+                    StartPoint = new Point(px, 0),
+                    EndPoint = new Point(px, h),
+                    Stroke = new SolidColorBrush(Color.FromRgb(255, 225, 110)),
+                    StrokeThickness = 2,
+                });
+            }
+        }
+    }
+
+    private void OnLanesPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_mixer is null) return;
+        var pt = e.GetPosition(LanesCanvas);
+        _laneDragging = true;
+        _laneDragged = false;
+        _laneDragX = pt.X;
+        _laneDragStart = _laneViewStart;
+        e.Pointer.Capture(LanesCanvas);
+    }
+
+    private void OnLanesPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_laneDragging || _mixer is null) return;
+        var pt = e.GetPosition(LanesCanvas);
+        double dx = pt.X - _laneDragX;
+        if (Math.Abs(dx) > 4) _laneDragged = true;
+        if (_laneDragged)
+        {
+            double trackW = Math.Max(10.0, LanesCanvas.Bounds.Width - 96.0);
+            _laneViewStart = _laneDragStart - (dx / trackW) * _laneShownSpan;
+            DrawLanes(_mixer.Peek());
+        }
+    }
+
+    private void OnLanesPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_laneDragging) return;
+        _laneDragging = false;
+        e.Pointer.Capture(null);
+        if (!_laneDragged && _mixer is not null)
+        {
+            var pt = e.GetPosition(LanesCanvas);
+            double trackW = Math.Max(10.0, LanesCanvas.Bounds.Width - 96.0);
+            double frac = Math.Clamp((pt.X - 96.0) / trackW, 0.0, 1.0);
+            double targetSec = _laneShownFrom + frac * _laneShownSpan;
+            _mixer.Jump(targetSec);
+            DrawLanes(_mixer.Peek());
+        }
+    }
+
+    private void OnLanesPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_mixer is null) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            double delta = e.Delta.Y > 0 ? 10.0 : -10.0;
+            ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + delta, 0.0, 100.0);
+        }
+        else
+        {
+            _laneViewStart -= e.Delta.Y * _laneShownSpan * 0.15;
+            DrawLanes(_mixer.Peek());
+        }
+        e.Handled = true;
     }
 }

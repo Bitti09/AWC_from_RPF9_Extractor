@@ -406,6 +406,43 @@ public partial class MainWindow : Window
         await window.ShowDialog(this);
     }
 
+    private async void OnOpenScoreMissionFlowClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedScorePiece is not { } piece)
+        {
+            ViewModel.StatusText = "Select a score piece first.";
+            return;
+        }
+
+        string archive = ViewModel.ScoreArchivePath;
+        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
+        {
+            ViewModel.StatusText = "Audio archive (audio.rpf) not found.";
+            return;
+        }
+
+        var music = ViewModel.ScoreMusic;
+        if (music.Scores.Count == 0)
+        {
+            ViewModel.StatusText = "Re-scan audio.rpf to load score sections for Mission Flow.";
+            return;
+        }
+
+        // Match the piece to its parent MusicScoreDef by name/subgroup, falling back to the first score.
+        var score = music.Scores.FirstOrDefault(s =>
+                        !string.IsNullOrWhiteSpace(piece.Subgroup) &&
+                        s.Name.Contains(piece.Subgroup, StringComparison.OrdinalIgnoreCase))
+                    ?? music.Scores.FirstOrDefault(s =>
+                        !string.IsNullOrWhiteSpace(piece.Name) &&
+                        s.Sections.Any(sec => sec.Title.Equals(piece.Name, StringComparison.OrdinalIgnoreCase)
+                                           || sec.Name.Equals(piece.Name, StringComparison.OrdinalIgnoreCase)))
+                    ?? music.Scores[0];
+
+        var window = new ScoreLiveWindow(music, score, archive, ViewModel.ScoreFlatHeadroom,
+            displayName: piece.Title, startTitle: piece.Title);
+        await window.ShowDialog(this);
+    }
+
     private async void OnContextSetTitleArtistClick(object? sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedStream is not { } stream) return;

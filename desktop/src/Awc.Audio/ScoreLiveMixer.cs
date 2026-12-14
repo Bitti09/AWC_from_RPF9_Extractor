@@ -398,7 +398,93 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
         }
     }
 
-    public void Seek(int offset) { /* a live player only moves by changing sections */ }
+    public void Seek(int offset) { /* a live player only moves by changing sections or Jump(seconds) */ }
+
+    /// <summary>
+    /// Jumps to <paramref name="seconds"/> inside the currently playing section: every stem plays from
+    /// where it would be at that time (counting <c>FromSeconds</c>, loops, and one-shot endings), and
+    /// the follow section is rescheduled for the remaining duration.
+    /// </summary>
+    public void Jump(double seconds)
+    {
+        lock (_gate)
+        {
+            if (_partIndex < 0 || _partIndex >= _parts.Count) return;
+            var part = _parts[_partIndex];
+            double maxSec = part.DurationSeconds > 0.1 ? part.DurationSeconds - 0.05 : 0.0;
+            long t = (long)Math.Round(Math.Clamp(seconds, 0.0, Math.Max(0.0, maxSec)) * Rate);
+
+            foreach (var v in _voices)
+            {
+                if (!v.Done && !v.IsHit && v.FadeLeft < 0) v.FadeLeft = FadeFrames;
+            }
+
+            _partStart = _now - t;
+            _partQueue.Clear();
+
+            foreach (var clip in part.Clips)
+            {
+                if (clip.Frames <= 0) continue;
+                var audio = ScoreClipAudioCache.Get(_archivePath, clip);
+                if (audio is null) continue;
+                long frames = audio.Pcm.Length / 2;
+                if (frames <= 0) continue;
+
+                long loopStart = LoopStartOf(clip, audio);
+                long clipStart = (long)Math.Round(clip.FromSeconds * Rate);
+                long startFrame;
+                long pos;
+                long fadeIn = 0;
+
+                if (t < clipStart)
+                {
+                    startFrame = _now + (clipStart - t);
+                    pos = 0;
+                }
+                else
+                {
+                    long into = t - clipStart;
+                    if (into < frames)
+                    {
+                        pos = into;
+                    }
+                    else if (loopStart >= 0)
+                    {
+                        pos = loopStart + (into - frames) % Math.Max(1, frames - loopStart);
+                    }
+                    else
+                    {
+                        continue; // one-shot already ended before t
+                    }
+
+                    startFrame = _now;
+                    fadeIn = FadeFrames;
+                }
+
+                var fresh = new Voice
+                {
+                    Clip = clip,
+                    Audio = audio,
+                    Start = startFrame,
+                    Pos = pos,
+                    LoopStart = loopStart,
+                    FadeIn = fadeIn,
+                };
+                (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, loopStart);
+                if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
+                _voices.Add(fresh);
+            }
+
+            if (_followSections)
+            {
+                int follow = NextPart(_partIndex);
+                if (follow >= 0 && follow != _partIndex)
+                {
+                    _partQueue.Add((_partStart + (long)Math.Round(part.DurationSeconds * Rate), follow));
+                }
+            }
+        }
+    }
 
     /// <summary>Whether a clip (by its play-state handle) has started since the player began (story conditions).</summary>
     public bool HasPlayed(uint handle) { lock (_gate) return handle != 0 && _playedHandles.Contains(handle); }
