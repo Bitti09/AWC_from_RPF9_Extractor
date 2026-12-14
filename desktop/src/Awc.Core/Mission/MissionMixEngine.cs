@@ -722,9 +722,11 @@ public static partial class MissionMixEngine
         Action<double, string>? onProgress = null,
         CancellationToken cancellationToken = default)
     {
+        onProgress?.Invoke(0.02, string.IsNullOrWhiteSpace(namesPath) ? "Building score event dictionary…" : $"Loading extra names: {Path.GetFileName(namesPath)}…");
         var extraNames = string.IsNullOrWhiteSpace(namesPath) ? null : LoadNameFile(namesPath);
         var (eventDict, bySubgroup) = BuildEventDict(scorePieces, extraNames);
 
+        onProgress?.Invoke(0.05, "Listing script files…");
         // Optional SixNG index.jsonl metadata
         var indexMeta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string idxPath = Path.Combine(scriptsDir, "index.jsonl");
@@ -758,13 +760,15 @@ public static partial class MissionMixEngine
             NamesPath = namesPath ?? string.Empty,
         };
 
+        onProgress?.Invoke(0.08, $"Found {files.Count:N0} script file(s); scanning…");
         for (int i = 0; i < files.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             string file = files[i];
-            if (i % 10 == 0)
+            if (i == 0 || (i + 1) % 10 == 0 || i == files.Count - 1)
             {
-                onProgress?.Invoke((i + 1) / (double)Math.Max(1, files.Count), Path.GetFileName(file));
+                onProgress?.Invoke(0.08 + 0.92 * ((i + 1) / (double)Math.Max(1, files.Count)),
+                    $"Scanning {i + 1:N0}/{files.Count:N0}: {Path.GetFileName(file)}");
             }
 
             string text;

@@ -3510,26 +3510,44 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
 
         BeginWork("Scanning mission scripts…");
+        CrashLogger.LogInfo($"Scanning mission scripts: '{ScriptsFolder}' (extra names: '{ExtraNamesPath}')");
         try
         {
             _settings.LastScriptsDir = ScriptsFolder;
             _settings.LastNamesPath = ExtraNamesPath;
             SaveSettings();
 
+            int lastLoggedPct = -10;
             var res = await Task.Run(() => MissionMixEngine.ScanScriptFolder(
                 ScriptsFolder,
                 _scoreCache.Pieces,
                 string.IsNullOrWhiteSpace(ExtraNamesPath) ? null : ExtraNamesPath,
-                (f, msg) => Dispatcher.UIThread.Post(() => { ProgressValue = f; StatusText = msg; }),
+                (f, msg) =>
+                {
+                    int pct = (int)(f * 100);
+                    if (pct >= lastLoggedPct + 10 || f < 0.09)
+                    {
+                        lastLoggedPct = pct;
+                        CrashLogger.LogVerbose($"[MissionScan] {pct}% {msg}");
+                    }
+                    Dispatcher.UIThread.Post(() => { ProgressValue = f; StatusText = msg; });
+                },
                 _workCts!.Token));
 
             _missionCache = res;
             MissionMixEngine.SaveCache(res, _paths);
             RefreshMissionList();
             StatusText = $"Found {res.Missions.Count} scripts ({res.MatchedCount} matched, {res.SubgroupCount} linked).";
+            CrashLogger.LogInfo(StatusText);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = I18n.Tr("st_cancelled");
+            CrashLogger.LogInfo("Mission script scan cancelled.");
         }
         catch (Exception ex)
         {
+            CrashLogger.LogError("ScanMissionScriptsAsync", ex);
             StatusText = $"Script scan error: {ex.Message}";
         }
         finally
