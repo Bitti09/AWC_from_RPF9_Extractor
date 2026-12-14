@@ -3837,7 +3837,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         _missionCache = MissionMixEngine.LoadCache(_paths);
         RefreshFilteredScore();
         RefreshMissionList();
-        CrashLogger.LogInfo($"Loaded score cache: {_scoreCache.Pieces.Count} total pieces ({FilteredScorePieces.Count} visible at >= {ScoreMinSeconds}s)");
+        CrashLogger.LogInfo($"Loaded score cache (schema v{_scoreCache.SchemaVersion}, catalog v{ScoreCatalogBuilder.Version}, {_scoreCache.Music.Scores.Count} music scores): {_scoreCache.Pieces.Count} total pieces ({FilteredScorePieces.Count} visible at >= {ScoreMinSeconds}s)");
     }
 
     private void RefreshFilteredStreams()
