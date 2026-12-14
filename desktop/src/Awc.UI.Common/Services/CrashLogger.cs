@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text;
+using Awc.Core;
 
 namespace Awc.UI.Common.Services;
 
@@ -30,8 +32,9 @@ public static class CrashLogger
             LogError("AppDomain.UnhandledException", e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) =>
             LogError("TaskScheduler.UnobservedTaskException", e.Exception);
+        AwcLog.Sink = msg => LogVerbose($"[AWC] {msg}");
 
-        LogInfo($"=== {appName} started ===");
+        LogInfo($"=== {appName} started (log: {_logPath}) ===");
     }
 
     public static void LogInfo(string message) => Write("INFO", message);
@@ -69,6 +72,10 @@ public static class CrashLogger
     private static void Write(string level, string message)
     {
         string line = $"[{DateTime.Now:HH:mm:ss}] [{level}] {message}";
+#if DEBUG
+        Debug.WriteLine(line);
+        try { Console.Error.WriteLine(line); } catch { /* ignore when no stderr */ }
+#endif
         lock (Sync)
         {
             Buffer.Add(line);
