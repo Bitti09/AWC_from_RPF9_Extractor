@@ -72,7 +72,7 @@ public static class WavWriter
         short bitsPerSample = WriteFloat32 ? (short)32 : (short)16;
         short formatTag = WriteFloat32 ? (short)3 : (short)1;
         short blockAlign = (short)(channels * (bitsPerSample / 8));
-        int headerSize = WriteFloat32 ? 48 : 44;
+        int headerSize = WriteFloat32 ? 46 : 44;
 
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
         Span<byte> header = stackalloc byte[headerSize];
@@ -209,8 +209,8 @@ public static class WavWriter
         if (isFloat)
         {
             BinaryPrimitives.WriteInt16LittleEndian(hdr[36..38], 0); // cbSize (float minimum extensible)
-            "data"u8.CopyTo(hdr[40..44]);
-            BinaryPrimitives.WriteUInt32LittleEndian(hdr[44..48], dataBytes);
+            "data"u8.CopyTo(hdr[38..42]);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr[42..46], dataBytes);
         }
         else
         {
