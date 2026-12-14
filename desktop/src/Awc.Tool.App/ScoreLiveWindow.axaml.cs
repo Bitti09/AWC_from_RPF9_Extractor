@@ -219,6 +219,7 @@ public partial class ScoreLiveWindow : Window
     {
         _model = model;
         _score = score;
+        MissionFlowExpander.IsVisible = true;
         // Mission order: the type 103 event numbers, not the order the objects happen to sit in the file.
         var ordered = OrderedSections(score);
         var parts = ScoreEngine.PartsOf(score, ordered);
