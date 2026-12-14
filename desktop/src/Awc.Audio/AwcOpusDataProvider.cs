@@ -123,7 +123,7 @@ public sealed class AwcOpusDataProvider : ISoundDataProvider
             _stereoAvailable = 0;
             _eofFired = false;
 
-            if (_source.PacketCount == 0)
+            if (!_source.HasPacket(0))
             {
                 _positionSamples = 0;
                 return;
@@ -232,7 +232,7 @@ public sealed class AwcOpusDataProvider : ISoundDataProvider
     private bool DecodeNextPacketRawLocked(out int decodedFrames)
     {
         decodedFrames = 0;
-        if (_nextPacketIndex >= _source.PacketCount)
+        if (!_source.HasPacket(_nextPacketIndex))
         {
             return false;
         }

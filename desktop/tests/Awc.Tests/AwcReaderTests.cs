@@ -672,6 +672,69 @@ public sealed class AwcReaderTests
         }
     }
 
+    [Fact]
+    public void MusicOpusPacketSource_LazyParse_MatchesEagerByteForByte()
+    {
+        var p1 = Pkt(Toc20Stereo, 1);
+        var p2 = Pkt(Toc20Stereo, 2);
+        var p3 = Pkt(Toc20Stereo, 3);
+        var p4 = Pkt(Toc20Stereo, 4);
+        var b0 = BuildBlock(1, [1], [0], [2 * 960 * 2], [[SubBlock(p1, p2)]]);
+        var b1 = BuildBlock(1, [1], [1 * 960 * 2], [2 * 960 * 2], [[SubBlock(p2, p3, p4)]]);
+
+        var fixture = OneStreamFixture([b0, b1], samples: 3 * 960 * 2, blockCount: 2);
+        fixture.BlockSize = 0x1000;
+        string path = WriteTemp(fixture.Build());
+        try
+        {
+            var awc = new AwcFile(path);
+            using var lazy = new MusicOpusPacketSource(awc, 0, applyHeadroom: true, eager: false);
+            using var eager = new MusicOpusPacketSource(awc, 0, applyHeadroom: true, eager: true);
+
+            // Construction only parses block 0 in lazy mode.
+            Assert.Equal(2, lazy.TotalBlockCount);
+            Assert.Equal(1, lazy.ParsedBlockCount);
+            Assert.Equal(2, eager.ParsedBlockCount);
+            Assert.Equal(eager.SeekTable, lazy.SeekTable);
+
+            // Reading/seeking advances lazy blocks and yields identical packets.
+            Assert.True(lazy.HasPacket(0));
+            Assert.Equal(1, lazy.ParsedBlockCount);
+            Assert.Equal(eager.PacketCount, lazy.PacketCount);
+            Assert.Equal(2, lazy.ParsedBlockCount);
+            Assert.Equal(eager.TotalPcmFrames, lazy.TotalPcmFrames);
+
+            var bufA = new byte[64];
+            var bufB = new byte[64];
+            for (int i = 0; i < eager.PacketCount; i++)
+            {
+                Assert.Equal(eager.GetPacketInfo(i), lazy.GetPacketInfo(i));
+                int lenA = eager.ReadPacket(i, bufA);
+                int lenB = lazy.ReadPacket(i, bufB);
+                Assert.Equal(lenA, lenB);
+                Assert.Equal(bufA[..lenA], bufB[..lenB]);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void AwcChunkData_And_OpenViStrings_InitialsFilter()
+    {
+        Assert.Equal("GranularGrains", AwcChunkData.TagName(0x5A));
+        Assert.Equal("GranularLoops", AwcChunkData.TagName(0xD9));
+        Assert.Equal("Midi", AwcChunkData.TagName(0x68));
+        Assert.Equal("Gesture", AwcChunkData.TagName(0x2B));
+
+        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "ATTACK_01"));
+        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "CURSE_02"));
+        Assert.False(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "FLOW_S000AUD"));
+        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("generic_sfx.awc", "ZEBRA"));
+    }
+
     // ------------------------------------------------------------------ markers
 
     [Fact]

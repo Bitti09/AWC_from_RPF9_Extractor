@@ -1067,7 +1067,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             ? idxInfo.Station
                             : (!string.IsNullOrWhiteSpace(rec?.Station) ? rec.Station : "Unassigned");
 
-                        string? openVi = OpenViStrings.Resolve(st.Id);
+                        string? openVi = OpenViStrings.Resolve(st.Id, item.Name);
                         string title = !string.IsNullOrWhiteSpace(idxInfo.Title) ? idxInfo.Title
                             : !string.IsNullOrWhiteSpace(rec?.Title) ? rec.Title
                             : !string.IsNullOrWhiteSpace(adName) ? adName
@@ -1315,11 +1315,21 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             ? $"{st.PlayBegin} – {st.PlayEnd}"
                             : "—",
                         Markers = markers,
-                        Chunks = st.Chunks.Select(c => new StreamChunkRow($"0x{c.Type:X2}", $"0x{c.Offset:X}", $"{c.Size:N0}")).ToList(),
-                        RawChunks = st.RawChunks.Select(c => new StreamRawChunkRow(
-                            $"0x{c.Type:X2}",
-                            $"{c.Data.Length:N0} B",
-                            c.Data.Length == 0 ? string.Empty : Convert.ToHexString(c.Data.AsSpan(0, Math.Min(32, c.Data.Length))).ToLowerInvariant())).ToList(),
+                        Chunks = st.Chunks.Select(c =>
+                        {
+                            string tn = AwcChunkData.TagName(c.Type);
+                            string label = string.IsNullOrEmpty(tn) ? $"0x{c.Type:X2}" : $"0x{c.Type:X2} {tn}";
+                            return new StreamChunkRow(label, $"0x{c.Offset:X}", $"{c.Size:N0}");
+                        }).ToList(),
+                        RawChunks = st.RawChunks.Select(c =>
+                        {
+                            string tn = AwcChunkData.TagName(c.Type);
+                            string label = string.IsNullOrEmpty(tn) ? $"0x{c.Type:X2}" : $"0x{c.Type:X2} {tn}";
+                            return new StreamRawChunkRow(
+                                label,
+                                $"{c.Data.Length:N0} B",
+                                c.Data.Length == 0 ? string.Empty : Convert.ToHexString(c.Data.AsSpan(0, Math.Min(32, c.Data.Length))).ToLowerInvariant());
+                        }).ToList(),
                     },
                     Stream = st,
                     Awc = awc,
@@ -1746,14 +1756,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             int renamed = 0;
             foreach (var s in _allStreams)
             {
-                string? name = OpenViStrings.Resolve(s.StreamId);
-                if (name is null) continue;
                 // only replace the synthesized "<file>_<index>_<sid>" title, never a user/credits/game name
-                if (s.Title.EndsWith($"_{s.StreamIndex}_{s.StreamIdHex}", StringComparison.Ordinal))
-                {
-                    s.Title = name;
-                    renamed++;
-                }
+                string suffix = $"_{s.StreamIndex}_{s.StreamIdHex}";
+                if (!s.Title.EndsWith(suffix, StringComparison.Ordinal)) continue;
+                string bankName = s.Title[..^suffix.Length];
+                string? name = OpenViStrings.Resolve(s.StreamId, bankName);
+                if (name is null) continue;
+                s.Title = name;
+                renamed++;
             }
 
             RefreshFilteredStreams();

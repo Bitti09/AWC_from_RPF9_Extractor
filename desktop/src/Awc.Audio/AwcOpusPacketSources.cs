@@ -348,15 +348,15 @@ public sealed class RawBankOpusPacketSource : IAwcOpusPacketSource
 
 internal static class PacketIndexSearch
 {
-    public static int Find(OpusPacketInfo[] index, long targetSample)
+    public static int Find(IReadOnlyList<OpusPacketInfo> index, long targetSample)
     {
-        return FindRange(index, 0, index.Length - 1, targetSample);
+        return FindRange(index, 0, index.Count - 1, targetSample);
     }
 
     /// <summary>Last index in [from, to] with SampleStart ≤ targetSample, else from.</summary>
-    public static int FindRange(OpusPacketInfo[] index, int from, int to, long targetSample)
+    public static int FindRange(IReadOnlyList<OpusPacketInfo> index, int from, int to, long targetSample)
     {
-        if (index.Length == 0 || from > to)
+        if (index.Count == 0 || from > to)
         {
             return 0;
         }

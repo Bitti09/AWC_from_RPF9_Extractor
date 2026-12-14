@@ -339,9 +339,28 @@ public static class AwcMarkerTable
     }
 }
 
-/// <summary>Payload decoders for individual chunks.</summary>
+/// <summary>Payload decoders and tag names for individual AWC chunks.</summary>
 public static class AwcChunkData
 {
+    /// <summary>Human-readable name for a documented AWC chunk tag byte (SparkIV <c>AwcChunkType</c> + spec).</summary>
+    public static string TagName(byte tag) => tag switch
+    {
+        0x2B => "Gesture",
+        0x36 => "Peak",
+        0x48 => "StreamFormat",
+        0x55 => "Data",
+        0x5A => "GranularGrains",
+        0x5C => "Animation",
+        0x68 => "Midi",
+        0x76 => "Format",
+        0xA3 => "SeekTable",
+        0xB2 => "Metadata",
+        0xBD => "Markers",
+        0xD9 => "GranularLoops",
+        0xFA => "Format",
+        _ => string.Empty,
+    };
+
     /// <summary>
     /// Parses a <c>0xA3</c> seek_table payload: u32 entry count followed by u32 sample positions.
     /// Returns null when the payload is too small or the count exceeds the payload.

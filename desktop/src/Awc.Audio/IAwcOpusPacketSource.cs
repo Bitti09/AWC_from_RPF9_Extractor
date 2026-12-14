@@ -17,6 +17,7 @@ public interface IAwcOpusPacketSource : IDisposable
     short OutputGainQ78 { get; }
     int PacketCount { get; }
     long TotalPcmFrames { get; }
+    bool HasPacket(int packetIndex) => packetIndex >= 0 && packetIndex < PacketCount;
     OpusPacketInfo GetPacketInfo(int packetIndex);
     int ReadPacket(int packetIndex, Span<byte> destination);
     int FindPacketIndexForFrame(long targetPcmFrame);

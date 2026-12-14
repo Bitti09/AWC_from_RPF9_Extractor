@@ -6,46 +6,71 @@ namespace Awc.Audio;
 
 /// <summary>
 /// Reads the raw Opus packets of one sub-stream of a multichannel <see cref="AwcFile"/> (standalone
-/// or sliced inside an RPF9 archive) with zero temporary files. The shared
-/// <see cref="AwcBlockReader"/> applies each block's <c>block_samples / channels</c> frame budget
-/// and removes the packets that overlap into the next block (<c>skip_samples</c>), so duplicated
-/// boundary packets never reach the decoder and the stream runs exactly its declared length.
-/// The per-sub-stream seek tables of the container describe one sample position per 2 KiB
-/// sub-block; they are parsed and validated per block, and the equivalent emitted-position grid
-/// bounds <see cref="FindPacketIndexForFrame"/> to a single sub-block — sample-exact seeking
-/// without scanning packets.
+/// or sliced inside an RPF9 archive) with zero temporary files.
+/// <para>
+/// Construction performs only a header-and-seek-table pass (<c>24*n + 4*sum(counts)</c> bytes per
+/// block, ~0.05% of block payload) plus block 0, then parses subsequent blocks lazily as playback
+/// or seeking reaches them — falling back to eager parsing if any seek table is non-monotonic.
+/// </para>
 /// </summary>
 public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
 {
     private readonly record struct PacketSlice(long FileOffset, ushort Length, long SampleStart, int FrameSamples);
 
+    private readonly record struct BlockMeta(
+        long BlockFileOffset,
+        int ToRead,
+        int SubStreamOffset,
+        int SubBlockCount,
+        uint SkipSamples,
+        uint BlockSamples,
+        uint[] RawSeekOffsets);
+
     private readonly FileStream _stream;
     private readonly List<PacketSlice> _packets = [];
-
-    /// <summary>Emitted sample position where each indexed sub-block's first kept packet starts.</summary>
+    private readonly List<OpusPacketInfo> _index = [];
     private readonly List<long> _gridStarts = [];
-
-    /// <summary>Packet index at which each indexed sub-block begins.</summary>
     private readonly List<int> _gridFirstPacket = [];
+    private readonly List<BlockMeta> _blocks = [];
+    private readonly AwcSubStreamState _state = new();
+    private readonly AwcPacketRef[] _scratchPackets;
+    private readonly byte[] _scratchBlock;
+    private readonly uint _declaredFrames;
+    private int _nextBlock;
+    private long _sampleCursor;
+    private bool _seekTableBad;
 
     /// <summary>Raw seek-table entries read from the container (continuous timeline, one per 2 KiB sub-block).</summary>
     public IReadOnlyList<uint> SeekTable { get; } = [];
 
-    private readonly OpusPacketInfo[] _index;
+    /// <summary>Number of blocks parsed so far (diagnostics / lazy-loading tests).</summary>
+    public int ParsedBlockCount => _nextBlock;
+
+    /// <summary>Total number of blocks discovered in the container header pass.</summary>
+    public int TotalBlockCount => _blocks.Count;
 
     public int SourceChannels { get; }
     public int SampleRate => AudioPipelineConfig.DefaultSampleRate;
+
     /// <summary>
-    /// The frames discarded in front of the decode. The encoder's run-in (the streamed music's, 1920 samples or
-    /// more, whose last 20 ms repeat the track's end) is added here, so playback and seeking start on the track
-    /// (SparkIV's <c>TrimStreamedOpus</c>).
+    /// The frames discarded in front of the decode. The encoder's run-in (1920+ samples on streamed music)
+    /// is added here when detected, so playback and seeking start on the track (SparkIV's <c>TrimStreamedOpus</c>).
     /// </summary>
     public int PreSkipSamples { get; private set; } = AudioPipelineConfig.StandardOpusPreSkip;
     public short OutputGainQ78 { get; }
-    public int PacketCount => _packets.Count;
+
+    public int PacketCount
+    {
+        get
+        {
+            EnsureAllBlocks();
+            return _packets.Count;
+        }
+    }
+
     public long TotalPcmFrames { get; private set; }
 
-    public MusicOpusPacketSource(AwcFile awc, int streamIndex, bool applyHeadroom = true)
+    public MusicOpusPacketSource(AwcFile awc, int streamIndex, bool applyHeadroom = true, bool eager = false)
     {
         if (streamIndex < 0 || streamIndex >= awc.Streams.Count)
         {
@@ -63,153 +88,130 @@ public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
         _stream = new FileStream(awc.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
 
         int nch = awc.Streams.Count;
-        var blk = new byte[awc.BlockSize];
+        int hdrLen = 0x18 * nch;
+        var hdrBuf = new byte[hdrLen];
         var counts = new int[nch];
-        int subBlockCount = (awc.BlockSize + AwcBlockReader.SubBlockSize - 1) / AwcBlockReader.SubBlockSize;
-        var packets = new AwcPacketRef[subBlockCount * 700 + 64];
-        var state = new AwcSubStreamState();
-        var seek = new List<uint>();
-        long sampleCursor = 0;
-        bool seekTableBad = false;
+        int maxSubBlocks = (awc.BlockSize + AwcBlockReader.SubBlockSize - 1) / AwcBlockReader.SubBlockSize;
+        _scratchPackets = new AwcPacketRef[maxSubBlocks * 700 + 64];
+        _scratchBlock = new byte[awc.BlockSize];
 
+        var seek = new List<uint>();
+        long prevRawSeek = -1;
+
+        // 1. Header-only pass: read 24*n + 4*sum(counts) bytes per block without touching packet payloads.
         for (int b = 0; b < awc.NumberOfBlocks; b++)
         {
             long off = awc.DataOffset + (long)b * awc.BlockSize;
             int toRead = (int)Math.Min(awc.BlockSize, awc.DataOffset + awc.DataSize - off);
+            if (toRead < hdrLen) break;
+
             long blockFileOffset = awc.BaseOffset + off;
             _stream.Seek(blockFileOffset, SeekOrigin.Begin);
-            int got = ReadExact(_stream, blk.AsSpan(0, toRead));
-            if (got < 0x18 * nch)
-            {
-                break;
-            }
+            if (ReadExact(_stream, hdrBuf) < hdrLen) break;
 
+            int entSum = 0;
             bool corrupt = false;
             for (int c = 0; c < nch; c++)
             {
-                int e = BinaryPrimitives.ReadInt32LittleEndian(blk.AsSpan(0x18 * c + 4, 4));
+                int e = BinaryPrimitives.ReadInt32LittleEndian(hdrBuf.AsSpan(0x18 * c + 4, 4));
                 if (e < 0 || e > 4096)
                 {
                     corrupt = true;
                     break;
                 }
-
                 counts[c] = e;
+                entSum += e;
             }
+            if (corrupt) break;
 
-            if (corrupt)
+            int subCount = counts[streamIndex];
+            int seekBytes = 4 * entSum;
+            var seekBuf = seekBytes > 0 ? new byte[seekBytes] : [];
+            if (seekBytes > 0 && ReadExact(_stream, seekBuf) < seekBytes) break;
+
+            int mySeekBase = 0;
+            for (int c = 0; c < streamIndex; c++) mySeekBase += counts[c];
+
+            var blockSeek = new uint[subCount];
+            for (int sb = 0; sb < subCount; sb++)
             {
-                break;
+                uint sPos = BinaryPrimitives.ReadUInt32LittleEndian(seekBuf.AsSpan((mySeekBase + sb) * 4, 4));
+                blockSeek[sb] = sPos;
+                seek.Add(sPos);
+                if (sPos < prevRawSeek) _seekTableBad = true;
+                prevRawSeek = sPos;
             }
 
-            int dataStart = AwcBlockReader.DataStart(nch, counts);
-            int subStreamDataStart = dataStart;
-            for (int c = 0; c < streamIndex; c++)
-            {
-                subStreamDataStart += counts[c] * 0x800;
-            }
+            int pos = ((hdrLen + 4 * entSum) + 0x7FF) & ~0x7FF;
+            for (int c = 0; c < streamIndex; c++) pos += counts[c] * AwcBlockReader.SubBlockSize;
 
-            int parsed = 0;
-            for (int e = 0; e < counts[streamIndex]; e++)
-            {
-                int entStart = subStreamDataStart + e * 0x800;
-                if (entStart >= got)
-                {
-                    break;
-                }
+            uint skipSamples = BinaryPrimitives.ReadUInt32LittleEndian(hdrBuf.AsSpan(0x18 * streamIndex + 8, 4));
+            uint blockSamples = BinaryPrimitives.ReadUInt32LittleEndian(hdrBuf.AsSpan(0x18 * streamIndex + 12, 4));
 
-                int entLen = Math.Min(0x800, got - entStart);
-                parsed += AwcBlockReader.ParseSubBlockPackets(blk.AsSpan(), entStart, entLen, packets.AsSpan(parsed, packets.Length - parsed));
-                if (parsed >= packets.Length)
-                {
-                    break;
-                }
-            }
-
-            var header = AwcSubStreamHeader.Read(blk.AsSpan(0, 0x18 * nch), streamIndex);
-            if (counts[streamIndex] > 0)
-            {
-                var table = AwcBlockReader.ReadSeekTable(
-                    blk.AsSpan(), AwcBlockReader.SeekTableOffset(streamIndex, counts), counts[streamIndex]);
-                for (int i = 1; i < table.Length && !seekTableBad; i++)
-                {
-                    if (table[i] < table[i - 1])
-                    {
-                        seekTableBad = true;
-                        AwcLog.Info($"{awc.Name}: sub-stream {streamIndex} seek table is not monotonic (block {b}); ignoring it");
-                    }
-                }
-
-                if (!seekTableBad)
-                {
-                    seek.AddRange(table);
-                }
-            }
-
-            if (parsed == 0)
-            {
-                continue;
-            }
-
-            var (first, end, shortfall) = AwcBlockReader.TrimBlockPackets(
-                blk.AsSpan(), packets.AsSpan(0, parsed), header.BlockSamples, header.SkipSamples, SourceChannels, state);
-
-            int gridSubBlock = -1;
-            for (int i = first; i < end; i++)
-            {
-                int subBlock = (packets[i].Offset - subStreamDataStart) / 0x800;
-                if (subBlock != gridSubBlock)
-                {
-                    gridSubBlock = subBlock;
-                    _gridStarts.Add(sampleCursor);
-                    _gridFirstPacket.Add(_packets.Count);
-                }
-
-                var p = packets[i];
-                _packets.Add(new PacketSlice(blockFileOffset + p.Offset, (ushort)p.Length, sampleCursor, p.Frames));
-                sampleCursor += p.Frames;
-            }
-
-            state.SetTail(blk.AsSpan(), packets.AsSpan(0, end), end);
-            state.PrevShortfall = shortfall;
+            _blocks.Add(new BlockMeta(blockFileOffset, toRead, pos, subCount, skipSamples, blockSamples, blockSeek));
         }
 
         SeekTable = seek.ToArray();
-        _index = new OpusPacketInfo[_packets.Count];
-        for (int i = 0; i < _packets.Count; i++)
-        {
-            _index[i] = new OpusPacketInfo(_packets[i].SampleStart, _packets[i].FrameSamples);
-        }
+        _declaredFrames = st.HeaderSamples > 0 ? st.HeaderSamples / (uint)Math.Max(1, st.OpusChannels) : 0;
 
-        // Streamed music carries the encoder's run-in in front (SparkIV's TrimStreamedOpus): when the decode is
-        // that much longer than the stream's declared sample count, the run-in is skipped like the Opus pre-skip.
-        long declared = st.HeaderSamples > 0 ? st.HeaderSamples / (uint)Math.Max(1, st.OpusChannels) : 0;
-        long decoded = Math.Max(0, sampleCursor - AudioPipelineConfig.StandardOpusPreSkip);
-        long extra = declared > 0 ? decoded - declared : 0;
-        if (extra is >= 1920 and <= 60000)
+        if (eager || _seekTableBad || _declaredFrames == 0)
         {
-            PreSkipSamples = AudioPipelineConfig.StandardOpusPreSkip + (int)extra;
+            EnsureAllBlocks();
         }
-
-        TotalPcmFrames = Math.Max(0, sampleCursor - PreSkipSamples);
+        else if (_blocks.Count > 0)
+        {
+            ParseNextBlock();
+            TotalPcmFrames = _blocks.Count == 1
+                ? Math.Max(0, _sampleCursor - PreSkipSamples)
+                : _declaredFrames;
+        }
     }
 
-    public OpusPacketInfo GetPacketInfo(int packetIndex) => _index[packetIndex];
+    public bool HasPacket(int packetIndex)
+    {
+        if (packetIndex < 0) return false;
+        while (_packets.Count <= packetIndex && _nextBlock < _blocks.Count)
+        {
+            ParseNextBlock();
+        }
+
+        return packetIndex < _packets.Count;
+    }
+
+    public OpusPacketInfo GetPacketInfo(int packetIndex)
+    {
+        if (!HasPacket(packetIndex))
+        {
+            throw new ArgumentOutOfRangeException(nameof(packetIndex));
+        }
+
+        return _index[packetIndex];
+    }
 
     public int ReadPacket(int packetIndex, Span<byte> destination)
     {
+        if (!HasPacket(packetIndex))
+        {
+            throw new ArgumentOutOfRangeException(nameof(packetIndex));
+        }
+
         var p = _packets[packetIndex];
         _stream.Seek(p.FileOffset, SeekOrigin.Begin);
         return ReadExact(_stream, destination[..p.Length]);
     }
 
     /// <summary>
-    /// Sample-exact packet lookup: the sub-block position grid (the seek tables' emitted timeline)
-    /// bounds the search to one sub-block, then the packets inside it are binary-searched.
+    /// Sample-exact packet lookup: parses only up to the block containing <paramref name="targetPcmFrame"/>,
+    /// then uses the emitted sub-block position grid to binary-search a single sub-block.
     /// </summary>
     public int FindPacketIndexForFrame(long targetPcmFrame)
     {
         long target = targetPcmFrame + PreSkipSamples;
+        while (_nextBlock < _blocks.Count && _sampleCursor <= target)
+        {
+            ParseNextBlock();
+        }
+
         if (_gridFirstPacket.Count > 0)
         {
             int lo = 0, hi = _gridStarts.Count - 1;
@@ -242,17 +244,93 @@ public sealed class MusicOpusPacketSource : IAwcOpusPacketSource
         return PacketIndexSearch.Find(_index, target);
     }
 
+    private void EnsureAllBlocks()
+    {
+        while (_nextBlock < _blocks.Count)
+        {
+            ParseNextBlock();
+        }
+    }
+
+    private void ParseNextBlock()
+    {
+        if (_nextBlock >= _blocks.Count) return;
+        var meta = _blocks[_nextBlock++];
+
+        int payloadLen = meta.ToRead - meta.SubStreamOffset;
+        if (payloadLen > 0 && meta.SubBlockCount > 0)
+        {
+            _stream.Seek(meta.BlockFileOffset + meta.SubStreamOffset, SeekOrigin.Begin);
+            int readLen = Math.Min(payloadLen, meta.SubBlockCount * AwcBlockReader.SubBlockSize);
+            int got = ReadExact(_stream, _scratchBlock.AsSpan(meta.SubStreamOffset, readLen));
+            int availEnd = meta.SubStreamOffset + got;
+
+            int parsed = 0;
+            for (int e = 0; e < meta.SubBlockCount; e++)
+            {
+                int entStart = meta.SubStreamOffset + e * AwcBlockReader.SubBlockSize;
+                if (entStart >= availEnd) break;
+                int entLen = Math.Min(AwcBlockReader.SubBlockSize, availEnd - entStart);
+                parsed += AwcBlockReader.ParseSubBlockPackets(
+                    _scratchBlock.AsSpan(0, availEnd),
+                    entStart,
+                    entLen,
+                    _scratchPackets.AsSpan(parsed, _scratchPackets.Length - parsed));
+                if (parsed >= _scratchPackets.Length) break;
+            }
+
+            if (parsed > 0)
+            {
+                var (start, end, shortfall) = AwcBlockReader.TrimBlockPackets(
+                    _scratchBlock.AsSpan(0, availEnd),
+                    _scratchPackets.AsSpan(0, parsed),
+                    meta.BlockSamples,
+                    meta.SkipSamples,
+                    SourceChannels,
+                    _state);
+
+                int lastSubBlock = -1;
+                for (int i = start; i < end; i++)
+                {
+                    var p = _scratchPackets[i];
+                    int subBlock = (p.Offset - meta.SubStreamOffset) / AwcBlockReader.SubBlockSize;
+                    if (!_seekTableBad && subBlock != lastSubBlock && subBlock < meta.RawSeekOffsets.Length)
+                    {
+                        lastSubBlock = subBlock;
+                        _gridStarts.Add(_sampleCursor);
+                        _gridFirstPacket.Add(_packets.Count);
+                    }
+
+                    _packets.Add(new PacketSlice(meta.BlockFileOffset + p.Offset, (ushort)p.Length, _sampleCursor, p.Frames));
+                    _index.Add(new OpusPacketInfo(_sampleCursor, p.Frames));
+                    _sampleCursor += p.Frames;
+                }
+
+                _state.SetTail(_scratchBlock.AsSpan(0, availEnd), _scratchPackets.AsSpan(0, end), end);
+                _state.PrevShortfall = shortfall;
+            }
+        }
+
+        if (_nextBlock == _blocks.Count)
+        {
+            long decoded = Math.Max(0, _sampleCursor - AudioPipelineConfig.StandardOpusPreSkip);
+            long extra = _declaredFrames > 0 ? decoded - _declaredFrames : 0;
+            if (extra is >= 1920 and <= 60000)
+            {
+                PreSkipSamples = AudioPipelineConfig.StandardOpusPreSkip + (int)extra;
+            }
+
+            TotalPcmFrames = Math.Max(0, _sampleCursor - PreSkipSamples);
+        }
+    }
+
     private static int ReadExact(Stream s, Span<byte> buf)
     {
         int total = 0;
         while (total < buf.Length)
         {
             int n = s.Read(buf[total..]);
-            if (n == 0)
-            {
-                break;
-            }
-
+            if (n == 0) break;
             total += n;
         }
 

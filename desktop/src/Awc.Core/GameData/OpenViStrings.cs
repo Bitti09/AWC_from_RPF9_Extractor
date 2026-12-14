@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Awc.Core.Hashing;
 using Awc.Core.Storage;
 
@@ -89,10 +90,31 @@ public static class OpenViStrings
         return map.Count;
     }
 
-    public static string? Resolve(uint streamId)
+    private static readonly Regex AiMainBankRegex = new(@"_ai_main_([a-z])([a-z])$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Speech banks like <c>jason_ai_main_ac.awc</c> only hold tracks whose first letter falls in the suffix
+    /// range (<c>A..C</c>, <c>D..F</c>, …, <c>Y..Z</c>; SparkIV <c>AwcNames.InitialsOf</c>). Filtering out
+    /// names outside that range eliminates false 29-bit stream ID hash collisions.
+    /// </summary>
+    public static bool FitsBankInitials(string? bankName, string? trackName)
     {
-        if (ByHash.TryGetValue(streamId, out var name)) return name;
-        return ByMasked.TryGetValue(streamId & Joaat.StreamIdMask, out var masked) ? masked : null;
+        if (string.IsNullOrWhiteSpace(bankName) || string.IsNullOrWhiteSpace(trackName)) return true;
+        var m = AiMainBankRegex.Match(Path.GetFileNameWithoutExtension(bankName));
+        if (!m.Success) return true;
+        char lo = char.ToLowerInvariant(m.Groups[1].Value[0]);
+        char hi = char.ToLowerInvariant(m.Groups[2].Value[0]);
+        if (lo > hi) return true;
+        char ch = char.ToLowerInvariant(trackName[0]);
+        return ch >= lo && ch <= hi;
+    }
+
+    public static string? Resolve(uint streamId, string? bankName = null)
+    {
+        if (ByHash.TryGetValue(streamId, out var name) && FitsBankInitials(bankName, name)) return name;
+        return ByMasked.TryGetValue(streamId & Joaat.StreamIdMask, out var masked) && FitsBankInitials(bankName, masked)
+            ? masked
+            : null;
     }
 
     private static void Add(Dictionary<string, string> map, string name, string display)
