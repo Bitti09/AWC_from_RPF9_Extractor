@@ -155,7 +155,7 @@ public static partial class GameConfigReader
 
             foreach (string v in variants)
             {
-                if (v.Length < 4) continue;
+                if (!IsPlausibleStreamIdentifier(v)) continue;
                 uint h = Joaat.Hash(v) & AwcConstants.StreamIdMask;
                 if (wantByMasked.TryGetValue(h, out uint fullId) && !resolved.ContainsKey(fullId))
                 {
@@ -164,6 +164,23 @@ public static partial class GameConfigReader
             }
         }
         return resolved;
+    }
+
+    /// <summary>
+    /// Filters out random binary ASCII runs (e.g. "7=qu", "@ Arf") that collide on 29-bit joaat hashes:
+    /// real RAGE stream/sound identifiers start with an alphanumeric char, contain only [A-Za-z0-9_.-],
+    /// and include at least one letter.
+    /// </summary>
+    private static bool IsPlausibleStreamIdentifier(string s)
+    {
+        if (s.Length < 4 || !char.IsAsciiLetterOrDigit(s[0])) return false;
+        bool hasLetter = false;
+        foreach (char c in s)
+        {
+            if (char.IsAsciiLetter(c)) hasLetter = true;
+            else if (!char.IsAsciiDigit(c) && c is not ('_' or '.' or '-')) return false;
+        }
+        return hasLetter;
     }
 
     public static List<string> ExtractStationSlugs(IEnumerable<string> configStrings)
