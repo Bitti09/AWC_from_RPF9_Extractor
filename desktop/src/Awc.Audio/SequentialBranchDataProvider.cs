@@ -5,6 +5,21 @@ using SoundFlow.Metadata.Models;
 namespace Awc.Audio;
 
 /// <summary>
+/// Transition strategy applied between consecutive non-silence segments in <see cref="SequentialBranchDataProvider"/>.
+/// </summary>
+public enum BranchTransitionMode
+{
+    /// <summary>1-bar beat-synced equal-power crossfade when BPMs match (±2 BPM), otherwise 1.5 s crossfade.</summary>
+    Auto,
+    /// <summary>Fixed 1.5 s equal-power crossfade between parts.</summary>
+    Crossfade1500ms,
+    /// <summary>2.0 s silence pause between parts.</summary>
+    Pause2s,
+    /// <summary>Direct cut (no overlap, no added silence).</summary>
+    HardCut,
+}
+
+/// <summary>
 /// One segment inside a <see cref="SequentialBranchDataProvider"/> (either a piece provider or a silence pause).
 /// </summary>
 public sealed class BranchSegment : IDisposable
@@ -14,13 +29,22 @@ public sealed class BranchSegment : IDisposable
     public int LengthSamples { get; }
     public bool IsSilence => Provider is null;
     public bool OwnsProvider { get; }
+    public double Bpm { get; }
+    public int BeatsPerBar { get; }
 
-    public BranchSegment(string label, ISoundDataProvider provider, bool ownsProvider = true)
+    public BranchSegment(
+        string label,
+        ISoundDataProvider provider,
+        bool ownsProvider = true,
+        double bpm = 0.0,
+        int beatsPerBar = 4)
     {
         Label = label;
         Provider = provider;
         LengthSamples = provider.Length & ~1;
         OwnsProvider = ownsProvider;
+        Bpm = bpm;
+        BeatsPerBar = beatsPerBar is >= 1 and <= 16 ? beatsPerBar : 4;
     }
 
     public BranchSegment(string label, TimeSpan silenceDuration)
@@ -48,13 +72,15 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
 {
     private readonly List<BranchSegment> _segments;
     private readonly int[] _segmentStarts;
+    private readonly int[] _overlapAfter;
+    private readonly int[] _pauseAfter;
     private readonly Lock _sync = new();
 
     private int _currentSegmentIndex;
-    private int _currentSegmentOffset;
     private int _positionSamples;
     private bool _eofFired;
 
+    public BranchTransitionMode TransitionMode { get; }
     public IReadOnlyList<BranchSegment> Segments => _segments;
     public int CurrentSegmentIndex => Volatile.Read(ref _currentSegmentIndex);
     public double GetSegmentStartSeconds(int index) =>
@@ -70,18 +96,31 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
     public event EventHandler<EventArgs>? EndOfStreamReached;
     public event EventHandler<PositionChangedEventArgs>? PositionChanged;
 
-    public SequentialBranchDataProvider(IEnumerable<BranchSegment> segments)
+    public SequentialBranchDataProvider(
+        IEnumerable<BranchSegment> segments,
+        BranchTransitionMode transitionMode = BranchTransitionMode.HardCut)
     {
+        TransitionMode = transitionMode;
         _segments = [.. segments];
         _segmentStarts = new int[_segments.Count];
+        _overlapAfter = new int[_segments.Count];
+        _pauseAfter = new int[_segments.Count];
+
         int cursor = 0;
         for (int i = 0; i < _segments.Count; i++)
         {
             _segmentStarts[i] = cursor;
             cursor += _segments[i].LengthSamples;
+            if (i + 1 < _segments.Count)
+            {
+                var (overlap, pause) = ComputeTransition(_segments[i], _segments[i + 1], transitionMode, SampleRate);
+                _overlapAfter[i] = overlap;
+                _pauseAfter[i] = pause;
+                cursor = cursor - overlap + pause;
+            }
         }
 
-        Length = cursor;
+        Length = Math.Max(0, cursor);
         FormatInfo = new SoundFormatInfo
         {
             FormatName = "Branch Mix",
@@ -92,6 +131,32 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
         };
     }
 
+    public static (int OverlapSamples, int PauseSamples) ComputeTransition(
+        BranchSegment prev,
+        BranchSegment next,
+        BranchTransitionMode mode,
+        int sampleRate)
+    {
+        if (prev.IsSilence || next.IsSilence || mode == BranchTransitionMode.HardCut)
+            return (0, 0);
+
+        if (mode == BranchTransitionMode.Pause2s)
+            return (0, (sampleRate * 2 * 2) & ~1);
+
+        double seconds = 1.5;
+        if (mode == BranchTransitionMode.Auto
+            && prev.Bpm >= 20.0 && next.Bpm >= 20.0
+            && Math.Abs(prev.Bpm - next.Bpm) <= 2.0)
+        {
+            double avgBpm = 0.5 * (prev.Bpm + next.Bpm);
+            seconds = Math.Clamp(prev.BeatsPerBar * (60.0 / avgBpm), 0.5, 4.0);
+        }
+
+        int desiredSamples = ((int)Math.Round(seconds * sampleRate) * 2) & ~1;
+        int maxAllowed = (int)(Math.Min(prev.LengthSamples, next.LengthSamples) * 0.45) & ~1;
+        return (Math.Max(0, Math.Min(desiredSamples, maxAllowed)), 0);
+    }
+
     public int ReadBytes(Span<float> buffer)
     {
         if (IsDisposed || buffer.IsEmpty)
@@ -99,56 +164,110 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
             return 0;
         }
 
-        int written = 0;
+        int avail = Math.Min(buffer.Length & ~1, Length - _positionSamples);
+        if (avail <= 0)
+        {
+            if (!_eofFired)
+            {
+                _eofFired = true;
+                EndOfStreamReached?.Invoke(this, EventArgs.Empty);
+            }
+            return 0;
+        }
+
         lock (_sync)
         {
-            while (written < buffer.Length && _currentSegmentIndex < _segments.Count)
+            int pos = _positionSamples;
+            avail = Math.Min(buffer.Length & ~1, Length - pos);
+            if (avail <= 0)
             {
-                var seg = _segments[_currentSegmentIndex];
-                int remainingInSeg = seg.LengthSamples - _currentSegmentOffset;
-                if (remainingInSeg <= 0)
+                if (!_eofFired)
                 {
-                    AdvanceSegmentLocked();
-                    continue;
+                    _eofFired = true;
+                    EndOfStreamReached?.Invoke(this, EventArgs.Empty);
+                }
+                return 0;
+            }
+
+            var outSlice = buffer[..avail];
+            outSlice.Clear();
+
+            int activeIdx = 0;
+            Span<float> scratch = avail <= 8192 ? stackalloc float[avail] : new float[avail];
+
+            for (int i = 0; i < _segments.Count; i++)
+            {
+                var seg = _segments[i];
+                if (seg.IsSilence || seg.LengthSamples <= 0) continue;
+
+                int segStart = _segmentStarts[i];
+                int segEnd = segStart + seg.LengthSamples;
+                int interStart = Math.Max(pos, segStart);
+                int interEnd = Math.Min(pos + avail, segEnd);
+                if (interStart >= interEnd) continue;
+
+                activeIdx = i;
+                int segOff = interStart - segStart;
+                int outOff = interStart - pos;
+                int len = interEnd - interStart;
+
+                var dst = scratch.Slice(outOff, len);
+                dst.Clear();
+                seg.Provider!.Seek(segOff);
+                int got = 0;
+                while (got < len)
+                {
+                    int n = seg.Provider.ReadBytes(dst.Slice(got, len - got));
+                    if (n <= 0) break;
+                    got += n;
                 }
 
-                int take = Math.Min(remainingInSeg, buffer.Length - written);
-                var slice = buffer.Slice(written, take);
-                if (seg.IsSilence)
+                int fadeInLen = i > 0 ? _overlapAfter[i - 1] : 0;
+                int fadeOutLen = _overlapAfter[i];
+                int fadeOutStart = seg.LengthSamples - fadeOutLen;
+
+                for (int k = 0; k < got; k += 2)
                 {
-                    slice.Clear();
-                    written += take;
-                    _currentSegmentOffset += take;
-                }
-                else
-                {
-                    int got = seg.Provider!.ReadBytes(slice);
-                    if (got <= 0)
+                    int sOff = segOff + k;
+                    float gain = 1.0f;
+                    if (fadeInLen > 0 && sOff < fadeInLen)
                     {
-                        AdvanceSegmentLocked();
-                        continue;
+                        float a = (sOff / 2 + 0.5f) / (fadeInLen / 2);
+                        gain *= MathF.Sin(a * MathF.PI * 0.5f);
+                    }
+                    if (fadeOutLen > 0 && sOff >= fadeOutStart)
+                    {
+                        float a = ((sOff - fadeOutStart) / 2 + 0.5f) / (fadeOutLen / 2);
+                        gain *= MathF.Cos(a * MathF.PI * 0.5f);
                     }
 
-                    written += got;
-                    _currentSegmentOffset += got;
+                    outSlice[outOff + k] += dst[k] * gain;
+                    if (outOff + k + 1 < avail && k + 1 < got)
+                        outSlice[outOff + k + 1] += dst[k + 1] * gain;
                 }
             }
 
-            _positionSamples += written;
+            // Track currently playing segment index for UI highlight.
+            for (int i = 0; i < _segments.Count; i++)
+            {
+                int start = _segmentStarts[i];
+                int end = start + _segments[i].LengthSamples;
+                if (pos >= start && pos < end)
+                {
+                    activeIdx = i;
+                    break;
+                }
+            }
+            _currentSegmentIndex = activeIdx;
+            _positionSamples = pos + avail;
         }
 
-        if (written > 0)
+        if (avail > 0)
         {
             PositionChanged?.Invoke(this, new PositionChangedEventArgs(_positionSamples));
         }
 
-        if (written == 0 && !_eofFired)
-        {
-            _eofFired = true;
-            EndOfStreamReached?.Invoke(this, EventArgs.Empty);
-        }
-
-        return written;
+        return avail;
     }
 
     public void Seek(int offset)
@@ -162,39 +281,20 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
         lock (_sync)
         {
             _eofFired = false;
-            _currentSegmentIndex = _segments.Count;
-            _currentSegmentOffset = 0;
-
+            _positionSamples = clamped;
             for (int i = 0; i < _segments.Count; i++)
             {
                 int segStart = _segmentStarts[i];
                 int segEnd = segStart + _segments[i].LengthSamples;
-                if (clamped < segEnd || (i == _segments.Count - 1 && clamped == segEnd))
+                if (clamped >= segStart && (clamped < segEnd || i == _segments.Count - 1))
                 {
                     _currentSegmentIndex = i;
-                    _currentSegmentOffset = clamped - segStart;
-                    if (!_segments[i].IsSilence)
-                    {
-                        _segments[i].Provider!.Seek(_currentSegmentOffset);
-                    }
                     break;
                 }
             }
-
-            _positionSamples = clamped;
         }
 
         PositionChanged?.Invoke(this, new PositionChangedEventArgs(clamped));
-    }
-
-    private void AdvanceSegmentLocked()
-    {
-        _currentSegmentIndex++;
-        _currentSegmentOffset = 0;
-        if (_currentSegmentIndex < _segments.Count && !_segments[_currentSegmentIndex].IsSilence)
-        {
-            _segments[_currentSegmentIndex].Provider!.Seek(0);
-        }
     }
 
     public void Dispose()

@@ -171,11 +171,21 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             var (loopStart, fadeTarget, linearTarget) = LoopFadeFor(item.Clip, src, srcFrames, decoded.RunIn);
 
             List<ScoreGainCurve>? activeCurves = null;
+            bool hasLpfCurve = false;
+            bool hasHpfCurve = false;
             if (clipCurves is not null && item.Clip.Handle != 0
                 && clipCurves.TryGetValue(item.Clip.Handle, out var rawCurves) && rawCurves.Count > 0)
             {
                 activeCurves = rawCurves;
+                for (int ci = 0; ci < rawCurves.Count; ci++)
+                {
+                    if (rawCurves[ci].IsLpfCutoff) hasLpfCurve = true;
+                    if (rawCurves[ci].IsHpfCutoff) hasHpfCurve = true;
+                }
             }
+
+            StereoBiquadFilter? dynamicLpf = hasLpfCurve ? new StereoBiquadFilter(0, Rate * 0.45f, 0.71f, Rate) : null;
+            StereoBiquadFilter? dynamicHpf = hasHpfCurve ? new StereoBiquadFilter(1, 20f, 0.71f, Rate) : null;
 
             List<StereoBiquadFilter>? activeFilters = null;
             if (clipFilters is not null && item.Clip.ClipHash != 0
@@ -210,6 +220,17 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
                     {
                         activeFilters[fi].Process(ref l, ref r);
                     }
+                }
+
+                if ((dynamicLpf is not null || dynamicHpf is not null) && activeCurves is not null)
+                {
+                    if ((f & 31) == 0 && ScoreClipDsp.EvaluateCutoffHz(activeCurves, f / (double)Rate, out var lpfHz, out var hpfHz))
+                    {
+                        if (dynamicLpf is not null && lpfHz is { } lp) dynamicLpf.SetCutoff(lp);
+                        if (dynamicHpf is not null && hpfHz is { } hp) dynamicHpf.SetCutoff(hp);
+                    }
+                    dynamicLpf?.Process(ref l, ref r);
+                    dynamicHpf?.Process(ref l, ref r);
                 }
 
                 float g = stemGain;

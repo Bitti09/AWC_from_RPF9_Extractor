@@ -22,7 +22,7 @@ namespace Awc.Core.Score;
 /// </summary>
 public static partial class ScoreCatalogBuilder
 {
-    public const int Version = 18;
+    public const int Version = 19;
     public const int Rate = 48000;
     public const int Frame = 4;
     public const long Unit = 0x800;
@@ -347,7 +347,9 @@ public static partial class ScoreCatalogBuilder
         // The clip's play-state object (type 108 ref at +9), which story conditions ask about.
         uint Handle,
         // The stem object the layer refers to (for the stem tree and its levels).
-        uint StemKey);
+        uint StemKey,
+        // The clip's own object hash in music metadata (used to bind Type 114 filters without handle collisions).
+        uint ClipHash = 0);
 
     /// <summary>A parsed section dict (Python <c>parse_sections</c> value).</summary>
     public sealed record Section(
@@ -362,10 +364,10 @@ public static partial class ScoreCatalogBuilder
         List<string> Listed);
 
     /// <summary>Python <c>awc_score._clip_chain(cfg, ref)</c>: [(from beat, wave, loop, until beat or None)].</summary>
-    private static List<(double At, (uint Bank, uint Stream) Wave, bool Loop, double? Until, uint Handle)> ClipChain(Config cfg, uint refIndex)
+    private static List<(double At, (uint Bank, uint Stream) Wave, bool Loop, double? Until, uint Handle, uint ClipHash)> ClipChain(Config cfg, uint refIndex)
     {
         var m = cfg.Music;
-        var outp = new List<(double, (uint, uint), bool, double?, uint)>();
+        var outp = new List<(double, (uint, uint), bool, double?, uint, uint)>();
         double at = 0.0;
         var seen = new HashSet<uint>();
         uint? name = m.HashAt(refIndex);
@@ -386,7 +388,7 @@ public static partial class ScoreCatalogBuilder
 
             if (waves.Count == 1)
             {
-                outp.Add((at, waves[0], (d[1] & 4) != 0, until, m.HashAt(U32(d, 9)) ?? 0u));
+                outp.Add((at, waves[0], (d[1] & 4) != 0, until, m.HashAt(U32(d, 9)) ?? 0u, name.Value));
             }
 
             if (following.IsEmpty || following[0] != TClip) break;
@@ -456,9 +458,9 @@ public static partial class ScoreCatalogBuilder
                 var fade = cfg.Obj(U32(d, 44 + 12 * k), TFade);
                 int fadeOut = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 40) < 60000 ? (int)U32(fade, 40) : 0;
                 int fadeIn = !fade.IsEmpty && fade.Length >= 52 && U32(fade, 48) < 60000 ? (int)U32(fade, 48) : 0;
-                foreach (var (begin, wave, loop, until, handle) in ClipChain(cfg, U32(d, 48 + 12 * k)))
+                foreach (var (begin, wave, loop, until, handle, clipHash) in ClipChain(cfg, U32(d, 48 + 12 * k)))
                 {
-                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut, gainDb, handle, stemRef));
+                    clips.Add(new SecClip(layer, wave, loop, begin, until, fadeIn, fadeOut, gainDb, handle, stemRef, clipHash));
                 }
             }
 
@@ -731,12 +733,13 @@ public static partial class ScoreCatalogBuilder
         /// <summary>The AWC loop start in frames: -1 none, 0 the whole track, n an intro then from n.</summary>
         public long LoopStart = -1;
         public uint Handle;
+        public uint ClipHash;
 
         public object[] ToList() =>
         [
             Pos, Size, Frames, Channels, Loop ? 1 : 0, Stem, From, UntilValue(Until), FadeIn, FadeOut,
             new PyInt(Sid), Snum is null ? string.Empty : new PyInt(Snum.Value), new PyInt(BankAt),
-            new PyInt(BankHash), Headroom, StemGain, new PyInt(LoopStart), new PyInt(Handle),
+            new PyInt(BankHash), Headroom, StemGain, new PyInt(LoopStart), new PyInt(Handle), new PyInt(ClipHash),
         ];
 
         /// <summary>Python <c>round(...) if c["until"] else 0</c>: int 0 when open-ended, float otherwise.</summary>
@@ -784,6 +787,7 @@ public static partial class ScoreCatalogBuilder
                 StemGain = (float)Math.Round(Math.Pow(10.0, c.GainDb / 20.0), 5),
                 LoopStart = src.LoopStart,
                 Handle = c.Handle,
+                ClipHash = c.ClipHash,
             });
         }
 

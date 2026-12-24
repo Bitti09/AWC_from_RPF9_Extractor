@@ -7,6 +7,15 @@ using Awc.Core.Storage;
 
 namespace Awc.Core.Mission;
 
+public enum ScriptMusicAction
+{
+    Trigger,
+    Prepare,
+    Cancel,
+}
+
+public sealed record ScriptMusicCall(ScriptMusicAction Action, uint Hash, int Offset);
+
 public sealed record MatchedMusicEvent(uint Hash, string EventName, string Subgroup);
 
 public sealed class BranchPreset
@@ -22,6 +31,9 @@ public sealed class MissionScriptEntry
     public string Format { get; set; } = "unknown";
     public string FilePath { get; set; } = string.Empty;
     public int CallSites { get; set; }
+    public int PrepareCount { get; set; }
+    public int CancelCount { get; set; }
+    public List<ScriptMusicCall> OrderedCalls { get; set; } = [];
     public List<uint> Hashes { get; set; } = [];
     public List<MatchedMusicEvent> MatchedEvents { get; set; } = [];
     public string ScoreSubgroup { get; set; } = string.Empty;
@@ -93,11 +105,14 @@ public static partial class MissionMixEngine
     [GeneratedRegex(@"\b0x([0-9A-Fa-f]{6,8})\b", RegexOptions.Compiled)]
     private static partial Regex Hex32Regex();
 
-    [GeneratedRegex(@"\b(?:_0x4B2BD70BFA29E6A0|_?TRIGGER_MUSIC_EVENT|_?PREPARE_MUSIC_EVENT|native_(?:0x)?4bfa2b0)\s*\(([^)]*)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(_0x4B2BD70BFA29E6A0|_?TRIGGER_MUSIC_EVENT|_?PREPARE_MUSIC_EVENT|_?CANCEL_MUSIC_EVENT|native_(?:0x)?4bfa2b0)\s*\(((?:[^()]|\([^()]*\))*)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex CTriggerRegex();
 
-    [GeneratedRegex(@"\b(func_[0-9a-fA-F]+)\s*\(", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\b(func_[0-9a-fA-F]+)\s*\(\s*(0x[0-9a-fA-F]+|\d+)?\s*\)", RegexOptions.Compiled)]
     private static partial Regex CHelperCallRegex();
+
+    [GeneratedRegex(@"case\s+(0x[0-9a-fA-F]+|\d+)\s*:", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex SwitchCaseRegex();
 
     [GeneratedRegex(@"(?:^|\n)[^\n]*\b(func_[0-9a-fA-F]+)\s*\([^)]*\)\s*\{", RegexOptions.Compiled)]
     private static partial Regex CFuncDefRegex();
@@ -365,6 +380,136 @@ public static partial class MissionMixEngine
         return "unknown";
     }
 
+    public static (int CallSites, List<uint> OrderedHashes, List<ScriptMusicCall> Calls, int PrepareCount, int CancelCount) ParseScriptCalls(string text, string format)
+    {
+        var (callSites, hashes) = ParseScriptText(text, format);
+        if (format == "sixng")
+            return (callSites, hashes, [], 0, 0);
+
+        var rawMatches = CTriggerRegex().Matches(text);
+        if (rawMatches.Count == 0)
+            return (callSites, hashes, [], 0, 0);
+
+        var helperNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match m in rawMatches)
+        {
+            var mh = CHelperCallRegex().Match(m.Groups[2].Value);
+            if (mh.Success) helperNames.Add(mh.Groups[1].Value);
+        }
+
+        // Parse func_NNN switch(arg) { case K: ... 0xHASH ... } maps.
+        var switchMaps = new Dictionary<string, Dictionary<int, uint>>(StringComparer.Ordinal);
+        if (helperNames.Count > 0)
+        {
+            foreach (Match fm in CFuncDefRegex().Matches(text))
+            {
+                string fn = fm.Groups[1].Value;
+                if (!helperNames.Contains(fn)) continue;
+                int start = fm.Index + fm.Length - 1;
+                int depth = 0;
+                int end = start;
+                int limit = Math.Min(text.Length, start + 65536);
+                for (int i = start; i < limit; i++)
+                {
+                    if (text[i] == '{') depth++;
+                    else if (text[i] == '}')
+                    {
+                        depth--;
+                        if (depth == 0) { end = i + 1; break; }
+                    }
+                }
+                string body = text[start..end];
+                var caseMatches = SwitchCaseRegex().Matches(body);
+                if (caseMatches.Count == 0) continue;
+
+                var map = new Dictionary<int, uint>();
+                for (int ci = 0; ci < caseMatches.Count; ci++)
+                {
+                    var cm = caseMatches[ci];
+                    int caseVal = ParseIntLiteral(cm.Groups[1].Value);
+                    int segStart = cm.Index + cm.Length;
+                    int segEnd = ci + 1 < caseMatches.Count ? caseMatches[ci + 1].Index : body.Length;
+                    foreach (Match hx in Hex32Regex().Matches(body[segStart..segEnd]))
+                    {
+                        if (uint.TryParse(hx.Groups[1].Value, NumberStyles.HexNumber, null, out uint h) && h > 0xFFFF)
+                        {
+                            map[caseVal] = h;
+                            break;
+                        }
+                    }
+                }
+                if (map.Count > 0) switchMaps[fn] = map;
+            }
+        }
+
+        var calls = new List<ScriptMusicCall>();
+        var triggerOrdered = new List<uint>();
+        var seenTrigger = new HashSet<uint>();
+        int prepareCount = 0;
+        int cancelCount = 0;
+        int triggerSites = 0;
+
+        foreach (Match m in rawMatches)
+        {
+            string verb = m.Groups[1].Value;
+            string arg = m.Groups[2].Value;
+            var action = verb.Contains("CANCEL", StringComparison.OrdinalIgnoreCase)
+                ? ScriptMusicAction.Cancel
+                : verb.Contains("PREPARE", StringComparison.OrdinalIgnoreCase)
+                    ? ScriptMusicAction.Prepare
+                    : ScriptMusicAction.Trigger;
+
+            if (action == ScriptMusicAction.Prepare) prepareCount++;
+            else if (action == ScriptMusicAction.Cancel) cancelCount++;
+            else triggerSites++;
+
+            uint? resolved = null;
+            var mh = CHelperCallRegex().Match(arg);
+            if (mh.Success && mh.Groups[2].Success && !string.IsNullOrWhiteSpace(mh.Groups[2].Value))
+            {
+                string fn = mh.Groups[1].Value;
+                int caseArg = ParseIntLiteral(mh.Groups[2].Value);
+                if (switchMaps.TryGetValue(fn, out var map) && map.TryGetValue(caseArg, out uint ch))
+                    resolved = ch;
+            }
+            else
+            {
+                foreach (Match hx in Hex32Regex().Matches(arg))
+                {
+                    if (uint.TryParse(hx.Groups[1].Value, NumberStyles.HexNumber, null, out uint h) && h > 0xFFFF)
+                    {
+                        resolved = h;
+                        break;
+                    }
+                }
+            }
+
+            if (resolved is { } hash)
+            {
+                calls.Add(new ScriptMusicCall(action, hash, m.Index));
+                if (action == ScriptMusicAction.Trigger && seenTrigger.Add(hash))
+                    triggerOrdered.Add(hash);
+            }
+        }
+
+        // Put resolved TRIGGER hashes first (in actual call order), then any remaining hashes from helpers/prepares.
+        var merged = new List<uint>(triggerOrdered);
+        var seen = new HashSet<uint>(triggerOrdered);
+        foreach (uint h in hashes)
+        {
+            if (seen.Add(h)) merged.Add(h);
+        }
+
+        return (Math.Max(callSites, triggerSites), merged, calls, prepareCount, cancelCount);
+    }
+
+    private static int ParseIntLiteral(string s)
+    {
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(s[2..], NumberStyles.HexNumber, null, out int hv) ? hv : -1;
+        return int.TryParse(s, NumberStyles.Integer, null, out int dv) ? dv : -1;
+    }
+
     public static (int CallSites, List<uint> Hashes) ParseScriptText(string text, string format)
     {
         var seen = new HashSet<uint>();
@@ -437,8 +582,10 @@ public static partial class MissionMixEngine
             var helperFns = new HashSet<string>(StringComparer.Ordinal);
             foreach (Match m in CTriggerRegex().Matches(text))
             {
+                string verb = m.Groups[1].Value;
+                if (verb.Contains("CANCEL", StringComparison.OrdinalIgnoreCase)) continue;
                 callSites++;
-                string arg = m.Groups[1].Value;
+                string arg = m.Groups[2].Value;
                 var mh = CHelperCallRegex().Match(arg);
                 if (mh.Success)
                 {
@@ -500,7 +647,7 @@ public static partial class MissionMixEngine
     /// </summary>
     /// <summary>
     /// Exact 1:1 port of <c>extractor/awc_mission.py::suggest_branches</c>:
-    /// groups pieces by first-seen BPM (inserting <see cref="SilenceToken"/> on BPM changes),
+    /// groups pieces by first-seen BPM (leaving transitions to the player's <c>BranchTransitionMode</c>),
     /// orders within each BPM group by role, matched event trigger rank, and tie-breakers,
     /// and generates Main/Stealth, Full Sequence, Caught/Alert, and Alt branches.
     /// </summary>
@@ -603,11 +750,10 @@ public static partial class MissionMixEngine
 
         static bool SeqEqual(List<string> a, List<string> b) => a.SequenceEqual(b, StringComparer.Ordinal);
 
-        // Full chronological sequence across all pieces (with 2s pause on BPM change)
+        // Full chronological sequence across all pieces (transitions handled by BranchTransitionMode).
         var fullSeq = new List<string>();
         for (int gi = 0; gi < bpmGroups.Count; gi++)
         {
-            if (gi > 0) fullSeq.Add(SilenceToken);
             fullSeq.AddRange(SortGroup(bpmMap[bpmGroups[gi]]).Select(p => p.Name));
         }
 
@@ -631,12 +777,10 @@ public static partial class MissionMixEngine
                 var cItems = grp.Where(p => ClassifyRole(p.Name) is "opening" or "transition" or "caught" or "ending").Select(p => p.Name).ToList();
                 if (mItems.Count > 0)
                 {
-                    if (mainSeq.Count > 0) mainSeq.Add(SilenceToken);
                     mainSeq.AddRange(mItems);
                 }
                 if (cItems.Count > 0)
                 {
-                    if (caughtSeq.Count > 0) caughtSeq.Add(SilenceToken);
                     caughtSeq.AddRange(cItems);
                 }
             }
@@ -646,8 +790,7 @@ public static partial class MissionMixEngine
                 branches.Insert(0, new BranchPreset { Label = "Branch 1 — Main / Stealth Path", Items = mainSeq });
             }
 
-            int caughtReal = caughtSeq.Count(x => x != SilenceToken);
-            if (caughtReal >= 4 && !SeqEqual(caughtSeq, mainSeq) && !SeqEqual(caughtSeq, fullSeq))
+            if (caughtSeq.Count >= 4 && !SeqEqual(caughtSeq, mainSeq) && !SeqEqual(caughtSeq, fullSeq))
             {
                 branches.Add(new BranchPreset { Label = "Branch 2 — Caught / Alert Path", Items = caughtSeq });
             }
@@ -660,7 +803,6 @@ public static partial class MissionMixEngine
                     var mcItems = grp.Where(p => ClassifyRole(p.Name) != "alt").Select(p => p.Name).ToList();
                     if (mcItems.Count > 0)
                     {
-                        if (mergedCaught.Count > 0) mergedCaught.Add(SilenceToken);
                         mergedCaught.AddRange(mcItems);
                     }
                 }
@@ -680,7 +822,6 @@ public static partial class MissionMixEngine
                 var aItems = grp.Where(p => ClassifyRole(p.Name) != "caught").Select(p => p.Name).ToList();
                 if (aItems.Count > 0)
                 {
-                    if (altSeq.Count > 0) altSeq.Add(SilenceToken);
                     altSeq.AddRange(aItems);
                 }
             }
@@ -776,7 +917,7 @@ public static partial class MissionMixEngine
 
             string fmt = DetectFormat(text, Path.GetExtension(file));
             if (fmt == "unknown") continue;
-            var (callSites, hashes) = ParseScriptText(text, fmt);
+            var (callSites, hashes, calls, prepareCount, cancelCount) = ParseScriptCalls(text, fmt);
             if (callSites == 0 && hashes.Count == 0)
             {
                 continue;
@@ -816,6 +957,9 @@ public static partial class MissionMixEngine
                 Format = fmt,
                 FilePath = file,
                 CallSites = callSites,
+                PrepareCount = prepareCount,
+                CancelCount = cancelCount,
+                OrderedCalls = calls,
                 Hashes = hashes,
                 MatchedEvents = matched,
                 ScoreSubgroup = topSub,

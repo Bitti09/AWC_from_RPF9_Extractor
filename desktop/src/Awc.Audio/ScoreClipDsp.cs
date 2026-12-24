@@ -8,26 +8,34 @@ namespace Awc.Audio;
 /// </summary>
 public sealed class StereoBiquadFilter
 {
-    private readonly float _b0, _b1, _b2, _a1, _a2;
+    private readonly int _sampleRate;
+    private float _b0, _b1, _b2, _a1, _a2;
     private float _x1L, _x2L, _y1L, _y2L;
     private float _x1R, _x2R, _y1R, _y2R;
 
     public byte Mode { get; }
-    public float CutoffHz { get; }
+    public float CutoffHz { get; private set; }
     public float ResonanceQ { get; }
 
     public StereoBiquadFilter(byte mode, float cutoffHz, float resonanceQ, int sampleRate)
     {
+        _sampleRate = sampleRate;
         Mode = mode;
-        CutoffHz = Math.Clamp(cutoffHz, 20f, sampleRate * 0.45f);
         ResonanceQ = Math.Max(0.1f, resonanceQ);
+        SetCutoff(cutoffHz);
+    }
 
-        float w0 = 2f * MathF.PI * CutoffHz / sampleRate;
+    /// <summary>Updates filter coefficients for a new cutoff frequency without resetting filter state.</summary>
+    public void SetCutoff(float cutoffHz)
+    {
+        CutoffHz = Math.Clamp(cutoffHz, 20f, _sampleRate * 0.45f);
+
+        float w0 = 2f * MathF.PI * CutoffHz / _sampleRate;
         float cosW = MathF.Cos(w0);
         float alpha = MathF.Sin(w0) / (2f * ResonanceQ);
         float a0 = 1f + alpha;
 
-        if (mode == 1) // High-pass
+        if (Mode == 1) // High-pass
         {
             _b0 = (1f + cosW) * 0.5f / a0;
             _b1 = -(1f + cosW) / a0;
@@ -84,6 +92,35 @@ public static class ScoreClipDsp
             any = true;
         }
         return any ? MathF.Pow(10f, totalDb / 20f) : 1.0f;
+    }
+
+    /// <summary>
+    /// Evaluates optional LPF (<c>Mode == 5</c>, taking <c>min</c>) and HPF (<c>Mode == 7</c>, taking <c>max</c>)
+    /// cutoff curves at <paramref name="elapsedSeconds"/>. Returns true if at least one cutoff curve was found.
+    /// </summary>
+    public static bool EvaluateCutoffHz(
+        IReadOnlyList<ScoreGainCurve> curves,
+        double elapsedSeconds,
+        out float? lpfHz,
+        out float? hpfHz)
+    {
+        lpfHz = null;
+        hpfHz = null;
+        for (int i = 0; i < curves.Count; i++)
+        {
+            var c = curves[i];
+            if (c.IsLpfCutoff)
+            {
+                float hz = c.EvaluateCutoffHz(elapsedSeconds);
+                lpfHz = lpfHz is null ? hz : MathF.Min(lpfHz.Value, hz);
+            }
+            else if (c.IsHpfCutoff)
+            {
+                float hz = c.EvaluateCutoffHz(elapsedSeconds);
+                hpfHz = hpfHz is null ? hz : MathF.Max(hpfHz.Value, hz);
+            }
+        }
+        return lpfHz is not null || hpfHz is not null;
     }
 
     /// <summary>

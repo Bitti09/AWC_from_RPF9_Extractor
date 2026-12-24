@@ -297,6 +297,9 @@ public static class ScoreEngine
                                     uint handle = clipEl.GetArrayLength() > 17 && clipEl[17].ValueKind == JsonValueKind.Number
                                         ? (uint)clipEl[17].GetInt64()
                                         : 0u;
+                                    uint clipHash = clipEl.GetArrayLength() > 18 && clipEl[18].ValueKind == JsonValueKind.Number
+                                        ? (uint)clipEl[18].GetInt64()
+                                        : 0u;
 
                                     var sc = new ScoreClip
                                     {
@@ -318,6 +321,7 @@ public static class ScoreEngine
                                         StemGain = stemGain,
                                         LoopStart = loopStart,
                                         Handle = handle,
+                                        ClipHash = clipHash,
                                     };
                                     part.Clips.Add(sc);
 
@@ -536,6 +540,7 @@ public static class ScoreEngine
             StemGain = (float)Math.Clamp(GetArrDouble(clipEl, 15, 1.0), 0.0, 4.0),
             LoopStart = clipEl.GetArrayLength() > 16 && clipEl[16].ValueKind == JsonValueKind.Number ? clipEl[16].GetInt64() : -1,
             Handle = clipEl.GetArrayLength() > 17 && clipEl[17].ValueKind == JsonValueKind.Number ? (uint)clipEl[17].GetInt64() : 0u,
+            ClipHash = clipEl.GetArrayLength() > 18 && clipEl[18].ValueKind == JsonValueKind.Number ? (uint)clipEl[18].GetInt64() : 0u,
         };
     }
 

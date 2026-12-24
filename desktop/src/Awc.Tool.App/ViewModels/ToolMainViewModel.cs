@@ -1,6 +1,7 @@
 ﻿using System.Collections.ObjectModel;
 using Avalonia.Threading;
 using Awc.Audio;
+using Awc.Tool.App.Controls;
 using Awc.Core;
 using Awc.Core.Config;
 using Awc.Core.Containers;
@@ -184,6 +185,56 @@ public sealed class ScorePieceTreeRow
     }
 }
 
+public sealed partial class MissionFlowItemNode : ObservableObject
+{
+    public string Token { get; }
+    public string Title { get; }
+    public string Meta { get; }
+    public double DurationSeconds { get; }
+    public double Bpm { get; }
+    private readonly Action<MissionFlowItemNode, bool> _onToggled;
+
+    [ObservableProperty] private bool _isChecked;
+
+    public MissionFlowItemNode(
+        string token,
+        string title,
+        double durationSeconds,
+        double bpm,
+        bool isChecked,
+        Action<MissionFlowItemNode, bool> onToggled)
+    {
+        Token = token;
+        Title = title;
+        DurationSeconds = durationSeconds;
+        Bpm = bpm;
+        Meta = bpm > 0
+            ? $"{StreamRowItem.FormatClock(durationSeconds)} · {bpm:0.#} BPM"
+            : StreamRowItem.FormatClock(durationSeconds);
+        _isChecked = isChecked;
+        _onToggled = onToggled;
+    }
+
+    partial void OnIsCheckedChanged(bool value) => _onToggled(this, value);
+}
+
+public sealed class ScriptCallRow
+{
+    public string Action { get; init; } = string.Empty;
+    public int Offset { get; init; }
+    public string HashHex { get; init; } = string.Empty;
+    public string EventName { get; init; } = string.Empty;
+}
+
+public sealed class MissionFlowPhaseNode
+{
+    public string Name { get; }
+    public ObservableCollection<MissionFlowItemNode> Items { get; } = [];
+    public string Header => $"{Name} ({Items.Count})";
+
+    public MissionFlowPhaseNode(string name) => Name = name;
+}
+
 public sealed partial class BranchSequenceRow : ObservableObject
 {
     public string Token { get; }
@@ -286,7 +337,485 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     public ObservableCollection<BranchPreset> ActiveBranches { get; } = [];
     public ObservableCollection<BranchSequenceRow> BranchSequenceItems { get; } = [];
     public ObservableCollection<MissionScriptEntry> MissionEntries { get; } = [];
-    public ObservableCollection<MatchedMusicEvent> SelectedMissionEvents { get; } = [];
+    public ObservableCollection<MissionFlowPhaseNode> MissionFlowPhases { get; } = [];
+    public ObservableCollection<ScriptCallRow> SelectedMissionCalls { get; } = [];
+    [ObservableProperty] private string _scriptCallsHeader = "Script Calls (0)";
+    [ObservableProperty] private FlowGraphData? _missionFlowGraph;
+    [ObservableProperty] private int _flowGraphHighlightVersion;
+
+    private void RebuildFlowGraph(MissionScriptEntry? mission)
+    {
+        if (mission is null || mission.Branches.Count == 0)
+        {
+            MissionFlowGraph = null;
+            return;
+        }
+
+        var byName = _scoreCache.Pieces
+            .Where(p => !string.IsNullOrWhiteSpace(p.Name))
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var activeSet = BranchSequenceItems
+            .Select(r => r.Token)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var nodes = new List<FlowGraphNode>();
+        var edges = new List<FlowGraphEdge>();
+        var nodeById = new Dictionary<string, FlowGraphNode>(StringComparer.OrdinalIgnoreCase);
+
+        FlowGraphNode AddSectionNode(string token, int col, int row, FlowNodeKind kind = FlowNodeKind.Section, bool isShared = false)
+        {
+            if (nodeById.TryGetValue(token, out var existing)) return existing;
+            byName.TryGetValue(token, out var piece);
+            string sub = piece is not null && piece.DurationSeconds > 0
+                ? (piece.Bpm > 0
+                    ? $"{StreamRowItem.FormatClock(piece.DurationSeconds)} · {piece.Bpm:0.#} BPM"
+                    : StreamRowItem.FormatClock(piece.DurationSeconds))
+                : string.Empty;
+            if (piece is not null)
+            {
+                var allClips = piece.Parts.SelectMany(pt => pt.Clips).ToList();
+                int loopClips = allClips.Count(c => c.IsLoop);
+                if (loopClips > 0)
+                    sub = string.IsNullOrEmpty(sub) ? $"↻ {loopClips}/{allClips.Count}" : $"{sub} · ↻";
+            }
+            string label = piece?.Title ?? token;
+            var n = new FlowGraphNode
+            {
+                Id = token,
+                Token = token,
+                Label = label,
+                SubLabel = sub,
+                Kind = kind,
+                IsSelected = activeSet.Contains(token),
+                IsPlayable = piece is not null,
+                IsShared = isShared,
+                Column = col,
+                Row = row,
+            };
+            nodes.Add(n);
+            nodeById[token] = n;
+            return n;
+        }
+
+        // Gather non-silence paths for each distinct branch preset (skip "All Pieces" if others exist).
+        var branches = mission.Branches
+            .Where(b => b.Items.Any(i => i != MissionMixEngine.SilenceToken))
+            .ToList();
+        var displayBranches = branches.Count > 1
+            ? branches.Where(b => !b.Label.Contains("All Pieces", StringComparison.OrdinalIgnoreCase)).ToList()
+            : branches;
+        if (displayBranches.Count == 0) displayBranches = branches;
+
+        var branchLists = displayBranches
+            .Select(b => (b.Label, Items: b.Items.Where(i => i != MissionMixEngine.SilenceToken).ToList()))
+            .ToList();
+
+        // Find shared opening prefix across all displayed branches.
+        int prefixLen = 0;
+        if (branchLists.Count > 1)
+        {
+            int minLen = branchLists.Min(b => b.Items.Count);
+            while (prefixLen < minLen &&
+                   branchLists.All(b => string.Equals(b.Items[prefixLen], branchLists[0].Items[prefixLen], StringComparison.OrdinalIgnoreCase)))
+            {
+                prefixLen++;
+            }
+        }
+
+        int col = 0;
+        FlowGraphNode? lastShared = null;
+        for (int i = 0; i < prefixLen; i++)
+        {
+            var kind = i == 0 ? FlowNodeKind.Start : FlowNodeKind.Section;
+            var n = AddSectionNode(branchLists[0].Items[i], col++, 1, kind, isShared: true);
+            if (lastShared is not null)
+            {
+                edges.Add(new FlowGraphEdge
+                {
+                    FromId = lastShared.Id,
+                    ToId = n.Id,
+                    IsHighlighted = lastShared.IsSelected && n.IsSelected,
+                });
+            }
+            lastShared = n;
+        }
+
+        // Add decision diamond if branches diverge.
+        if (branchLists.Count > 1)
+        {
+            var decision = new FlowGraphNode
+            {
+                Id = "__decision__",
+                Label = "Condition /\nBranch?",
+                Kind = FlowNodeKind.Decision,
+                Column = col++,
+                Row = 1,
+                IsPlayable = false,
+            };
+            nodes.Add(decision);
+            if (lastShared is not null)
+            {
+                edges.Add(new FlowGraphEdge
+                {
+                    FromId = lastShared.Id,
+                    ToId = decision.Id,
+                    IsHighlighted = lastShared.IsSelected,
+                });
+            }
+            lastShared = decision;
+        }
+
+        // Lay out each branch on its own row after the shared prefix.
+        int branchRow = 0;
+        foreach (var (brLabel, items) in branchLists)
+        {
+            string shortLabel = brLabel.Contains('\u2014')
+                ? brLabel[(brLabel.IndexOf('\u2014') + 1)..].Trim()
+                : brLabel;
+            var tail = items.Skip(prefixLen).ToList();
+            if (tail.Count == 0) continue;
+
+            FlowGraphNode? prev = lastShared;
+            int bCol = col;
+            for (int ti = 0; ti < tail.Count; ti++)
+            {
+                string tok = tail[ti];
+                bool isEnd = ti == tail.Count - 1 &&
+                             (tok.Contains("END", StringComparison.OrdinalIgnoreCase) ||
+                              tok.Contains("OUTRO", StringComparison.OrdinalIgnoreCase) ||
+                              tok.Contains("STOP", StringComparison.OrdinalIgnoreCase) ||
+                              tok.Contains("FAIL", StringComparison.OrdinalIgnoreCase));
+                var kind = (prefixLen == 0 && ti == 0 && branchLists.Count == 1)
+                    ? FlowNodeKind.Start
+                    : isEnd ? FlowNodeKind.End : FlowNodeKind.Section;
+                var n = AddSectionNode(tok, bCol++, branchRow, kind);
+                if (prev is not null)
+                {
+                    string edgeLbl = (prev.Kind == FlowNodeKind.Decision || (ti == 0 && branchLists.Count > 1))
+                        ? shortLabel
+                        : string.Empty;
+                    bool exists = edges.Any(e => e.FromId == prev.Id && e.ToId == n.Id);
+                    if (!exists)
+                    {
+                        edges.Add(new FlowGraphEdge
+                        {
+                            FromId = prev.Id,
+                            ToId = n.Id,
+                            Label = edgeLbl,
+                            IsDashed = shortLabel.Contains("Alt", StringComparison.OrdinalIgnoreCase) ||
+                                       shortLabel.Contains("Restart", StringComparison.OrdinalIgnoreCase),
+                            IsHighlighted = n.IsSelected && (prev.Kind == FlowNodeKind.Decision || prev.IsSelected),
+                        });
+                    }
+                }
+                prev = n;
+            }
+            branchRow++;
+        }
+
+        // Also show script cancel/stop events as a dashed reference pill when present.
+        if (mission.CancelCount > 0 && lastShared is not null)
+        {
+            var cancelNode = new FlowGraphNode
+            {
+                Id = "__cancel__",
+                Label = "CANCEL / STOP",
+                SubLabel = $"{mission.CancelCount} call(s)",
+                Kind = FlowNodeKind.End,
+                Column = col,
+                Row = Math.Max(1, branchRow),
+                IsPlayable = false,
+            };
+            nodes.Add(cancelNode);
+            edges.Add(new FlowGraphEdge
+            {
+                FromId = lastShared.Id,
+                ToId = cancelNode.Id,
+                Label = "Cancel",
+                IsDashed = true,
+            });
+        }
+
+        MissionFlowGraph = new FlowGraphData { Nodes = nodes, Edges = edges };
+    }
+
+    private void SyncFlowGraphHighlights()
+    {
+        var graph = MissionFlowGraph;
+        if (graph is null) return;
+        var activeSet = BranchSequenceItems
+            .Select(r => r.Token)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in graph.Nodes)
+        {
+            if (n.IsPlayable) n.IsSelected = activeSet.Contains(n.Token);
+        }
+        var byId = graph.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        // Highlight only edges actually traversed by the current sequence order.
+        var seqTokens = BranchSequenceItems
+            .Select(r => r.Token)
+            .Where(t => t != MissionMixEngine.SilenceToken)
+            .ToList();
+        var activePairs = new HashSet<(string From, string To)>();
+        for (int i = 0; i + 1 < seqTokens.Count; i++)
+        {
+            activePairs.Add((seqTokens[i].ToUpperInvariant(), seqTokens[i + 1].ToUpperInvariant()));
+        }
+
+        var updatedEdges = graph.Edges.Select(e =>
+        {
+            bool isSeqEdge = activePairs.Contains((e.FromId.ToUpperInvariant(), e.ToId.ToUpperInvariant()));
+            bool isDecisionOut = byId.TryGetValue(e.FromId, out var fn) && fn.Kind == FlowNodeKind.Decision
+                                 && byId.TryGetValue(e.ToId, out var tn) && tn.IsSelected;
+            bool isDecisionIn = byId.TryGetValue(e.ToId, out var tn2) && tn2.Kind == FlowNodeKind.Decision
+                                && byId.TryGetValue(e.FromId, out var fn2) && fn2.IsSelected;
+            return new FlowGraphEdge
+            {
+                FromId = e.FromId,
+                ToId = e.ToId,
+                Label = e.Label,
+                IsDashed = e.IsDashed,
+                IsHighlighted = isSeqEdge || isDecisionOut || isDecisionIn,
+            };
+        }).ToList();
+        graph.Edges.Clear();
+        graph.Edges.AddRange(updatedEdges);
+        FlowGraphHighlightVersion++;
+    }
+
+    public void ToggleFlowGraphToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return;
+        int existingIdx = -1;
+        for (int i = 0; i < BranchSequenceItems.Count; i++)
+        {
+            if (string.Equals(BranchSequenceItems[i].Token, token, StringComparison.OrdinalIgnoreCase))
+            {
+                existingIdx = i;
+                break;
+            }
+        }
+        if (existingIdx >= 0)
+        {
+            BranchSequenceItems.RemoveAt(existingIdx);
+        }
+        else
+        {
+            // Exclusive path rule: deselect non-shared nodes belonging to a different branch row.
+            var graph = MissionFlowGraph;
+            var clicked = graph?.Nodes.FirstOrDefault(n =>
+                n.IsPlayable && string.Equals(n.Token, token, StringComparison.OrdinalIgnoreCase));
+            if (graph is not null && clicked is not null && !clicked.IsShared)
+            {
+                var conflicting = graph.Nodes
+                    .Where(n => n.IsPlayable && !n.IsShared && n.Row != clicked.Row)
+                    .Select(n => n.Token)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                for (int i = BranchSequenceItems.Count - 1; i >= 0; i--)
+                {
+                    if (conflicting.Contains(BranchSequenceItems[i].Token))
+                        BranchSequenceItems.RemoveAt(i);
+                }
+            }
+
+            var piece = _scoreCache.Pieces.FirstOrDefault(p =>
+                string.Equals(p.Name, token, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Id, token, StringComparison.OrdinalIgnoreCase));
+            BranchSequenceItems.Add(new BranchSequenceRow(
+                token,
+                BranchSequenceItems.Count + 1,
+                piece?.DurationSeconds ?? 0,
+                piece?.Bpm ?? 0));
+        }
+
+        // Reorder by graph column (when available) and renumber rows cleanly (01., 02., ...).
+        var colMap = MissionFlowGraph?.Nodes
+            .Where(n => n.IsPlayable && !string.IsNullOrWhiteSpace(n.Token))
+            .GroupBy(n => n.Token, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Column, StringComparer.OrdinalIgnoreCase);
+        var sortedTokens = BranchSequenceItems
+            .Select((r, idx) => (r.Token, SortKey: colMap is not null && colMap.TryGetValue(r.Token, out int c) ? c : int.MaxValue / 2 + idx))
+            .OrderBy(x => x.SortKey)
+            .Select(x => x.Token)
+            .ToList();
+        BranchSequenceItems.Clear();
+        var pieceByName = _scoreCache.Pieces
+            .Where(p => !string.IsNullOrWhiteSpace(p.Name))
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sortedTokens.Count; i++)
+        {
+            string tok = sortedTokens[i];
+            pieceByName.TryGetValue(tok, out var p);
+            BranchSequenceItems.Add(new BranchSequenceRow(tok, i + 1, p?.DurationSeconds ?? 0, p?.Bpm ?? 0));
+        }
+
+        SyncMissionFlowCheckboxes();
+        SyncFlowGraphHighlights();
+        RecalculateBranchDuration();
+    }
+
+    public async Task PlayFlowGraphTokenAsync(string token)
+    {
+        var piece = _scoreCache.Pieces.FirstOrDefault(p =>
+            string.Equals(p.Name, token, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.Id, token, StringComparison.OrdinalIgnoreCase));
+        if (piece is null) return;
+        SelectedScorePiece = piece;
+        await PlaySelectedScorePieceAsync();
+    }
+    public IReadOnlyList<string> BranchTransitionOptions { get; } =
+    [
+        "Auto (Beat / 1.5 s)",
+        "1.5 s Crossfade",
+        "2 s Pause",
+        "0 s Hard Cut",
+    ];
+    [ObservableProperty] private string _selectedBranchTransitionOption = "Auto (Beat / 1.5 s)";
+    private bool _syncingMissionFlow;
+
+    partial void OnSelectedBranchTransitionOptionChanged(string value) => RecalculateBranchDuration();
+
+    private BranchTransitionMode ParseSelectedTransitionMode() => SelectedBranchTransitionOption switch
+    {
+        "1.5 s Crossfade" => BranchTransitionMode.Crossfade1500ms,
+        "2 s Pause" => BranchTransitionMode.Pause2s,
+        "0 s Hard Cut" => BranchTransitionMode.HardCut,
+        _ => BranchTransitionMode.Auto,
+    };
+
+    private static string ClassifyMissionPhase(ScorePiece piece)
+    {
+        string text = $"{piece.Title} {piece.Name}".ToUpperInvariant();
+        if (text.Contains("INTRO") || text.Contains("OPEN") || text.Contains("START") || text.Contains("ARRIV"))
+            return "Intro / Start";
+        if (text.Contains("STEALTH") || text.Contains("SNEAK") || text.Contains("IDLE") || text.Contains("HID") || text.Contains("AMBIENT"))
+            return "Stealth / Idle";
+        if (text.Contains("TENS") || text.Contains("SUSP") || text.Contains("BUILD") || text.Contains("APPROACH") || text.Contains("WAIT"))
+            return "Tension / Build";
+        if (text.Contains("ACTION") || text.Contains("COMBAT") || text.Contains("CHASE") || text.Contains("ESCAPE") || text.Contains("FIGHT") || text.Contains("HEIST") || text.Contains("SHOOT"))
+            return "Action / Chase";
+        if (text.Contains("OUTRO") || text.Contains("END") || text.Contains("FINISH") || text.Contains("RESOLV") || text.Contains("COMPLETE"))
+            return "Outro / End";
+        return "Sections / Other";
+    }
+
+    private static int PhaseSortOrder(string phase) => phase switch
+    {
+        "Intro / Start" => 0,
+        "Stealth / Idle" => 1,
+        "Tension / Build" => 2,
+        "Action / Chase" => 3,
+        "Sections / Other" => 4,
+        "Outro / End" => 5,
+        _ => 6,
+    };
+
+    private void RebuildMissionFlowTree(MissionScriptEntry? mission)
+    {
+        MissionFlowPhases.Clear();
+        if (mission is null) return;
+
+        string subgroup = mission.ScoreSubgroup;
+        var pieces = new List<ScorePiece>();
+        if (!string.IsNullOrWhiteSpace(subgroup))
+        {
+            pieces.AddRange(_scoreCache.Pieces.Where(p =>
+                string.Equals(p.Subgroup, subgroup, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (pieces.Count == 0 && mission.MatchedEvents.Count > 0)
+        {
+            var matchedSubgroups = mission.MatchedEvents
+                .Select(e => e.Subgroup)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            pieces.AddRange(_scoreCache.Pieces.Where(p => matchedSubgroups.Contains(p.Subgroup)));
+        }
+
+        if (pieces.Count == 0) return;
+
+        var activeSet = BranchSequenceItems
+            .Select(r => r.Token)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        _syncingMissionFlow = true;
+        try
+        {
+            foreach (var grp in pieces
+                         .GroupBy(ClassifyMissionPhase)
+                         .OrderBy(g => PhaseSortOrder(g.Key)))
+            {
+                var phaseNode = new MissionFlowPhaseNode(grp.Key);
+                foreach (var p in grp.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase))
+                {
+                    string token = !string.IsNullOrWhiteSpace(p.Name) ? p.Name : p.Id;
+                    bool isChecked = activeSet.Contains(token) || activeSet.Contains(p.Id);
+                    phaseNode.Items.Add(new MissionFlowItemNode(
+                        token,
+                        p.Title,
+                        p.DurationSeconds,
+                        p.Bpm,
+                        isChecked,
+                        OnMissionFlowItemToggled));
+                }
+                MissionFlowPhases.Add(phaseNode);
+            }
+        }
+        finally
+        {
+            _syncingMissionFlow = false;
+        }
+    }
+
+    private void SyncMissionFlowCheckboxes()
+    {
+        if (_syncingMissionFlow) return;
+        var activeSet = BranchSequenceItems
+            .Select(r => r.Token)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _syncingMissionFlow = true;
+        try
+        {
+            foreach (var phase in MissionFlowPhases)
+            {
+                foreach (var item in phase.Items)
+                    item.IsChecked = activeSet.Contains(item.Token);
+            }
+        }
+        finally
+        {
+            _syncingMissionFlow = false;
+        }
+    }
+
+    private void OnMissionFlowItemToggled(MissionFlowItemNode item, bool isChecked)
+    {
+        if (_syncingMissionFlow) return;
+        if (isChecked)
+        {
+            if (BranchSequenceItems.All(r => !string.Equals(r.Token, item.Token, StringComparison.OrdinalIgnoreCase)))
+            {
+                BranchSequenceItems.Add(new BranchSequenceRow(
+                    item.Token,
+                    BranchSequenceItems.Count + 1,
+                    item.DurationSeconds,
+                    item.Bpm));
+            }
+        }
+        else
+        {
+            for (int i = BranchSequenceItems.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(BranchSequenceItems[i].Token, item.Token, StringComparison.OrdinalIgnoreCase))
+                    BranchSequenceItems.RemoveAt(i);
+            }
+        }
+        SyncFlowGraphHighlights();
+        RecalculateBranchDuration();
+    }
     public ObservableCollection<RpfEntry> RpfEntries { get; } = [];
     public ObservableCollection<string> RpfTypeOptions { get; } = ["All types"];
     public ObservableCollection<StemToggleItem> ActiveStems { get; } = [];
@@ -886,7 +1415,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedMissionChanged(MissionScriptEntry? value)
     {
-        SelectedMissionEvents.Clear();
+        SelectedMissionCalls.Clear();
+        ScriptCallsHeader = "Script Calls (0)";
         ActiveBranches.Clear();
         BranchSequenceItems.Clear();
         _activeBranchContextName = string.Empty;
@@ -896,22 +1426,27 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             : value.Name;
 
         var matchedByHash = value.MatchedEvents.ToDictionary(e => e.Hash);
-        foreach (uint h in value.Hashes)
+        foreach (var call in value.OrderedCalls)
         {
-            if (matchedByHash.TryGetValue(h, out var ev))
+            string name = matchedByHash.TryGetValue(call.Hash, out var ev) ? ev.EventName : "(unmatched)";
+            SelectedMissionCalls.Add(new ScriptCallRow
             {
-                SelectedMissionEvents.Add(ev);
-            }
-            else
-            {
-                SelectedMissionEvents.Add(new MatchedMusicEvent(h, "(unmatched)", string.Empty));
-            }
+                Action = call.Action.ToString(),
+                Offset = call.Offset,
+                HashHex = $"0x{call.Hash:X8}",
+                EventName = name,
+            });
         }
+        ScriptCallsHeader = value.PrepareCount > 0 || value.CancelCount > 0
+            ? $"Script Calls ({SelectedMissionCalls.Count} · P:{value.PrepareCount} C:{value.CancelCount})"
+            : $"Script Calls ({SelectedMissionCalls.Count})";
         foreach (var br in value.Branches)
         {
             ActiveBranches.Add(br);
         }
         SelectedBranch = ActiveBranches.FirstOrDefault();
+        RebuildMissionFlowTree(value);
+        RebuildFlowGraph(value);
     }
 
     partial void OnSelectedBranchChanged(BranchPreset? value)
@@ -919,6 +1454,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         BranchSequenceItems.Clear();
         if (value is null)
         {
+            SyncMissionFlowCheckboxes();
+            SyncFlowGraphHighlights();
             BranchTotalDuration = "0:00";
             return;
         }
@@ -933,6 +1470,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             byName.TryGetValue(item, out var piece);
             BranchSequenceItems.Add(new BranchSequenceRow(item, idx, piece?.DurationSeconds ?? 0, piece?.Bpm ?? 0));
         }
+        SyncMissionFlowCheckboxes();
+        SyncFlowGraphHighlights();
         RecalculateBranchDuration();
     }
 
@@ -2084,25 +2623,26 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     if (!string.IsNullOrWhiteSpace(p.Title)) byName.TryAdd(p.Title, p);
                 }
 
+                var transitionMode = ParseSelectedTransitionMode();
                 var segments = new List<BranchSegment>();
                 var chapters = new List<FfmpegLocator.FfmpegChapter>();
-                double chStart = 0;
                 foreach (string token in BranchSequenceItems.Select(r => r.Token).ToList())
                 {
                     ct.ThrowIfCancellationRequested();
                     if (token == MissionMixEngine.SilenceToken)
                     {
                         segments.Add(new BranchSegment("Pause", TimeSpan.FromSeconds(2.0)));
-                        chapters.Add(new FfmpegLocator.FfmpegChapter(chStart, chStart + 2.0, "Pause (BPM Transition)"));
-                        chStart += 2.0;
                         continue;
                     }
                     if (!byId.TryGetValue(token, out var piece) && !byName.TryGetValue(token, out piece)) continue;
                     if (piece.Parts.Count == 0 && piece.Stems.Count == 0) continue;
-                    segments.Add(new BranchSegment(piece.Title, CreateScorePieceProvider(archive, piece), ownsProvider: true));
-                    double dSec = piece.DurationSeconds;
-                    chapters.Add(new FfmpegLocator.FfmpegChapter(chStart, chStart + dSec, token));
-                    chStart += dSec;
+                    int bpb = piece.Parts.FirstOrDefault()?.BeatsPerBar ?? 4;
+                    segments.Add(new BranchSegment(
+                        piece.Title,
+                        CreateScorePieceProvider(archive, piece),
+                        ownsProvider: true,
+                        bpm: piece.Bpm,
+                        beatsPerBar: bpb));
                 }
 
                 if (segments.Count == 0) throw new InvalidOperationException("No playable segments in branch.");
@@ -2117,7 +2657,16 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     ["album"] = branchSub,
                 };
 
-                using var seq = new SequentialBranchDataProvider(segments);
+                using var seq = new SequentialBranchDataProvider(segments, transitionMode);
+                for (int si = 0; si < segments.Count; si++)
+                {
+                    double startSec = seq.GetSegmentStartSeconds(si);
+                    double endSec = si + 1 < segments.Count
+                        ? seq.GetSegmentStartSeconds(si + 1)
+                        : seq.Length / (2.0 * AudioPipelineConfig.DefaultSampleRate);
+                    string chLabel = segments[si].IsSilence ? "Pause (BPM Transition)" : segments[si].Label;
+                    chapters.Add(new FfmpegLocator.FfmpegChapter(startSec, Math.Max(startSec, endSec), chLabel));
+                }
                 if (fmt == ExportFormat.Wav)
                 {
                     var cuePoints = chapters.Select(c => (c.StartSeconds, c.Title)).ToList();
@@ -2161,6 +2710,42 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private readonly Lock _scoreAutomationLock = new();
+    private string _scoreAutomationArchive = string.Empty;
+    private Dictionary<uint, List<ScoreGainCurve>>? _scoreClipCurves;
+    private Dictionary<uint, List<ScoreFilterMod>>? _scoreClipFilters;
+
+    private (Dictionary<uint, List<ScoreGainCurve>>? Curves, Dictionary<uint, List<ScoreFilterMod>>? Filters) GetScoreAutomation(string archive)
+    {
+        lock (_scoreAutomationLock)
+        {
+            if (string.Equals(_scoreAutomationArchive, archive, StringComparison.OrdinalIgnoreCase))
+            {
+                return (_scoreClipCurves, _scoreClipFilters);
+            }
+
+            try
+            {
+                var cfg = new ScoreCatalogBuilder.Config(archive);
+                _scoreClipCurves = ScoreCatalogBuilder.LoadAllClipCurves(cfg, archive);
+                _scoreClipFilters = ScoreCatalogBuilder.LoadAllClipFilters(cfg);
+                _scoreAutomationArchive = archive;
+                CrashLogger.LogInfo(
+                    $"Loaded score automation for '{Path.GetFileName(archive)}': " +
+                    $"{_scoreClipCurves.Count} curve handles, {_scoreClipFilters.Count} filtered clips.");
+            }
+            catch (Exception ex)
+            {
+                _scoreClipCurves = null;
+                _scoreClipFilters = null;
+                _scoreAutomationArchive = archive;
+                CrashLogger.LogError("GetScoreAutomation", ex);
+            }
+
+            return (_scoreClipCurves, _scoreClipFilters);
+        }
+    }
+
     private SoundFlow.Interfaces.ISoundDataProvider CreateScorePieceProvider(
         string archive,
         ScorePiece piece,
@@ -2169,7 +2754,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (!piece.IsDirectCopy && piece.Parts.Count > 0)
         {
-            var timeline = new ScoreTimelineDataProvider(archive, piece, cancellationToken, ScoreFlatHeadroom);
+            var (clipCurves, clipFilters) = GetScoreAutomation(archive);
+            var timeline = new ScoreTimelineDataProvider(
+                archive,
+                piece,
+                cancellationToken,
+                ScoreFlatHeadroom,
+                clipCurves,
+                clipFilters);
             if (toggles is not null && timeline.Lanes.Count > 1)
             {
                 foreach (var lane in timeline.Lanes)
@@ -2729,6 +3321,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
 
         var itemsSnapshot = BranchSequenceItems.Select(r => r.Token).ToList();
+        var transitionMode = ParseSelectedTransitionMode();
         string branchLabel = SelectedBranch?.Label ?? "Custom";
         var ct = BeginPlayLoad();
         StatusText = $"Loading branch: {branchLabel}…";
@@ -2763,11 +3356,17 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
 
                     if (piece.Parts.Count == 0 && piece.Stems.Count == 0) continue;
-                    segments.Add(new BranchSegment(piece.Title, CreateScorePieceProvider(archive, piece, cancellationToken: ct), ownsProvider: true));
+                    int bpb = piece.Parts.FirstOrDefault()?.BeatsPerBar ?? 4;
+                    segments.Add(new BranchSegment(
+                        piece.Title,
+                        CreateScorePieceProvider(archive, piece, cancellationToken: ct),
+                        ownsProvider: true,
+                        bpm: piece.Bpm,
+                        beatsPerBar: bpb));
                     indices.Add(rowIdx);
                 }
 
-                return (segments.Count > 0 ? new SequentialBranchDataProvider(segments) : null, segments.Count, indices);
+                return (segments.Count > 0 ? new SequentialBranchDataProvider(segments, transitionMode) : null, segments.Count, indices);
             }, ct);
 
             if (seq is null)
@@ -4234,14 +4833,52 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         var byName = _scoreCache.Pieces.Where(p => !string.IsNullOrEmpty(p.Name))
             .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().DurationSeconds, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var mode = ParseSelectedTransitionMode();
         double total = 0;
+        ScorePiece? prev = null;
+        bool prevSilence = true;
         foreach (var row in BranchSequenceItems)
         {
             string item = row.Token;
-            total += item == MissionMixEngine.SilenceToken ? 2.0 : byName.GetValueOrDefault(item, 0.0);
+            if (item == MissionMixEngine.SilenceToken)
+            {
+                total += 2.0;
+                prev = null;
+                prevSilence = true;
+                continue;
+            }
+            if (!byName.TryGetValue(item, out var piece))
+            {
+                continue;
+            }
+
+            double dur = piece.DurationSeconds;
+            if (!prevSilence && prev is not null && mode != BranchTransitionMode.HardCut)
+            {
+                if (mode == BranchTransitionMode.Pause2s)
+                {
+                    total += 2.0;
+                }
+                else
+                {
+                    double xf = 1.5;
+                    if (mode == BranchTransitionMode.Auto
+                        && prev.Bpm >= 20.0 && piece.Bpm >= 20.0
+                        && Math.Abs(prev.Bpm - piece.Bpm) <= 2.0)
+                    {
+                        int bpb = prev.Parts.FirstOrDefault()?.BeatsPerBar ?? 4;
+                        xf = Math.Clamp(bpb * (60.0 / (0.5 * (prev.Bpm + piece.Bpm))), 0.5, 4.0);
+                    }
+                    double maxXf = Math.Min(prev.DurationSeconds, dur) * 0.45;
+                    total -= Math.Min(xf, maxXf);
+                }
+            }
+            total += dur;
+            prev = piece;
+            prevSilence = false;
         }
-        BranchTotalDuration = StreamRowItem.FormatClock(total);
+        BranchTotalDuration = StreamRowItem.FormatClock(Math.Max(0, total));
     }
 
     private void ApplyNamesToLoadedStreams()

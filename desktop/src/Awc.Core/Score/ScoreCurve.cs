@@ -102,13 +102,15 @@ public sealed class ScoreCurve
 public sealed class ScoreGainCurve
 {
     public byte Flags { get; init; }
-    public byte Mode { get; init; }       // T112 +0x05 (1 = volume dB, 2..7 = other modes, 9 = BPM)
+    public byte Mode { get; init; }       // T112 +0x05 (1 = volume dB, 2..4 = blend/pan, 5 = LPF cutoff, 6 = no-op, 7 = HPF cutoff, 9 = BPM)
     public byte ParamKind { get; init; }  // T112 +0x06 (2 = normalized [-1..+1], 3 = BPM)
     public float OffsetSeconds { get; init; }     // T112 +0x0C
     public float LoopStartSeconds { get; init; }  // T112 +0x10
     public ScoreCurve Curve { get; init; } = new();
 
     public bool IsVolumeDb => Mode == 1 && ParamKind == 2;
+    public bool IsLpfCutoff => Mode == 5 && ParamKind == 2;
+    public bool IsHpfCutoff => Mode == 7 && ParamKind == 2;
     public bool Loops => (Flags & 3) != 0;
 
     /// <summary>
@@ -154,6 +156,20 @@ public sealed class ScoreGainCurve
 
     /// <summary>Evaluates the volume attenuation in dB at <paramref name="elapsedSeconds"/>.</summary>
     public float EvaluateDb(double elapsedSeconds) => NormalizedToDb(EvaluateRaw(elapsedSeconds));
+
+    /// <summary>
+    /// Converts a normalized curve value (<c>[-1..+1]</c>) to filter cutoff frequency in Hz
+    /// for cutoff curve bindings (<c>Mode == 5</c> LPF, <c>Mode == 7</c> HPF).
+    /// </summary>
+    public static float NormalizedToCutoffHz(float value)
+    {
+        float x = Math.Clamp(0.5f * value + 0.5f, 0f, 1f);
+        if (x <= 0f) return 0f;
+        return 20000f * MathF.Exp(11.513367f * x - 11.513367f);
+    }
+
+    /// <summary>Evaluates the filter cutoff frequency in Hz at <paramref name="elapsedSeconds"/>.</summary>
+    public float EvaluateCutoffHz(double elapsedSeconds) => NormalizedToCutoffHz(EvaluateRaw(elapsedSeconds));
 }
 
 /// <summary>

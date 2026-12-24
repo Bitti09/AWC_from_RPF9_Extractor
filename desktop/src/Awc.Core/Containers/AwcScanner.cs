@@ -65,6 +65,12 @@ public static class AwcScanner
         [JsonPropertyName("items")] public List<AwcItem> Items { get; set; } = [];
     }
 
+    /// <summary>
+    /// Rejects obvious non-audio raw-scan false positives (such as codec bytes 0x41 / 0xAD from
+    /// stray ADAT-like sequences in non-audio archives) while keeping all known AWC codecs (0x00..0x10).
+    /// </summary>
+    public static bool IsPlausibleCodec(byte codec) => codec <= 0x10;
+
     public static AwcItem ItemFromAwc(AwcFile awc, int ordinal)
     {
         var item = new AwcItem
@@ -76,16 +82,18 @@ public static class AwcScanner
             Length = awc.Size,
             Blocks = awc.NumberOfBlocks,
             TrackId = awc.TrackId,
-            Streams = awc.Streams.Select(s => new AwcStreamInfo
-            {
-                Index = s.Index,
-                Id = s.Id,
-                Codec = s.Codec,
-                Channels = s.OpusChannels,
-                SampleRate = s.SampleRate,
-                Seconds = Math.Round(s.EstimatedSeconds, 2),
-                Headroom = s.Headroom,
-            }).ToList(),
+            Streams = awc.Streams
+                .Where(s => IsPlausibleCodec(s.Codec))
+                .Select(s => new AwcStreamInfo
+                {
+                    Index = s.Index,
+                    Id = s.Id,
+                    Codec = s.Codec,
+                    Channels = s.OpusChannels,
+                    SampleRate = s.SampleRate,
+                    Seconds = Math.Round(s.EstimatedSeconds, 2),
+                    Headroom = s.Headroom,
+                }).ToList(),
         };
 
         if (awc.Cues.Count > 0)
@@ -144,7 +152,9 @@ public static class AwcScanner
                         try
                         {
                             awc = new AwcFile(path, a, probed.Value, $"{baseName}_{total}_at_{a:X16}", g, size);
-                            items.Add(ItemFromAwc(awc, total));
+                            var candidate = ItemFromAwc(awc, total);
+                            if (candidate.Streams.Count > 0)
+                                items.Add(candidate);
                         }
                         catch (Exception ex) when (ex is AwcError or IOException or InvalidOperationException or ArgumentException)
                         {

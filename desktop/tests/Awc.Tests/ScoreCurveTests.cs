@@ -111,4 +111,46 @@ public sealed class ScoreCurveTests
         }
         Assert.True(peakOut < 0.05f, $"Expected strong attenuation of 10 kHz sine, got peak {peakOut}");
     }
+
+    [Fact]
+    public void ScoreGainCurve_NormalizedToCutoffHz_MatchesExpectedRange()
+    {
+        Assert.Equal(20000f, ScoreGainCurve.NormalizedToCutoffHz(1.0f), 1);
+        Assert.Equal(0f, ScoreGainCurve.NormalizedToCutoffHz(-1.0f), 4);
+        float mid = ScoreGainCurve.NormalizedToCutoffHz(0.0f);
+        Assert.InRange(mid, 60f, 70f);
+    }
+
+    [Fact]
+    public void ScoreClipDsp_EvaluateCutoffHz_UsesMinForLpfAndMaxForHpf()
+    {
+        var lpLow = new ScoreGainCurve
+        {
+            Mode = 5,
+            ParamKind = 2,
+            Curve = new ScoreCurve { StartSeconds = 0f, EndSeconds = 1f, Points = [(0f, 0.2f), (1f, 0.2f)] },
+        };
+        var lpHigh = new ScoreGainCurve
+        {
+            Mode = 5,
+            ParamKind = 2,
+            Curve = new ScoreCurve { StartSeconds = 0f, EndSeconds = 1f, Points = [(0f, 0.8f), (1f, 0.8f)] },
+        };
+        var hpLow = new ScoreGainCurve
+        {
+            Mode = 7,
+            ParamKind = 2,
+            Curve = new ScoreCurve { StartSeconds = 0f, EndSeconds = 1f, Points = [(0f, 0.1f), (1f, 0.1f)] },
+        };
+        var hpHigh = new ScoreGainCurve
+        {
+            Mode = 7,
+            ParamKind = 2,
+            Curve = new ScoreCurve { StartSeconds = 0f, EndSeconds = 1f, Points = [(0f, 0.6f), (1f, 0.6f)] },
+        };
+
+        Assert.True(ScoreClipDsp.EvaluateCutoffHz([lpLow, lpHigh, hpLow, hpHigh], 0.5, out var lpf, out var hpf));
+        Assert.Equal(ScoreGainCurve.NormalizedToCutoffHz(0.2f), lpf!.Value, 2);
+        Assert.Equal(ScoreGainCurve.NormalizedToCutoffHz(0.6f), hpf!.Value, 2);
+    }
 }

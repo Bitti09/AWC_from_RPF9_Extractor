@@ -101,7 +101,7 @@ public sealed class ScoreCatalogTests
             Headroom = 0,
         };
         Assert.Equal(
-            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1,0]",
+            "[100,200,300,2,1,\"DRUMS\",0.0,0,0,250,305419896,2,4096,12345678,0,1.0,-1,0,0]",
             PythonJson.DumpCompact(clip.ToList()));
     }
 
