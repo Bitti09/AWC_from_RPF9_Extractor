@@ -8,7 +8,8 @@
 
 * This is a **player and file tool** for game data that **you already have**.
 * **No game data is shipped.** Without your own copy of the game files the programs do nothing.
-* **Nothing is decrypted** and no copy protection is circumvented.
+* The desktop suite reads the RPF9 table of contents with cipher material from your own game executable; no copy
+  protection is circumvented.
 * **Nothing is modified:** not the game, not its files, not a console.
 * Everything the programs create from your files stays **with you, for your private use**.
 
@@ -18,7 +19,7 @@ The repository holds the source code and documentation of three programs:
 
 | Program | What it does |
 |---|---|
-| AWC Audio Extractor (PC) | finds the audio containers in an archive you choose, plays them and can copy them into audio files; it can also list and save other files that lie in an archive without encryption |
+| AWC Audio Extractor (PC) | finds the audio containers in an archive you choose, plays them and can copy them into audio files; it can also list and save other files from an archive, reading the RPF9 table of contents when your game executable is available |
 | AWC Radio (PC) | plays the radio stations of your files as a live programme and writes station and podcast packs for your phone |
 | AWC Radio app (Android) | plays those packs, including a radio alarm |
 
@@ -41,19 +42,21 @@ Two things belong in the open here:
   and positions in file formats). They are needed to find data inside the user's own files and contain no audio or
   images.
 
-## 3. No decryption, no circumvention
+## 3. No circumvention
 
-* The programs read only data that is stored **without encryption**: audio containers found by scanning, and
-  configuration, text and texture data stored with ordinary, openly documented compression (zlib).
-* The archive window of the extractor lists what else lies in an archive in this way (zlib files, videos, nested
-  archives) and can save it unchanged apart from unpacking the zlib compression.
-* Parts of the archive that appear to be encrypted or obfuscated, such as its table of contents, are **not read**.
-* The repository contains **no keys** and no code to obtain, derive or apply them.
+* Audio containers and configuration, text and texture data can be found by scanning for clear, openly documented
+  content and by unpacking ordinary zlib compression.
+* The desktop extractor can also read the RPF9 table of contents. It reads the cipher tables and contexts at runtime
+  from the user's own copy of the game executable; **no keys or cipher tables are included in this repository**, and
+  the executable is only read.
+* The archive window lists members with their exact metadata and can save them, unpacking zlib pages and resources
+  and decoding encrypted payloads when the executable provides the payload cipher data. Without a supported
+  executable it falls back to scanning clear content.
 * The programs do not bypass copy protection, digital rights management or any security feature of a console or of a
   game.
 * Data in formats the programs cannot read is skipped.
 
-Requests for help with decryption, console modification or circumventing protection will not be answered.
+Requests for help with console modification or circumventing protection will not be answered.
 
 ## 4. Read only
 

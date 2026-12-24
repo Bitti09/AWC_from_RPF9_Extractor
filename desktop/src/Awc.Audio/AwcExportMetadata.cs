@@ -31,7 +31,9 @@ public static class AwcExportMetadata
         IReadOnlyList<AwcMarker>? markers = null,
         bool loopTags = true,
         bool replayGain = true,
-        bool awcTags = true)
+        bool awcTags = true,
+        bool? headroomApplied = null,
+        string? category = null)
     {
         var tags = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(title)) tags["TITLE"] = title;
@@ -61,9 +63,39 @@ public static class AwcExportMetadata
             tags["AWC_CHANNELS"] = stream.OpusChannels.ToString(CultureInfo.InvariantCulture);
             tags["AWC_SAMPLE_RATE"] = stream.SampleRate.ToString(CultureInfo.InvariantCulture);
             tags["AWC_HEADROOM"] = stream.Headroom.ToString(CultureInfo.InvariantCulture);
+            double headroomDb = stream.Headroom / 100.0;
+            double gainDb = -headroomDb;
+            tags["AWC_HEADROOM_DB"] = $"{(headroomDb >= 0 ? "+" : string.Empty)}{headroomDb.ToString("0.00", CultureInfo.InvariantCulture)} dB";
+            tags["AWC_GAIN_DB"] = $"{(gainDb >= 0 ? "+" : string.Empty)}{gainDb.ToString("0.00", CultureInfo.InvariantCulture)} dB";
+            tags["AWC_OPUS_GAIN_Q78"] = OggOpusWriter.HeadroomToOpusGain(stream.Headroom).ToString(CultureInfo.InvariantCulture);
+            if (headroomApplied.HasValue)
+            {
+                tags["AWC_HEADROOM_APPLIED"] = headroomApplied.Value ? "true" : "false";
+            }
+
+            if (stream.HeaderSamples > 0)
+            {
+                tags["AWC_SAMPLES"] = stream.HeaderSamples.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (stream.PlayBegin > 0)
+            {
+                tags["AWC_PLAY_BEGIN"] = stream.PlayBegin.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (stream.PlayEnd > 0)
+            {
+                tags["AWC_PLAY_END"] = stream.PlayEnd.ToString(CultureInfo.InvariantCulture);
+            }
+
             if (stream.Peak is { } peak)
             {
                 tags["AWC_PEAK"] = peak.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (!string.IsNullOrWhiteSpace(category))
+            {
+                tags["AWC_CATEGORY"] = category;
             }
 
             string? bpm = markers is null ? null : BeatMarkersBpm(markers);
@@ -327,6 +359,334 @@ public static class AwcExportMetadata
     }
 
     private static void WriteBytes(Stream s, byte[] data) => s.Write(data);
+
+    // ------------------------------------------------------------------ WAV LIST/INFO + ID3v2.3 chunk + FFmpeg tag mapping
+
+    /// <summary>
+    /// Builds a RIFF <c>LIST/INFO</c> chunk for WAV files using Latin-1 encoding (with typographic
+    /// dashes/quotes normalized to ASCII) so Windows and classic WAV players never display UTF-8
+    /// mojibake (such as <c>â€”</c> for em-dash). Full Unicode metadata is preserved in the
+    /// companion RIFF <c>id3 </c> (ID3v2.3 UTF-16) chunk.
+    /// </summary>
+    public static byte[]? BuildWavInfoChunk(IReadOnlyDictionary<string, string>? tags)
+    {
+        if (tags is null) return null;
+        var infos = new List<(string FourCC, byte[] Bytes)>();
+        foreach (var (key, value) in tags)
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            string fourcc = key.ToUpperInvariant() switch
+            {
+                "TITLE" => "INAM",
+                "ARTIST" => "IART",
+                "ALBUM" => "IPRD",
+                "TRACKNUMBER" or "TRACK" => "ITRK",
+                "COMMENT" => "ICMT",
+                "GENRE" => "IGNR",
+                "DATE" or "YEAR" => "ICRD",
+                _ => string.Empty,
+            };
+            if (fourcc.Length != 4) continue;
+            string normalized = value
+                .Replace('\u2014', '-') // em-dash
+                .Replace('\u2013', '-') // en-dash
+                .Replace('\u2018', '\'')
+                .Replace('\u2019', '\'')
+                .Replace('\u201C', '"')
+                .Replace('\u201D', '"')
+                .Replace("\u2026", "...");
+            infos.Add((fourcc, Encoding.Latin1.GetBytes(normalized)));
+        }
+
+        if (infos.Count == 0) return null;
+
+        int size = 12;
+        foreach (var (_, bytes) in infos)
+        {
+            int len = bytes.Length + 1; // + NUL
+            size += 8 + len + (len & 1);
+        }
+
+        byte[] buf = new byte[size];
+        "LIST"u8.CopyTo(buf);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), (uint)(size - 8));
+        "INFO"u8.CopyTo(buf.AsSpan(8));
+        int pos = 12;
+        foreach (var (fourcc, bytes) in infos)
+        {
+            Encoding.ASCII.GetBytes(fourcc, buf.AsSpan(pos, 4));
+            int len = bytes.Length + 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(pos + 4), (uint)len);
+            pos += 8;
+            bytes.CopyTo(buf, pos);
+            pos += bytes.Length;
+            buf[pos++] = 0; // NUL terminator
+            if ((len & 1) != 0) buf[pos++] = 0; // pad to even
+        }
+
+        return buf;
+    }
+
+    /// <summary>
+    /// Builds a RIFF <c>id3 </c> chunk (ID3v2.3) containing every tag in <paramref name="tags"/>
+    /// (standard frames plus <c>TXXX</c> frames for <c>REPLAYGAIN_*</c>, <c>AWC_*</c>, <c>LOOP*</c>, etc.)
+    /// and an optional front-cover <c>APIC</c> frame so WAV exports preserve all metadata that
+    /// RIFF <c>LIST/INFO</c> cannot express.
+    /// </summary>
+    public static byte[]? BuildId3Chunk(IReadOnlyDictionary<string, string>? tags, string? coverArtPath = null)
+    {
+        bool hasTags = tags is not null && tags.Any(kv => !string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value));
+        bool hasCover = !string.IsNullOrEmpty(coverArtPath) && File.Exists(coverArtPath);
+        if (!hasTags && !hasCover)
+        {
+            return null;
+        }
+
+        using var frames = new MemoryStream();
+        if (tags is not null)
+        {
+            foreach (var (rawKey, rawVal) in tags)
+            {
+                if (string.IsNullOrWhiteSpace(rawKey) || string.IsNullOrWhiteSpace(rawVal)) continue;
+                string key = rawKey.Trim().ToUpperInvariant();
+                if (key == "METADATA_BLOCK_PICTURE") continue;
+
+                switch (key)
+                {
+                    case "TITLE":
+                        WriteId3TextFrame(frames, "TIT2", rawVal);
+                        break;
+                    case "ARTIST":
+                        WriteId3TextFrame(frames, "TPE1", rawVal);
+                        break;
+                    case "ALBUM":
+                        WriteId3TextFrame(frames, "TALB", rawVal);
+                        break;
+                    case "TRACKNUMBER" or "TRACK":
+                        WriteId3TextFrame(frames, "TRCK", rawVal);
+                        break;
+                    case "GENRE":
+                        WriteId3TextFrame(frames, "TCON", rawVal);
+                        break;
+                    case "BPM":
+                        WriteId3TextFrame(frames, "TBPM", rawVal);
+                        break;
+                    case "DATE" or "YEAR":
+                        WriteId3TextFrame(frames, "TYER", rawVal);
+                        break;
+                    case "COMMENT":
+                        WriteId3CommentFrame(frames, rawVal);
+                        break;
+                    default:
+                        WriteId3TxxxFrame(frames, key, rawVal);
+                        break;
+                }
+            }
+        }
+
+        if (hasCover)
+        {
+            try
+            {
+                byte[] img = File.ReadAllBytes(coverArtPath!);
+                string mime = coverArtPath!.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+                byte[] mimeBytes = Encoding.ASCII.GetBytes(mime);
+                using var apic = new MemoryStream(mimeBytes.Length + 4 + img.Length);
+                apic.WriteByte(0x00); // ISO-8859-1
+                apic.Write(mimeBytes);
+                apic.WriteByte(0x00); // NUL after mime
+                apic.WriteByte(0x03); // Front cover
+                apic.WriteByte(0x00); // Empty description
+                apic.Write(img);
+                WriteId3Frame(frames, "APIC", apic.ToArray());
+            }
+            catch (IOException)
+            {
+                // Non-fatal if cover file cannot be read
+            }
+        }
+
+        byte[] frameBytes = frames.ToArray();
+        if (frameBytes.Length == 0)
+        {
+            return null;
+        }
+
+        int id3Size = 10 + frameBytes.Length;
+        int pad = id3Size & 1;
+        var chunk = new byte[8 + id3Size + pad];
+        "id3 "u8.CopyTo(chunk);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), (uint)id3Size);
+        "ID3"u8.CopyTo(chunk.AsSpan(8));
+        chunk[11] = 3; // ID3v2.3
+        chunk[12] = 0; // revision 0
+        chunk[13] = 0; // flags
+        int bodyLen = frameBytes.Length;
+        chunk[14] = (byte)((bodyLen >> 21) & 0x7F);
+        chunk[15] = (byte)((bodyLen >> 14) & 0x7F);
+        chunk[16] = (byte)((bodyLen >> 7) & 0x7F);
+        chunk[17] = (byte)(bodyLen & 0x7F);
+        frameBytes.CopyTo(chunk, 18);
+        return chunk;
+    }
+
+    /// <summary>
+    /// Builds RFC 7845-compliant Ogg Opus Vorbis comment tags: strips deprecated <c>REPLAYGAIN_*</c>
+    /// tags (RFC 7845 §5.2.1), sets <c>R128_TRACK_GAIN</c> relative to <c>OpusHead.output_gain</c>
+    /// (<c>"0"</c> when <paramref name="headroomInHeader"/> is true so players never double-apply gain),
+    /// and embeds optional front-cover art as <c>METADATA_BLOCK_PICTURE</c>.
+    /// </summary>
+    public static Dictionary<string, string> BuildOpusTags(
+        IReadOnlyDictionary<string, string> baseTags,
+        short headroom,
+        bool headroomInHeader,
+        string? coverArtPath = null)
+    {
+        var opusTags = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (k, v) in baseTags)
+        {
+            if (string.IsNullOrWhiteSpace(k) || string.IsNullOrWhiteSpace(v)) continue;
+            if (IsReplayGainTag(k)) continue; // RFC 7845 §5.2.1: SHOULD NOT appear in OpusTags
+            opusTags[k] = v;
+        }
+
+        if (headroom != 0)
+        {
+            opusTags["R128_TRACK_GAIN"] = headroomInHeader
+                ? "0"
+                : OggOpusWriter.HeadroomToOpusGain(headroom).ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (!string.IsNullOrEmpty(coverArtPath))
+        {
+            string? pic = BuildOpusPictureTag(coverArtPath);
+            if (pic is not null)
+            {
+                opusTags["METADATA_BLOCK_PICTURE"] = pic;
+            }
+        }
+
+        return opusTags;
+    }
+
+    /// <summary>
+    /// Applies ReplayGain tags for non-Opus exports (WAV/FLAC/MP3). When headroom was already baked
+    /// into the decoded PCM samples, writes <c>+0.00 dB</c> for <c>REPLAYGAIN_TRACK_GAIN</c> so
+    /// ReplayGain players do not double-apply the container headroom.
+    /// </summary>
+    public static void ApplyExportReplayGain(
+        IDictionary<string, string> tags,
+        AwcStream stream,
+        bool headroomBakedIntoSamples,
+        IEnumerable<AwcRawChunk>? fileChunks = null)
+    {
+        AwcLoudness.ApplyReplayGain(tags, stream, fileChunks);
+        if (headroomBakedIntoSamples && stream.Headroom != 0)
+        {
+            tags["REPLAYGAIN_TRACK_GAIN"] = "+0.00 dB";
+        }
+    }
+
+    private static bool IsReplayGainTag(string key) =>
+        key.StartsWith("REPLAYGAIN_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Normalizes tag keys for FFmpeg muxers: standard tags use FFmpeg's lowercase keys (mapping
+    /// <c>TRACKNUMBER</c> to <c>track</c> so MP3 writes <c>TRCK</c> and FLAC writes <c>TRACKNUMBER</c>),
+    /// while custom tags (<c>REPLAYGAIN_*</c>, <c>AWC_*</c>, <c>LOOP*</c>, <c>BPM</c>) keep uppercase
+    /// so ID3v2 <c>TXXX</c> frames and Vorbis comments match player expectations. For Opus, strips
+    /// deprecated <c>REPLAYGAIN_*</c> tags per RFC 7845 §5.2.1.
+    /// </summary>
+    public static Dictionary<string, string> NormalizeForFfmpeg(
+        IReadOnlyDictionary<string, string> tags,
+        ExportFormat fmt = ExportFormat.Flac)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (rawKey, value) in tags)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey) || string.IsNullOrWhiteSpace(value)) continue;
+            string upper = rawKey.Trim().ToUpperInvariant();
+            if (upper == "METADATA_BLOCK_PICTURE") continue;
+            if (fmt == ExportFormat.Opus && IsReplayGainTag(upper)) continue;
+
+            string key = upper switch
+            {
+                "TITLE" => "title",
+                "ARTIST" => "artist",
+                "ALBUM" => "album",
+                "TRACKNUMBER" or "TRACK" => "track",
+                "COMMENT" => "comment",
+                "GENRE" => "genre",
+                "DATE" or "YEAR" => "date",
+                "BPM" => fmt == ExportFormat.Mp3 ? "TBPM" : "BPM",
+                _ => upper,
+            };
+            result[key] = value;
+        }
+
+        return result;
+    }
+
+    private static void WriteId3TextFrame(Stream target, string frameId, string value)
+    {
+        byte[] utf16 = Encoding.Unicode.GetBytes(value);
+        var payload = new byte[1 + 2 + utf16.Length];
+        payload[0] = 0x01; // UTF-16 with BOM
+        payload[1] = 0xFF;
+        payload[2] = 0xFE;
+        utf16.CopyTo(payload, 3);
+        WriteId3Frame(target, frameId, payload);
+    }
+
+    private static void WriteId3CommentFrame(Stream target, string value)
+    {
+        byte[] utf16 = Encoding.Unicode.GetBytes(value);
+        // encoding(1) + "eng"(3) + empty desc BOM+NUL(4) + text BOM(2) + utf16
+        var payload = new byte[1 + 3 + 4 + 2 + utf16.Length];
+        payload[0] = 0x01;
+        payload[1] = (byte)'e';
+        payload[2] = (byte)'n';
+        payload[3] = (byte)'g';
+        payload[4] = 0xFF;
+        payload[5] = 0xFE;
+        payload[6] = 0x00;
+        payload[7] = 0x00;
+        payload[8] = 0xFF;
+        payload[9] = 0xFE;
+        utf16.CopyTo(payload, 10);
+        WriteId3Frame(target, "COMM", payload);
+    }
+
+    private static void WriteId3TxxxFrame(Stream target, string description, string value)
+    {
+        byte[] descBytes = Encoding.Unicode.GetBytes(description);
+        byte[] valBytes = Encoding.Unicode.GetBytes(value);
+        // encoding(1) + BOM(2) + desc + NUL(2) + BOM(2) + val
+        var payload = new byte[1 + 2 + descBytes.Length + 2 + 2 + valBytes.Length];
+        int p = 0;
+        payload[p++] = 0x01;
+        payload[p++] = 0xFF;
+        payload[p++] = 0xFE;
+        descBytes.CopyTo(payload, p);
+        p += descBytes.Length;
+        payload[p++] = 0x00;
+        payload[p++] = 0x00;
+        payload[p++] = 0xFF;
+        payload[p++] = 0xFE;
+        valBytes.CopyTo(payload, p);
+        WriteId3Frame(target, "TXXX", payload);
+    }
+
+    private static void WriteId3Frame(Stream target, string frameId, byte[] payload)
+    {
+        Span<byte> hdr = stackalloc byte[10];
+        Encoding.ASCII.GetBytes(frameId, hdr[..4]);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[4..8], (uint)payload.Length);
+        hdr[8] = 0;
+        hdr[9] = 0;
+        target.Write(hdr);
+        target.Write(payload);
+    }
 
     // ------------------------------------------------------------------ sidecar
 

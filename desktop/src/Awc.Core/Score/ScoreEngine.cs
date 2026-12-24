@@ -34,6 +34,8 @@ public sealed class ScoreClip
     public long LoopStart { get; set; } = -1;
     /// <summary>The clip's play-state object (SparkIV MusicClip.Handle), used by the story conditions.</summary>
     public uint Handle { get; set; }
+    /// <summary>The clip's own T107 object hash in music_common.dat86.rel (0 in older caches).</summary>
+    public uint ClipHash { get; set; }
 }
 
 public sealed class ScorePart

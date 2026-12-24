@@ -21,7 +21,8 @@
 | <img src="radio/docs/screenshots/09-app-radio.png" width="300" alt="stations"> | <img src="radio/docs/screenshots/10-app-player.png" width="300" alt="player"> |
 
 > ⚠️ **Please read the [disclaimer](DISCLAIMER.md).** No game data is included: you need your own copy of the game.
-> Nothing is decrypted, no copy protection is circumvented and nothing in the game is changed.
+> The desktop suite reads the RPF9 table of contents with cipher material from your own game executable; no keys are
+> bundled, no copy protection is circumvented and nothing in the game is changed.
 
 ## Two projects in one repository
 
@@ -60,8 +61,11 @@ python radio/awc_radio.py        # the radio
 * Scans `.rpf` archives of any size for audio containers – no table of contents needed.
 * Writes the original Opus packets 1:1 into `.opus` files (no re-encoding); optionally FLAC, WAV or MP3.
 * Plays every stream straight from the archive.
-* **Archive contents:** lists what lies in an RPF9 archive **without encryption** – zlib files, audio containers,
-  Bink 2 videos and nested archives – and saves it. The table of contents is not read, so there are no file names.
+* **Archive contents:** when the game executable is beside the archive (or `RPF9_EXE` points to it), decrypts the
+  RPF9 table of contents and lists exact members with path hashes, codecs, encryption/resource flags, zlib pages and
+  nested archives; encrypted payloads and resources are decoded on extraction. Without the executable it falls back
+  to scanning clear content (zlib files, audio containers, Bink 2 videos, nested archives). RPF9 still stores no plain
+  names, so entries are named by path hash.
 * Shows an archive **by radio station**: songs, DJ intros and outros, adverts, jingles and talk, with the station logo – plus the **podcasts** and the **score** in groups of their own.
 * Reads the game's **score** (the interactive music): pieces mixed from its instrument layers, grouped into open world,
   missions, compounds, activities, music in places and menu and loading screens, to listen to, save or put on the phone
@@ -195,7 +199,7 @@ Details for every station: [radio progress](radio/docs/RADIO-PROGRESS.md).
 - [x] App 1.21 runs on a real phone (score search, updates installed by the app, speech not faded)
 - [ ] Rusty Anchor Jukebox: no title is known for 4 of its 5 songs
 - [ ] App 1.22 is not yet tried on a real phone
-- [ ] Extractor: Opus only; the RPF9 table of contents is not read, so there are no file names
+- [ ] Extractor: Opus only; RPF9 entries are identified by path hash because the archive stores no plain file names
 
 ### Milestones
 

@@ -65,7 +65,7 @@ public sealed class AwcStream
     public string CodecName => Codec switch
     {
         0x00 or 0x01 => "PCM",
-        0x02 => "Float32",
+        0x02 => "Convolution IR (0x02)",
         0x04 => "IMA-ADPCM",
         0x05 => "XMA2",
         0x07 => "MPEG",

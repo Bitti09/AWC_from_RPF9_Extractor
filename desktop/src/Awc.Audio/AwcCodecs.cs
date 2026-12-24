@@ -58,15 +58,17 @@ public static class AwcPcmExporter
         int sampleRate,
         IReadOnlyDictionary<string, string>? tags = null,
         byte[]? cueChunks = null,
-        byte[]? smplChunk = null)
+        byte[]? smplChunk = null,
+        string? coverArtPath = null)
     {
         short bits = format == PcmSampleFormat.S16Le ? (short)16 : (short)32;
         short formatTag = format == PcmSampleFormat.S16Le ? (short)1 : (short)3; // PCM / IEEE float
         short blockAlign = (short)(channels * (bits / 8));
         long dataBytes = samples.Length;
 
-        byte[]? infoChunk = tags is null ? null : BuildInfoChunk(tags);
-        int extraBytes = (infoChunk?.Length ?? 0) + (cueChunks?.Length ?? 0) + (smplChunk?.Length ?? 0);
+        byte[]? infoChunk = AwcExportMetadata.BuildWavInfoChunk(tags);
+        byte[]? id3Chunk = AwcExportMetadata.BuildId3Chunk(tags, coverArtPath);
+        int extraBytes = (infoChunk?.Length ?? 0) + (id3Chunk?.Length ?? 0) + (cueChunks?.Length ?? 0) + (smplChunk?.Length ?? 0);
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
         var header = new byte[formatTag == 3 ? 48 : 44];
         WriteWavHeader(header, formatTag, (short)channels, sampleRate, bits, blockAlign,
@@ -95,6 +97,11 @@ public static class AwcPcmExporter
         if (infoChunk is not null)
         {
             fs.Write(infoChunk);
+        }
+
+        if (id3Chunk is not null)
+        {
+            fs.Write(id3Chunk);
         }
 
         return dataBytes / (double)(blockAlign * Math.Max(1, sampleRate));

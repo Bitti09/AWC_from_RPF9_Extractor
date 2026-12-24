@@ -22,7 +22,8 @@ public sealed record ScoreClipAudio(float[] Pcm, float[]? RunIn)
 
         if (extra < streamedOpusRunIn)
         {
-            if (pcm.Length != targetSamples)
+            // Never pad a short decode with trailing digital silence (causes an audible gap on every loop wrap).
+            if (pcm.Length > targetSamples)
             {
                 Array.Resize(ref pcm, targetSamples);
             }

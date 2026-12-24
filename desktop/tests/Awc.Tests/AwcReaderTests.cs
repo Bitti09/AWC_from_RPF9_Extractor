@@ -357,11 +357,10 @@ public sealed class AwcReaderTests
         BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(4), 96000);   // loop point
         BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(8), 32000);   // rate
         BinaryPrimitives.WriteInt16LittleEndian(d.AsSpan(10), -320);    // headroom
-        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(12), 4800);   // loop begin
-        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(14), 32000);  // loop end
-        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(16), 64000);  // play end
-        d[18] = 240;                                                    // play begin
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(12), 240000); // samples2 (NOT loopBegin/loopEnd)
         d[0x13] = 0xFF;                                                 // NOT the codec in this form
+        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(0x16), 7011); // repeated loop start (0xFFFF = none)
+        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(0x1A), 1234); // first peak
         d[0x1C] = 0x05;                                                 // XMA2
         d[0x1D] = 0x01;                                                 // mono
         BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(0x1E), 0);
@@ -372,10 +371,13 @@ public sealed class AwcReaderTests
         Assert.Equal(96000u, f.LoopPoint);
         Assert.Equal((ushort)32000, f.SampleRate);
         Assert.Equal((short)-320, f.Headroom);
-        Assert.Equal((ushort)4800, f.LoopBegin);
-        Assert.Equal((ushort)32000, f.LoopEnd);
-        Assert.Equal((ushort)64000, f.PlayEnd);
-        Assert.Equal(240, f.PlayBegin);
+        Assert.Equal(240000u, f.Samples2);
+        Assert.Equal((ushort)7011, f.LoopStartShort);
+        Assert.Equal((ushort)1234, f.FirstPeak);
+        Assert.Equal((ushort)0, f.LoopBegin);
+        Assert.Equal((ushort)0, f.LoopEnd);
+        Assert.Equal((ushort)0, f.PlayEnd);
+        Assert.Equal(0, f.PlayBegin);
         Assert.Equal(0x05, f.Codec);
         Assert.Equal(1, f.Channels);
         Assert.Null(f.Peak);

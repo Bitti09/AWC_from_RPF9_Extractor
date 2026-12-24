@@ -21,7 +21,8 @@
 | <img src="radio/docs/screenshots/09-app-radio-de.png" width="300" alt="Sender"> | <img src="radio/docs/screenshots/10-app-player-de.png" width="300" alt="Player"> |
 
 > ⚠️ **Bitte lies den [Disclaimer](DISCLAIMER.de.md).** Es sind keine Spieldaten enthalten: Du brauchst dein eigenes
-> Exemplar des Spiels. Nichts wird entschlüsselt, kein Kopierschutz umgangen und nichts am Spiel verändert.
+> Exemplar des Spiels. Die Desktop-Suite liest das RPF9-Inhaltsverzeichnis mit Chiffrierdaten aus deiner eigenen
+> Spiel-Exe; es sind keine Schlüssel enthalten, kein Kopierschutz wird umgangen und nichts am Spiel verändert.
 
 ## Zwei Projekte in einem Repository
 
@@ -60,9 +61,12 @@ python radio/awc_radio.py        # das Radio
 * Durchsucht `.rpf`-Archive jeder Größe nach Audio-Containern – ohne Inhaltsverzeichnis.
 * Schreibt die originalen Opus-Pakete 1:1 in `.opus`-Dateien (keine Neukodierung); optional FLAC, WAV oder MP3.
 * Spielt jeden Stream direkt aus dem Archiv.
-* **Archivinhalt:** listet auf, was in einem RPF9-Archiv **unverschlüsselt** liegt – zlib-Dateien, Audio-Container,
-  Bink-2-Videos und verschachtelte Archive – und speichert es. Das Inhaltsverzeichnis wird nicht gelesen, es gibt also
-  keine Dateinamen.
+* **Archivinhalt:** Liegt die Spiel-Exe neben dem Archiv (oder zeigt `RPF9_EXE` darauf), wird das
+  RPF9-Inhaltsverzeichnis entschlüsselt und listet exakte Einträge mit Pfad-Hash, Codec-, Verschlüsselungs- und
+  Ressourcen-Kennzeichen, zlib-Seiten und verschachtelten Archiven; verschlüsselte Nutzdaten und Ressourcen werden
+  beim Speichern dekodiert. Ohne Exe bleibt der Scan des Klartexts als Rückfall (zlib-Dateien, Audio-Container,
+  Bink-2-Videos, verschachtelte Archive). RPF9 speichert keine Klartextnamen; Einträge heißen daher nach ihrem
+  Pfad-Hash.
 * Zeigt das Archiv **nach Radiosendern**: Songs, DJ-Intros und -Outros, Werbespots, Jingles und Talk, mit Senderlogo – dazu die **Podcasts** und der **Score** in eigenen Gruppen.
 * Liest den **Score** des Spiels (die interaktive Musik): Stücke aus seinen Instrumentenspuren gemischt, gruppiert in offene
   Welt, Missionen, Stützpunkte, Aktivitäten, Musik an Orten sowie Menü und Ladebildschirme – zum Hören, Speichern und
@@ -198,7 +202,7 @@ Details zu jedem Sender: [Fortschritt des Radios](radio/docs/RADIO-PROGRESS.de.m
 - [x] App 1.21 läuft auf einem echten Handy (Score-Suche, Updates durch die App, Gesprochenes ohne Blende)
 - [ ] Rusty Anchor Jukebox: Für 4 ihrer 5 Songs ist kein Titel bekannt
 - [ ] App 1.22 ist noch nicht auf einem echten Handy ausprobiert
-- [ ] Extractor: nur Opus; das RPF9-Inhaltsverzeichnis wird nicht gelesen, es gibt also keine Dateinamen
+- [ ] Extractor: nur Opus; RPF9-Einträge sind über ihren Pfad-Hash gekennzeichnet, da das Archiv keine Klartextnamen speichert
 
 ### Meilensteine
 

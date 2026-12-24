@@ -1,6 +1,14 @@
 # Third-party notices
 
-## OpenVI-CE — GTA6-StringsDatabase
+## RPF9 format research
+
+The RPF9 archive reader was written from public format notes and behavioral references: **vicerpf** (MIT,
+https://github.com/0x000NULL/vicerpf), **forge9** (MIT, https://github.com/nineforge0/forge9), **OpenRage**
+(https://github.com/ragetools/openrage) and **SparkIV** (GPL-3.0, https://github.com/reditec/SparkIV). SparkIV was used
+only as a behavioral reference; its source code, data files and cipher material are not included here, and the reader
+is distributed under this repository's MIT license.
+
+## OpenVI-CE - GTA6-StringsDatabase
 
 Optional stream names in AWC-Tool can come from the **GTA6-StringsDatabase** built and maintained by **OpenVI-CE**.
 

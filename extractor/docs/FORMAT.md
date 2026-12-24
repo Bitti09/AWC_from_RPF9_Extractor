@@ -7,12 +7,62 @@ open-source [vgmstream](https://github.com/vgmstream/vgmstream) implementation (
 
 ## 1. RPF9 archive
 
-The archives this tool was developed against start with the bytes `39 46 50 52` (`"9FPR"`, i.e. the 32-bit value
-`0x52504639`), the same scheme as RPF7's `0x52504637` (`"7FPR"`), followed by a header whose table of contents does
-not look like readable RPF7 data (it appears to be encrypted/obfuscated). **The table of contents is not parsed.**
+The archives start with the bytes `39 46 50 52` (`"9FPR"`, i.e. the 32-bit value `0x52504639`), the same scheme as
+RPF7's `0x52504637` (`"7FPR"`). The first 64 bytes are a clear header; the table of contents that follows at `0x40` is
+encrypted with an RPF9 table cipher. The .NET desktop reader decrypts and parses it when a supported game executable
+is available; the Python scanner still uses the raw scan described below as a fallback (and reads clear members).
 
-What the tool relies on instead: the AWC files are stored **uncompressed and unencrypted** inside the archive, each
-starting with the magic `ADAT`. So the archive can be scanned for AWC headers.
+### Encrypted table of contents (desktop C# reader)
+
+Header fields used:
+
+* `u32` at 4 = end of the table of contents / start of member data.
+* `u32` at 8 = boundary of the last encrypted data span relative to `0x40`.
+* `u32` at `0x24` = declared slot count.
+
+No cipher tables, contexts or IVs are bundled. They are located at runtime inside the user's own executable
+(`game_scarlett_master.exe` or `eboot.bin`, or the path in `RPF9_EXE`) using region-length/SHA-256 fingerprints, and
+are cached per executable. The TOC bytes from `0x40` to `u32@4` are decrypted in spans: a `0x160`-byte header/stage-1
+span uses context 6 and the global header IV; the following data spans use a context chosen by probing the table
+directory and an IV stored in the decoded stage-1 header. The data spans restart CBC at the boundary from `u32@8`.
+
+Decoded TOC layout:
+
+```
+0x000  header, sections at 0x08 as {u32 type 0x0001xxxx, u32 offset}; target = record + 0x18 + offset
+0x160  list of storage-codec ids used by the archive
+0x170  table directory (usually type 0x00010009 points here); 0x18-byte descriptors:
+       { u64 tag, u32 rows, u32 offset, u16 recordSize, u16 flags, u32 0 }
+       flags == 0 tables store records; flags == 1 are runtime lookup tables (slot table tag
+       0xB6F5BDB2C66DA2E9).
+tableBase = directory + tableCount * 0x18
+slots     one row per slot; one index per stored table in directory order (u8, u16, or u32;
+          all-ones means no record)
+base2     tableBase + align8(slots * storedTables * indexWidth)
+records   at base2 + descriptor.offset, row * recordSize
+```
+
+Known table tags and records:
+
+| Tag | Size | Meaning |
+|---|---:|---|
+| `0x33F70DFAF2C50989` | `0x18` | plain member: 40-bit offset/16 and byte 5 extension code in q0, 40-bit stored/16 in q8, 44-bit decoded size in q10; byte 6 = raw deflate flag (1) |
+| `0x4EAA16DD829995BC` | `0x10` | compact plain member: u32 stored/16, u32 offset/16, 48-bit decoded size in q8, byte 0x0E extension code, byte 0x0F raw deflate flag (1) |
+| `0xBA180AFB232D1B4B` | `0x14` | resource: u32 system size, u32 graphics size, u32 stored/16, u32 offset/16, byte 16 extension code, byte 17 raw deflate flag (0 on resources) |
+| `0x73BCB72DCE74F11F` | `0x08` | 64-bit path hash (murmur3 x64 low 64 bits of the lower-case relative path without extension) |
+| `0x286030A358A789FB` | `0x40` | payload encryption descriptor: key id, mode 17, 16-byte IV, prefix, encrypted run, clear run, suffix, flags |
+| `0xE0C12D7A5D4884C5` | `0x08` | chunk info for transformed members |
+| `0xB7076B6245D35FB5` | `0x04` | per-member value for transformed members |
+
+Plain encrypted members are decrypted with a separate payload table cipher in CTR mode over the descriptor's
+encrypted runs; the payload table set and key blobs come from the same executable. A resource starts with a clear
+16-byte header followed by zlib pages (normally 16-byte aligned) that join into the system and graphics sections;
+its payload encryption applies from byte 16. zlib members may consist of several pages, each starting on a 16-byte
+boundary. Extraction writes the decoded member body (for resources: system + graphics bytes) and uses the path hash
+or slot as the name because RPF9 stores no plain names.
+
+If the executable is missing, unsupported, or any decryption/parse step fails, the reader falls back to scanning clear
+content and the Python scanner uses the same scan.
 
 ### What can be listed without the table (`awc_rpf.py`)
 
@@ -100,8 +150,25 @@ step, so the tool then reads it at exactly that place (40 containers of the samp
         +0x08  s16  headroom
         +0x0A  u16  sample rate   (48000)
         +0x0C  u8   codec         (0x0B = Opus)
-        +0x0D  3 bytes (02 ff ff)
+        +0x0D  u8   Opus channels (1 mono / 2 stereo; game reader maps 0 or 0x10 to 1)
+        +0x0E  u16  sentinel      (0xFFFF)
 ```
+
+In music containers, all 3,781 streams across the 22 archives use flags `0xFF250001` and codec `0x0B` (Opus).
+Across all 71,676 `ADAT` containers observed by `vicerpf/FORMAT.txt`, only four flag values appear:
+`0xFF020001` (65,563), `0xFF210001` (1,406), `0xFF250001` (3,781), and `0xFF610001` (926).
+
+For the 32-byte sound format chunk (`0x76`), GTA VI uses:
+`+0x00 u32 samples`, `+0x04 u32 loop_start (0xFFFFFFFF = none)`, `+0x08 u16 sample_rate`,
+`+0x0A s16 headroom`, `+0x0C u32 samples2` (true length in samples for codec `0x02`),
+`+0x16 u16 loop_start` repeated (`0xFFFF = none`), `+0x1A u16 first_peak`,
+`+0x1C u8 codec`, `+0x1D u8 channels`.
+
+Observed codecs across all 71,676 `ADAT` files:
+* `0x00` — 16-bit LE mono PCM (19 sounds)
+* `0x02` — **not PCM**: 2,048-float blocks + trailing 8,192-byte table starting with `0xFFFFACE1` (227 sounds, likely FFT-partitioned convolution impulse responses)
+* `0x05` — XMA2 (32 kHz, 1,818 sounds)
+* `0x0B` — Opus (all music and most sound banks; packets decode to `samples + 312` pre-skip)
 
 "Channels" here are **independent streams**: a 3-channel AWC holds three separate stereo Opus streams
 (e.g. stems of one piece), not one 6-channel signal.
@@ -153,8 +220,8 @@ without re-encoding.
 
 ## 6. Grouping (a heuristic, not part of the format)
 
-Names and directories live in the unreadable RPF9 table of contents, so `awc_core.add_groups()` clusters the music AWCs
-by their position in the archive:
+RPF9 stores no plain names, only path hashes in its table of contents, so `awc_core.add_groups()` clusters the music
+AWCs by their position in the archive:
 
 1. sort the AWCs by offset;
 2. start a new group when `offset - previous_end >= 0x10000` **or** the running AWC number (ordinal among *all* valid
@@ -261,6 +328,21 @@ entry's 16th value, and the desktop mixer uses it instead of one flat headroom c
 `+16` (4 in every section checked); a section that ends while a loop still plays is filled to its last bar, so the next
 part starts on a bar (a one-shot keeps its own end).
 
+**Newly decoded clip objects (`music_common.dat86.rel` + Curves `MetaFile` chunk 256):**
+* **Type `106` (`0x6A`, 2,100 objects, 27–30 bytes)** — referenced by every clip (`TClip` type `107` at `+13`, 29,791 refs):
+  carries a shared timing/tempo profile with BPM (`f32`) at `+23`, two optional timing floats (`f32`) at `+15` and `+19`,
+  constant `0x0039AE5D` at `+8`, and a `f32` at `+4` (`-6.64 .. -2.0`).
+* **Type `112` (`0x70`, 4,267 objects, fixed 20 bytes)** — referenced by `TClip` at `+30` (4,229 refs):
+  binds a Curve object (`chunk 256`) at `+8` (`u32` ref), with `u8` parameter kind at `+6` (`2` = normalized envelope
+  `[-1.0 .. +1.0]` × 4,235; `3` = BPM tempo curve `20 .. 135 BPM` × 32), `u8` at `+5` (`1` for envelopes, `9` for BPM),
+  flags at `+1..+4` (`0xAAAAAAA8` or `0xAAAAAAA9`), and optional `f32` parameters at `+12` / `+16`.
+* **Curve object (`Type 17` / `0x11`, 6,471 objects in the curves `MetaFile`, chunk 256):**
+  `+0x08 f32 t_start`, `+0x0C f32 t_end` (seconds), `+0x10 u32 n_pts`, `n_pts × (f32 t, f32 value)` control points,
+  followed by `u32 n_mid` (`n_pts - 1`) and `n_mid × (f32 t, f32 value)` mid/tangent points.
+  For `b6 = 2`, loops strongly favor ramp-in (`-1 → +1`: 1,411 vs. 437), one-shots favor ramp-out (`+1 → -1`: 814 vs. 496),
+  and `0.0` appears only 17 times across all 18k+ control points — showing these are true per-clip fade/volume/intensity
+  envelopes (`-1` = off/min, `+1` = full/max), not stereo pan.
+
 The score tracks are encoded like the streamed music, with a run-in of 1,920 samples or more in front whose last 20 ms
 repeat the track's end. The desktop player cuts it and fades each loop's last 10 ms into the run-in, which joins the loop
 the way the encoder did (no click); tracks without a run-in are truncated to the header's sample count as before.
@@ -272,9 +354,10 @@ copied as they are.
 
 ## 10. Titles (text tables in `data.rpf`)
 
-The texts of the game lie in `data.rpf`, next to the audio archive, as ordinary zlib streams (nothing is decrypted; the
-table of contents of the archive is not read, the streams are found by scanning). A text table is a "resource" cut into
-pages, one stream each, 16 byte aligned; pointers inside it are `0x50000000` + offset.
+The texts of the game lie in `data.rpf`, next to the audio archive, as ordinary zlib streams (the Python text reader
+finds them by scanning without reading the table of contents; the desktop reader can also decrypt the table of
+contents and unpack the resource). A text table is a "resource" cut into pages, one stream each, 16 byte aligned;
+pointers inside it are `0x50000000` + offset.
 
 | Where | What |
 |---|---|
@@ -291,7 +374,7 @@ around them. Read by `awc_texts.py`.
 
 * Sound-effect AWCs and other non-music kinds (chunk `0xFA` "sfx header", Vorbis, MIDI `0x68`, …).
 * Codecs other than `0x0B`: PCM, IMA/MS-ADPCM, XMA2, MPEG, Vorbis, ATRAC9, DSP, other Opus variants.
-* The RPF9 table of contents (names, directory structure).
+* Resolving RPF9 path hashes to human-readable names and folder structure (the archive stores hashes only).
 * Writing/repacking archives.
 
 The radio station definitions in the game's audio config are described in

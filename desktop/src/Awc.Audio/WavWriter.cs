@@ -47,9 +47,10 @@ public static class WavWriter
         IReadOnlyDictionary<string, string>? tags = null,
         Action<double>? progress = null,
         CancellationToken cancellationToken = default,
-        byte[]? extraChunks = null)
+        byte[]? extraChunks = null,
+        string? coverArtPath = null)
     {
-        return Write(provider, outputPath, WriteFloat32: true, tags, progress, cancellationToken, extraChunks);
+        return Write(provider, outputPath, WriteFloat32: true, tags, progress, cancellationToken, extraChunks, coverArtPath);
     }
 
     private static double Write(
@@ -59,7 +60,8 @@ public static class WavWriter
         IReadOnlyDictionary<string, string>? tags,
         Action<double>? progress,
         CancellationToken cancellationToken,
-        byte[]? extraChunks = null)
+        byte[]? extraChunks = null,
+        string? coverArtPath = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
         if (provider.CanSeek)
@@ -115,8 +117,9 @@ public static class WavWriter
         }
 
         uint dataBytes = (uint)Math.Min(uint.MaxValue - 36, totalSamples * (bitsPerSample / 8));
-        byte[]? infoChunk = BuildInfoChunk(tags);
-        int extraBytes = (infoChunk?.Length ?? 0) + (extraChunks?.Length ?? 0);
+        byte[]? infoChunk = AwcExportMetadata.BuildWavInfoChunk(tags);
+        byte[]? id3Chunk = AwcExportMetadata.BuildId3Chunk(tags, coverArtPath);
+        int extraBytes = (infoChunk?.Length ?? 0) + (id3Chunk?.Length ?? 0) + (extraChunks?.Length ?? 0);
         if (extraChunks is not null)
         {
             fs.Write(extraChunks); // cue  + LIST/adtl + smpl chunks (built by the caller)
@@ -125,6 +128,11 @@ public static class WavWriter
         if (infoChunk is not null)
         {
             fs.Write(infoChunk);
+        }
+
+        if (id3Chunk is not null)
+        {
+            fs.Write(id3Chunk);
         }
 
         WriteWavHeader(header, formatTag, channels, sampleRate, bitsPerSample, blockAlign, dataBytes,

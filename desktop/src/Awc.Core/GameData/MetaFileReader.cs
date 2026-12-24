@@ -192,6 +192,66 @@ public sealed class MetaFile
     /// Exact 1:1 port of <c>awc_gamedata.py::config_files(path)</c>: inflates and coalesces the
     /// 64 KiB zlib + uncompressed aligned blocks at the start of <c>audio.rpf</c> before the first AWC.
     /// </summary>
+    /// <summary>
+    /// Reads only the object index table of a raw MetaFile (ignoring trailing reference arrays).
+    /// Needed for chunk-256 curve files whose trailer layout differs from <c>music_common.dat86.rel</c>.
+    /// </summary>
+    public static Dictionary<uint, byte[]>? TryReadIndexOnly(byte[] data)
+    {
+        if (data.Length < 12 || ReadU32(data, 8) != Magic)
+            return null;
+
+        long length64 = ReadU32(data, 4);
+        if (length64 <= 0 || 8 + length64 > data.Length)
+            return null;
+        int length = (int)length64;
+
+        long p64 = 8L + length;
+        for (int i = 0; i < 2; i++)
+        {
+            if (p64 + 4 > data.Length)
+                return null;
+            p64 += 4 + ReadU32(data, (int)p64);
+        }
+
+        if (p64 + 4 > data.Length)
+            return null;
+        int p = (int)p64;
+        long count = ReadU32(data, p);
+        p += 4;
+        if (count <= 0 || count > (data.Length - p) / 8)
+            return null;
+
+        var entries = new (uint Hash, int Offset)[count];
+        var offsets = new SortedSet<int> { length };
+        for (int k = 0; k < count; k++)
+        {
+            uint h = ReadU32(data, p + 8 * k);
+            int o = (int)ReadU32(data, p + 8 * k + 4);
+            entries[k] = (h, o);
+            if (o >= 0 && o <= length)
+                offsets.Add(o);
+        }
+
+        var sorted = offsets.ToArray();
+        var endBy = new Dictionary<int, int>(sorted.Length);
+        for (int i = 0; i + 1 < sorted.Length; i++)
+            endBy[sorted[i]] = sorted[i + 1];
+
+        var result = new Dictionary<uint, byte[]>((int)count);
+        foreach (var (h, o) in entries)
+        {
+            if (o < 0 || 8 + o >= data.Length)
+                continue;
+            int end = endBy.TryGetValue(o, out int e) ? e : o;
+            int len = Math.Min(Math.Max(0, end - o), data.Length - 8 - o);
+            if (len > 0)
+                result[h] = data.AsSpan(8 + o, len).ToArray();
+        }
+
+        return result;
+    }
+
     public static List<byte[]> ReadConfigFiles(string rpfPath)
     {
         using var fs = new FileStream(rpfPath, FileMode.Open, FileAccess.Read, FileShare.Read);

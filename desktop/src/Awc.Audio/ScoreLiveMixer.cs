@@ -577,7 +577,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             long start = _now + (long)Math.Round(clip.FromSeconds * Rate);
             long metaFadeIn = clip.FadeInMs > 0
                 ? Math.Min(clip.FadeInMs * (long)Rate / 1000, Math.Max(1, audio.Pcm.Length / 4))
-                : 0;
+                : (_now > 0 ? FadeFrames : 0); // 10 ms de-click when a section switch starts a new voice
             var fresh = new Voice
             {
                 Clip = clip,
@@ -593,16 +593,31 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             keep.Add(fresh);
         }
 
+        // Stems that the incoming section explicitly replaces (or starts new clips on).
+        var replacedStems = new HashSet<string>(
+            _parts[index].Clips.Where(c => c.Frames > 0).Select(c => c.StemName),
+            StringComparer.OrdinalIgnoreCase);
+
         foreach (var v in _voices)
         {
-            if (!keep.Contains(v) && !v.Done && v.FadeLeft < 0 && !v.IsHit)
+            if (keep.Contains(v) || v.Done || v.FadeLeft >= 0 || v.IsHit)
             {
-                long fo = v.Clip.FadeOutMs > 0
-                    ? Math.Max(SectionFadeFrames, v.Clip.FadeOutMs * (long)Rate / 1000)
-                    : SectionFadeFrames;
-                v.FadeLeft = fo;
-                v.FadeOutTotal = fo;
+                continue;
             }
+
+            // Let one-shots (e.g. VOX_FX, trailing LEAD_VOCAL / GTR_2 tails) ring out naturally
+            // across a section boundary when the incoming part has no clip on that stem, matching
+            // ScoreEngine.BuildTimeline. Loops and replaced stems fade out cleanly.
+            if (v.LoopStart < 0 && !replacedStems.Contains(v.Clip.StemName))
+            {
+                continue;
+            }
+
+            long fo = v.Clip.FadeOutMs > 0
+                ? Math.Max(SectionFadeFrames, v.Clip.FadeOutMs * (long)Rate / 1000)
+                : SectionFadeFrames;
+            v.FadeLeft = fo;
+            v.FadeOutTotal = fo;
         }
 
         // Follow on: only a follow the data names (or the next piece part) changes the section; no follow means
@@ -646,6 +661,15 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
             var target = new float[fade * 2];
             Array.Copy(audio.RunIn, audio.RunIn.Length - target.Length, target, 0, target.Length);
             return (target, true);
+        }
+
+        // Fallback: when a whole-track loop has no encoder run-in, equal-power crossfade the tail
+        // into the opening 10 ms so the loop joint never produces a hard 0 ms cut.
+        if (frames > 2 * fade)
+        {
+            var target = new float[fade * 2];
+            Array.Copy(audio.Pcm, 0, target, 0, target.Length);
+            return (target, false);
         }
 
         return (null, false);

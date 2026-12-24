@@ -8,7 +8,8 @@
 
 * Das ist ein **Player und Datei-Werkzeug** für Spieldaten, die **du bereits besitzt**.
 * **Es werden keine Spieldaten mitgeliefert.** Ohne deine eigenen Spieldateien tun die Programme nichts.
-* **Nichts wird entschlüsselt**, und kein Kopierschutz wird umgangen.
+* Die Desktop-Suite liest das RPF9-Inhaltsverzeichnis mit Chiffrierdaten aus deiner eigenen Spiel-Exe; kein
+  Kopierschutz wird umgangen.
 * **Nichts wird verändert:** weder das Spiel noch seine Dateien noch eine Konsole.
 * Alles, was die Programme aus deinen Dateien erzeugen, bleibt **bei dir, für deinen privaten Gebrauch**.
 
@@ -18,7 +19,7 @@ Das Repository enthält den Quellcode und die Dokumentation von drei Programmen:
 
 | Programm | Was es tut |
 |---|---|
-| AWC Audio Extractor (PC) | findet die Audio-Container in einem Archiv, das du auswählst, spielt sie ab und kann sie in Audiodateien kopieren; außerdem kann er andere Dateien, die unverschlüsselt in einem Archiv liegen, auflisten und speichern |
+| AWC Audio Extractor (PC) | findet die Audio-Container in einem Archiv, das du auswählst, spielt sie ab und kann sie in Audiodateien kopieren; außerdem kann er andere Dateien aus einem Archiv auflisten und speichern und liest dabei das RPF9-Inhaltsverzeichnis, wenn deine Spiel-Exe verfügbar ist |
 | AWC Radio (PC) | spielt die Radiosender deiner Dateien als Live-Programm und schreibt Sender- und Podcast-Packs für dein Handy |
 | AWC-Radio-App (Android) | spielt diese Packs ab, mit Radiowecker |
 
@@ -41,15 +42,16 @@ Zwei Dinge werden hier offen benannt:
   Positionen in Dateiformaten). Sie werden gebraucht, um Daten in den eigenen Dateien des Nutzers zu finden, und
   enthalten weder Audio noch Bilder.
 
-## 3. Keine Entschlüsselung, keine Umgehung
+## 3. Keine Umgehung
 
-* Die Programme lesen nur Daten, die **unverschlüsselt** gespeichert sind: Audio-Container, die durch Durchsuchen
-  gefunden werden, sowie Konfigurations-, Text- und Texturdaten in gewöhnlicher, offen dokumentierter Kompression (zlib).
-* Das Archiv-Fenster des Extractors listet auf, was auf diese Weise sonst noch in einem Archiv liegt (zlib-Dateien,
-  Videos, verschachtelte Archive), und kann es speichern, verändert nur durch das Entpacken der zlib-Kompression.
-* Teile des Archivs, die verschlüsselt oder verschleiert erscheinen, etwa sein Inhaltsverzeichnis, werden **nicht
-  gelesen**.
-* Das Repository enthält **keine Schlüssel** und keinen Code, um sie zu beschaffen, abzuleiten oder anzuwenden.
+* Audio-Container sowie Konfigurations-, Text- und Texturdaten können durch Durchsuchen nach offen dokumentierten
+  Inhalten und durch Entpacken gewöhnlicher zlib-Kompression gefunden werden.
+* Der Desktop-Extractor kann außerdem das RPF9-Inhaltsverzeichnis lesen. Er liest die Chiffrierdaten zur Laufzeit aus
+  deiner eigenen Kopie der Spiel-Exe; **Schlüssel oder Chiffrierdaten sind nicht im Repository enthalten**, und die
+  Exe wird nur gelesen.
+* Das Archiv-Fenster listet Einträge mit ihren genauen Kennzeichen auf und kann sie speichern, wobei es zlib-Seiten und
+  Ressourcen entpackt und verschlüsselte Nutzdaten dekodiert, wenn die Exe die dafür nötigen Chiffrierdaten liefert.
+  Ohne passende Exe fällt es auf das Durchsuchen des Klartexts zurück.
 * Die Programme umgehen weder Kopierschutz noch digitale Rechteverwaltung noch sonstige Sicherheitsfunktionen einer
   Konsole oder eines Spiels.
 * Daten in Formaten, die die Programme nicht lesen können, werden übersprungen.

@@ -79,7 +79,15 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
     public event EventHandler<PositionChangedEventArgs>? PositionChanged;
 
     /// <param name="flatHeadroom">Use SparkIV's flat -6 dB per stem instead of the stems' own mix levels.</param>
-    public ScoreTimelineDataProvider(string archivePath, ScorePiece piece, CancellationToken cancellationToken = default, bool flatHeadroom = false)
+    /// <param name="clipCurves">Optional <c>Type 112/17</c> clip gain curves keyed by <see cref="ScoreClip.Handle"/>.</param>
+    /// <param name="clipFilters">Optional <c>Type 114</c> clip filters keyed by <see cref="ScoreClip.ClipHash"/>.</param>
+    public ScoreTimelineDataProvider(
+        string archivePath,
+        ScorePiece piece,
+        CancellationToken cancellationToken = default,
+        bool flatHeadroom = false,
+        IReadOnlyDictionary<uint, List<ScoreGainCurve>>? clipCurves = null,
+        IReadOnlyDictionary<uint, List<ScoreFilterMod>>? clipFilters = null)
     {
         var (placed, totalSec) = ScoreEngine.BuildTimeline(piece.Parts);
         if (placed.Count == 0 || totalSec <= 0.0)
@@ -140,7 +148,15 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             int fadeInFrames = item.Clip.FadeInMs > 0
                 ? Math.Min((int)(item.Clip.FadeInMs * (long)Rate / 1000), renderFrames / 2)
                 : 0;
-            int metaFadeOut = item.Clip.FadeOutMs > 0
+            double itemEnd = item.BeginSeconds + item.LengthSeconds;
+            bool stemContinues = item.Clip.IsLoop && placed.Any(other =>
+                !ReferenceEquals(other, item)
+                && string.Equals(other.Clip.StemName, item.Clip.StemName, StringComparison.OrdinalIgnoreCase)
+                && Math.Abs(other.BeginSeconds - itemEnd) <= 0.05);
+            // Apply metadata fade_out_ms (250 ms) on one-shots, mid-waveform cuts, and whenever a
+            // looping stem stops at a section boundary instead of continuing into the next section,
+            // so stems decay cleanly rather than hard-stopping.
+            int metaFadeOut = item.Clip.FadeOutMs > 0 && (!item.Clip.IsLoop || cutMidWaveform || !stemContinues)
                 ? Math.Min((int)(item.Clip.FadeOutMs * (long)Rate / 1000), Math.Max(0, renderFrames - fadeInFrames))
                 : 0;
             int cutFadeOut = cutMidWaveform ? Math.Min(FadeOutFrames, renderFrames) : 0;
@@ -153,6 +169,20 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             if (!float.IsFinite(stemGain) || stemGain < 0f) stemGain = 1.0f;
 
             var (loopStart, fadeTarget, linearTarget) = LoopFadeFor(item.Clip, src, srcFrames, decoded.RunIn);
+
+            List<ScoreGainCurve>? activeCurves = null;
+            if (clipCurves is not null && item.Clip.Handle != 0
+                && clipCurves.TryGetValue(item.Clip.Handle, out var rawCurves) && rawCurves.Count > 0)
+            {
+                activeCurves = rawCurves;
+            }
+
+            List<StereoBiquadFilter>? activeFilters = null;
+            if (clipFilters is not null && item.Clip.ClipHash != 0
+                && clipFilters.TryGetValue(item.Clip.ClipHash, out var rawFilters))
+            {
+                activeFilters = ScoreClipDsp.CreateFilters(rawFilters, Rate);
+            }
 
             for (int f = 0; f < renderFrames; f++)
             {
@@ -174,6 +204,14 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
                     }
                 }
 
+                if (activeFilters is not null)
+                {
+                    for (int fi = 0; fi < activeFilters.Count; fi++)
+                    {
+                        activeFilters[fi].Process(ref l, ref r);
+                    }
+                }
+
                 float g = stemGain;
                 if (fadeInFrames > 0 && f < fadeInFrames)
                 {
@@ -182,6 +220,10 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
                 if (fadeOutFrames > 0 && f >= fadeOutStart)
                 {
                     g *= 1.0f - (f - fadeOutStart + 1) / (float)fadeOutFrames;
+                }
+                if (activeCurves is not null)
+                {
+                    g *= ScoreClipDsp.EvaluateGainLinear(activeCurves, f / (double)Rate);
                 }
 
                 l *= g;
@@ -263,6 +305,15 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
             var target = new float[LoopFadeFrames * 2];
             Array.Copy(runIn, runIn.Length - target.Length, target, 0, target.Length);
             return (0, target, true);
+        }
+
+        // Fallback: when a whole-track loop has no encoder run-in, equal-power crossfade the tail
+        // into the opening 10 ms so the loop joint never produces a hard 0 ms cut.
+        if (srcFrames > 2 * LoopFadeFrames)
+        {
+            var target = new float[LoopFadeFrames * 2];
+            Array.Copy(src, 0, target, 0, target.Length);
+            return (start > 0 ? start : 0, target, false);
         }
 
         return (start, null, false);

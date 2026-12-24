@@ -187,10 +187,14 @@ public sealed class AwcHeader
 
 /// <summary>
 /// Typed reader for the format chunk <c>0x76</c> in all three documented sizes (20 / 24 / 32 bytes).
-/// Field layout (spec): u32 sample count, u32 loop point, u16 sample rate, u16 headroom,
-/// u16 loop begin, u16 loop end, u16 play end, u8 play begin, u8 codec (0x00 means Opus — the
-/// earlier reading, superseded for the 32-byte form), u32 peak (24-byte form), and for the
-/// 32-byte form the u8 codec id at 0x1C and the u8 channel count at 0x1D.
+/// <list type="bullet">
+/// <item>20/24-byte forms (GTA V): u32 sample count, u32 loop point, u16 sample rate, s16 headroom,
+/// u16 loop begin, u16 loop end, u16 play end, u8 play begin, u8 codec (0x00 = Opus), optional u32 peak.</item>
+/// <item>32-byte form (GTA VI, verified via vicerpf): u32 sample count (+0x00), u32 loop start
+/// (+0x04, 0xFFFFFFFF = none), u16 sample rate (+0x08), s16 headroom (+0x0A), u32 second sample count
+/// (+0x0C; for codec 0x02 this is the true length), u16 repeated loop start (+0x16, 0xFFFF = none),
+/// u16 first peak (+0x1A), u8 codec (+0x1C), u8 channel count (+0x1D).</item>
+/// </list>
 /// </summary>
 public sealed class AwcFormatInfo
 {
@@ -203,6 +207,15 @@ public sealed class AwcFormatInfo
     public ushort LoopEnd { get; private set; }
     public ushort PlayEnd { get; private set; }
     public byte PlayBegin { get; private set; }
+
+    /// <summary>Second sample count at +0x0C in the 32-byte form (null in 20/24-byte forms).</summary>
+    public uint? Samples2 { get; private set; }
+
+    /// <summary>Repeated loop start at +0x16 in the 32-byte form (0xFFFF = none).</summary>
+    public ushort? LoopStartShort { get; private set; }
+
+    /// <summary>First peak value at +0x1A in the 32-byte form.</summary>
+    public ushort? FirstPeak { get; private set; }
 
     /// <summary>Resolved codec id (Opus = 0x0B when the 0x00-means-Opus convention applied).</summary>
     public byte Codec { get; private set; }
@@ -223,22 +236,27 @@ public sealed class AwcFormatInfo
         if (d.Length >= 8) f.LoopPoint = BinaryPrimitives.ReadUInt32LittleEndian(d[4..]);
         if (d.Length >= 10) f.SampleRate = BinaryPrimitives.ReadUInt16LittleEndian(d[8..]);
         if (d.Length >= 12) f.Headroom = BinaryPrimitives.ReadInt16LittleEndian(d[10..]);
-        if (d.Length >= 14) f.LoopBegin = BinaryPrimitives.ReadUInt16LittleEndian(d[12..]);
-        if (d.Length >= 16) f.LoopEnd = BinaryPrimitives.ReadUInt16LittleEndian(d[14..]);
-        if (d.Length >= 18) f.PlayEnd = BinaryPrimitives.ReadUInt16LittleEndian(d[16..]);
-        if (d.Length >= 19) f.PlayBegin = d[18];
 
         if (d.Length >= 0x20)
         {
-            // 32-byte form: the codec id is the u8 at 0x1C and the channel count the u8 at 0x1D.
-            // Byte 0x13 is NOT the codec here (reading it mislabels non-Opus streams).
+            // 32-byte GTA VI form (vicerpf/FORMAT.txt): +0x0C is a u32 sample count (NOT LoopBegin/LoopEnd),
+            // +0x16 repeats the loop start as u16 (0xFFFF = none), +0x1A is the first peak,
+            // +0x1C is the codec id, and +0x1D is the channel count.
+            f.Samples2 = BinaryPrimitives.ReadUInt32LittleEndian(d[0x0C..]);
+            f.LoopStartShort = BinaryPrimitives.ReadUInt16LittleEndian(d[0x16..]);
+            f.FirstPeak = BinaryPrimitives.ReadUInt16LittleEndian(d[0x1A..]);
             f.Codec = d[0x1C];
             f.Channels = d[0x1D];
             f.HasCodecByte = true;
         }
         else
         {
-            // 20/24-byte forms: u8 at 0x13 with the 0x00-means-Opus convention.
+            // 20/24-byte forms: GTA V loop/play fields and u8 codec at 0x13 (0x00 means Opus).
+            if (d.Length >= 14) f.LoopBegin = BinaryPrimitives.ReadUInt16LittleEndian(d[12..]);
+            if (d.Length >= 16) f.LoopEnd = BinaryPrimitives.ReadUInt16LittleEndian(d[14..]);
+            if (d.Length >= 18) f.PlayEnd = BinaryPrimitives.ReadUInt16LittleEndian(d[16..]);
+            if (d.Length >= 19) f.PlayBegin = d[18];
+
             if (d.Length >= 0x14)
             {
                 f.Codec = d[0x13] == 0 ? AwcConstants.OpusCodecId : d[0x13];

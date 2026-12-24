@@ -331,6 +331,28 @@ public static class AwcScanner
             return null;
         }
 
+        // Flag-driven header parse first so stream ID bytes can never masquerade as chunk tags
+        // (e.g. a 0x48/0x55/0xA3/0xBD byte inside a stream ID inflating the probed size by hundreds of MB).
+        if (got >= infoOff && AwcHeader.TryParse(head.AsSpan(0, got), out var parsed) && parsed is not null)
+        {
+            long parsedEnd = infoOff;
+            foreach (var streamChunks in parsed.Streams)
+            {
+                foreach (var ch in streamChunks)
+                {
+                    if (ch.Offset >= infoOff && pos + ch.Offset + (long)ch.Size <= containerSize)
+                    {
+                        parsedEnd = Math.Max(parsedEnd, ch.Offset + (long)ch.Size);
+                    }
+                }
+            }
+
+            if (parsedEnd > infoOff)
+            {
+                return parsedEnd;
+            }
+        }
+
         long end = 0;
         foreach (var (start, limit, step) in AwcFile.GetChunkPlaces(flags, n, Math.Min(infoOff, got)))
         {

@@ -34,7 +34,8 @@
 
 Some games built on Rockstar's RAGE engine store their audio in big `audio.rpf` archives. The music is kept in
 **AWC** containers (`ADAT` header) inside those archives. The newer **RPF9** archives can't be opened by the usual
-RPF7 tools, and their table of contents is not readable, so the AWC files can't simply be looked up by name.
+RPF7 tools, and their table of contents is encrypted (the .NET desktop reader decrypts it); the Python scanner does
+not read it, so the AWC files can't simply be looked up by name.
 
 This tool takes a different route:
 
@@ -396,9 +397,9 @@ To add a language, edit `awc_i18n.py`: add an entry to `LANGUAGES` and a table w
   Vorbis/ADPCM/XMA banks, …) are skipped.
 * **Adverts have no product names** and some DJ lines no recognised name: the AWCs and the radio config don't hold them.
 * The view by station depends on the game's radio config; it was developed with one archive.
-* The **RPF9 table of contents is not parsed** (it appears to be encrypted/obfuscated), so there are **no real
-  file names** – only offsets and stream IDs. The tool relies on the fact that the AWC payloads inside the archive
-  are stored uncompressed and unencrypted.
+* The Python tool does **not parse the RPF9 table of contents** (the .NET desktop reader decrypts it), and RPF9
+  stores no plain names either, only path hashes. So the Python tool has **no real file names** – only offsets and
+  stream IDs. It relies on the fact that the AWC payloads inside the archive are stored uncompressed and unencrypted.
 * **Groups are a layout heuristic** (see above), not real folders; names have to be given by you.
 * Developed and tested against the AWC files of **one** RPF9 archive. Other games/versions may use different
   codecs or layouts.

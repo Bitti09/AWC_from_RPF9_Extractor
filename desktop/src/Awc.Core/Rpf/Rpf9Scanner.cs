@@ -20,7 +20,7 @@ public sealed class RpfArchiveInfo
 
 public sealed class RpfEntry
 {
-    public string Kind { get; set; } = string.Empty; // "rpf", "awc", "zlib", "bk2"
+    public string Kind { get; set; } = string.Empty; // "rpf", "awc", "zlib", "bk2", ...
     [JsonIgnore] public string DetectedType => Rpf9Scanner.FileType(this);
     public long Offset { get; set; }
     public long Stored { get; set; }
@@ -28,6 +28,31 @@ public sealed class RpfEntry
     public int ArchiveIndex { get; set; }
     public int Parts { get; set; } = 1;
     public byte[] Head { get; set; } = [];
+
+    // Filled when the table of contents was decrypted; Slot < 0 for raw-scan entries.
+    public int Slot { get; set; } = -1;
+    public ulong PathHash { get; set; }
+    public bool IsResource { get; set; }
+    public bool IsEncrypted { get; set; }
+    public bool HasChunks { get; set; }
+    public byte ExtensionCode { get; set; }
+    public int ResourceVersion { get; set; }
+    public long SystemSize { get; set; }
+    public long GraphicsSize { get; set; }
+    public byte[]? EncDescriptor { get; set; }
+
+    [JsonIgnore] public bool FromToc => Slot >= 0;
+    [JsonIgnore] public string PathHashText => PathHash == 0 ? string.Empty : $"{PathHash:X16}";
+    [JsonIgnore] public string TraitsText
+    {
+        get
+        {
+            if (IsResource && IsEncrypted) return "resource, encrypted";
+            if (IsResource) return "resource";
+            if (IsEncrypted) return "encrypted";
+            return HasChunks ? "chunked" : string.Empty;
+        }
+    }
 }
 
 public sealed class RpfIndex
@@ -36,6 +61,10 @@ public sealed class RpfIndex
     public long Size { get; }
     public List<RpfArchiveInfo> Archives { get; }
     public List<RpfEntry> Entries { get; }
+    public string Mode { get; set; } = "scan";
+    public string? Platform { get; set; }
+    public string? CipherStamp { get; set; }
+    public string? FallbackReason { get; set; }
 
     public RpfIndex(string path, long size, List<RpfArchiveInfo> archives, List<RpfEntry> entries)
     {
@@ -47,8 +76,9 @@ public sealed class RpfIndex
 }
 
 /// <summary>
-/// Scans unencrypted members of an RPF9 archive (zlib, ADAT/AWC, KB2x Bink 2, nested 9FPR).
-/// Nothing is decrypted; reads/writes the v1 .rpf.json.gz cache compatible with Python awc_rpf.py.
+/// Reads RPF9 archives. When the game executable can supply the cipher data the
+/// table of contents is decrypted and parsed exactly; otherwise (or on any failure)
+/// the clear-content scan remains as fallback. Reads/writes the v2 .rpf.json.gz cache.
 /// </summary>
 public static class Rpf9Scanner
 {
@@ -59,7 +89,9 @@ public static class Rpf9Scanner
     private const int MaxUnpacked = 256 << 20;
     private const int WindowMin = 64 << 10;
     private const int WindowMax = 4 << 20;
-    private const int CacheVersion = 1;
+    private const int CacheVersion = 2;
+    private const int MaxNestedDepth = 8;
+    private const int MaxNestedArchives = 4096;
 
     private static readonly string[] KnownTags = ["PSIN", "PAMH", "MHIU", "RBF0", "SPS1", "RSC8", "0DRP"];
 
@@ -69,6 +101,10 @@ public static class Rpf9Scanner
         [JsonPropertyName("path")] public string Path { get; set; } = string.Empty;
         [JsonPropertyName("size")] public long Size { get; set; }
         [JsonPropertyName("mtime")] public long Mtime { get; set; }
+        [JsonPropertyName("mode")] public string Mode { get; set; } = "scan";
+        [JsonPropertyName("platform")] public string? Platform { get; set; }
+        [JsonPropertyName("stamp")] public string? CipherStamp { get; set; }
+        [JsonPropertyName("fallback")] public string? FallbackReason { get; set; }
         [JsonPropertyName("archives")] public List<long[]> Archives { get; set; } = [];
         [JsonPropertyName("entries")] public List<JsonElement[]> Entries { get; set; } = [];
     }
@@ -237,6 +273,38 @@ public static class Rpf9Scanner
 
     public static RpfIndex Scan(string path, Action<double>? progress = null, CancellationToken cancellationToken = default)
     {
+        string? failure = null;
+        if (Rpf9KeySource.TryGetCipher(path, out Rpf9KeySource.LoadedCipher? loaded, out string? keyError) &&
+            loaded is not null)
+        {
+            try
+            {
+                var exact = ScanToc(path, loaded, progress, cancellationToken);
+                if (exact.Entries.Count > 0 || (exact.Archives.Count > 0 && exact.Archives[0].Declared == 0))
+                    return exact;
+                failure = "The decrypted table of contents contained no members.";
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failure = ex.Message;
+            }
+        }
+        else
+        {
+            failure = keyError;
+        }
+
+        var raw = ScanRaw(path, progress, cancellationToken);
+        raw.FallbackReason = failure;
+        return raw;
+    }
+
+    private static RpfIndex ScanRaw(string path, Action<double>? progress, CancellationToken cancellationToken)
+    {
         long end = new FileInfo(path).Length;
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
         using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -389,6 +457,223 @@ public static class Rpf9Scanner
         return index;
     }
 
+    private static RpfIndex ScanToc(string archivePath, Rpf9KeySource.LoadedCipher loaded,
+        Action<double>? progress, CancellationToken cancellationToken)
+    {
+        using var f = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+        long fileLength = f.Length;
+        var archives = new List<RpfArchiveInfo>();
+        var entries = new List<RpfEntry>();
+        var index = new RpfIndex(archivePath, fileLength, archives, entries)
+        {
+            Mode = "toc",
+            Platform = loaded.Platform,
+            CipherStamp = loaded.Stamp,
+        };
+
+        int archiveCount = 0;
+        double reported = 0;
+        void Report(double fraction)
+        {
+            if (fraction > reported)
+            {
+                reported = fraction;
+                progress?.Invoke(Math.Min(1.0, fraction));
+            }
+        }
+
+        void ReadArchive(long baseOffset, long archiveSize, int depth)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (depth > MaxNestedDepth || archiveCount >= MaxNestedArchives)
+                return;
+            if (archiveSize < HeaderLen || baseOffset < 0 || baseOffset + HeaderLen > fileLength)
+                throw new InvalidDataException("RPF9 archive header is out of range.");
+
+            var header = new byte[HeaderLen];
+            f.Seek(baseOffset, SeekOrigin.Begin);
+            if (AwcFile.ReadExact(f, header) < HeaderLen || !header.AsSpan(0, 4).SequenceEqual("9FPR"u8))
+                throw new InvalidDataException("Not an RPF9 archive header.");
+            var parsed = ParseHeader(header);
+            if (!parsed.HasValue || parsed.Value.DataOffset < HeaderLen || parsed.Value.DataOffset > archiveSize)
+                throw new InvalidDataException("Invalid RPF9 table-of-contents size.");
+            int tocLength = (int)parsed.Value.DataOffset - 0x40;
+            if (tocLength <= 0 || tocLength % 16 != 0 || 0x40L + tocLength > archiveSize)
+                throw new InvalidDataException("Invalid RPF9 table-of-contents size.");
+
+            var toc = new byte[tocLength];
+            f.Seek(baseOffset + 0x40, SeekOrigin.Begin);
+            if (AwcFile.ReadExact(f, toc) < tocLength)
+                throw new InvalidDataException("RPF9 table of contents is truncated.");
+            loaded.Cipher.DecodeToc(header, toc);
+            var members = Rpf9TocParser.Parse(toc, parsed.Value.DataOffset, archiveSize);
+
+            int archiveIndex = archives.Count;
+            archiveCount++;
+            archives.Add(new RpfArchiveInfo
+            {
+                Offset = baseOffset,
+                DataOffset = parsed.Value.DataOffset,
+                Declared = parsed.Value.Declared,
+                Found = members.Count,
+            });
+
+            foreach (var member in members)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                long absolute = baseOffset + member.Offset;
+                entries.Add(CreateTocEntry(f, loaded.Cipher, member, absolute, archiveIndex, fileLength));
+                Report(fileLength > 0 ? Math.Min(1.0, absolute / (double)fileLength) : 1.0);
+
+                if (member.Stored > 0 && depth < MaxNestedDepth && IsNestedArchiveHeader(f, absolute))
+                {
+                    long nestedSize = Math.Min(member.Stored, Math.Max(0, fileLength - absolute));
+                    if (nestedSize >= HeaderLen)
+                    {
+                        try { ReadArchive(absolute, nestedSize, depth + 1); }
+                        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException) { }
+                    }
+                }
+            }
+        }
+
+        ReadArchive(0, fileLength, 0);
+        Report(1.0);
+        return index;
+    }
+
+    private static bool IsNestedArchiveHeader(FileStream f, long offset)
+    {
+        long saved = f.Position;
+        try
+        {
+            f.Seek(offset, SeekOrigin.Begin);
+            Span<byte> magic = stackalloc byte[4];
+            return AwcFile.ReadExact(f, magic) == 4 && magic.SequenceEqual("9FPR"u8);
+        }
+        finally
+        {
+            f.Position = saved;
+        }
+    }
+
+    private static RpfEntry CreateTocEntry(FileStream f, Rpf9Cipher cipher, Rpf9TocEntry member,
+        long absoluteOffset, int archiveIndex, long fileLength)
+    {
+        long stored = absoluteOffset >= 0 && absoluteOffset <= fileLength
+            ? Math.Min(member.Stored, fileLength - absoluteOffset)
+            : 0;
+        int sampleLength = (int)Math.Min(stored, 4096);
+        var sample = new byte[sampleLength];
+        int got = 0;
+        if (sampleLength > 0)
+        {
+            f.Seek(absoluteOffset, SeekOrigin.Begin);
+            got = AwcFile.ReadExact(f, sample);
+        }
+        var inspect = sample.AsSpan(0, got).ToArray();
+
+        if (!member.IsResource && member.HasEncryption && member.EncryptionDescriptor != null &&
+            cipher.Payload is { IsReady: true } payload)
+        {
+            payload.TryDecrypt(inspect, member.Size, member.EncryptionDescriptor);
+        }
+
+        string kind;
+        byte[] head;
+        if (member.IsResource)
+        {
+            kind = "resource";
+            head = inspect.AsSpan(0, Math.Min(16, inspect.Length)).ToArray();
+        }
+        else if (IsZlibHeader(inspect, 0))
+        {
+            kind = "zlib";
+            byte[]? prefix = InflatePrefix(inspect, 16);
+            head = prefix is { Length: > 0 } ? prefix : inspect.AsSpan(0, Math.Min(16, inspect.Length)).ToArray();
+        }
+        else
+        {
+            head = inspect.AsSpan(0, Math.Min(16, inspect.Length)).ToArray();
+            kind = ClassifyStoredHead(inspect, head);
+        }
+
+        return new RpfEntry
+        {
+            Kind = kind,
+            Offset = absoluteOffset,
+            Stored = stored,
+            Size = member.Size,
+            ArchiveIndex = archiveIndex,
+            Parts = 1,
+            Head = head,
+            Slot = member.Slot,
+            PathHash = member.PathHash,
+            IsResource = member.IsResource,
+            IsEncrypted = member.HasEncryption,
+            HasChunks = member.HasChunks,
+            ExtensionCode = member.ExtensionCode,
+            ResourceVersion = member.ResourceVersion,
+            SystemSize = member.SystemSize,
+            GraphicsSize = member.GraphicsSize,
+            EncDescriptor = member.EncryptionDescriptor,
+        };
+    }
+
+    private static string ClassifyStoredHead(ReadOnlySpan<byte> sample, ReadOnlySpan<byte> head)
+    {
+        if (sample.StartsWith("9FPR"u8)) return "rpf";
+        if (sample.StartsWith("ADAT"u8)) return "awc";
+        if (sample.StartsWith("KB2"u8)) return "bk2";
+        if (sample.StartsWith("BIK"u8)) return "bik";
+
+        ReadOnlySpan<byte> text = head.Length >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF ? head[3..] : head;
+        if (!text.IsEmpty && IsAllPrintable(text))
+        {
+            bool markup = text.StartsWith("<?xml"u8) ||
+                (text.Length >= 2 && text[0] == (byte)'<' && char.IsAsciiLetter((char)text[1]));
+            return markup ? "xml" : "txt";
+        }
+        if (sample.Length >= 4)
+        {
+            string tag = Encoding.ASCII.GetString(sample[..4]);
+            if (KnownTags.Contains(tag, StringComparer.Ordinal))
+                return tag.ToLowerInvariant();
+        }
+        return "bin";
+    }
+
+    private static bool IsZlibHeader(ReadOnlySpan<byte> data, int offset)
+    {
+        if (offset < 0 || offset + 2 > data.Length) return false;
+        byte cmf = data[offset];
+        byte flg = data[offset + 1];
+        return (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 &&
+               ((cmf << 8) | flg) % 31 == 0 && (flg & 0x20) == 0;
+    }
+
+    private static byte[]? InflatePrefix(byte[] data, int wanted)
+    {
+        try
+        {
+            using var ms = new MemoryStream(data, writable: false);
+            using var z = new ZLibStream(ms, CompressionMode.Decompress, leaveOpen: true);
+            var output = new byte[wanted];
+            int total = 0;
+            while (total < wanted)
+            {
+                int n = z.Read(output, total, wanted - total);
+                if (n == 0) break;
+                total += n;
+            }
+            return total > 0 ? output[..total] : null;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            return null;
+        }
+    }
+
     public static string FileType(RpfEntry entry)
     {
         if (entry.Kind != "zlib")
@@ -423,7 +708,20 @@ public static class Rpf9Scanner
     public static string MemberName(RpfIndex index, RpfEntry entry)
     {
         string kind = FileType(entry);
-        string rel = $"{kind}/{entry.Offset:x12}.{kind}";
+        string leaf;
+        if (entry.FromToc)
+        {
+            string stem = entry.PathHash != 0 ? $"{entry.PathHash:x16}" : $"slot_{entry.Slot}";
+            string? ext = Rpf9Extensions.Name(entry.ExtensionCode, index.Platform == "PlayStation 5" ? 'p' : 'z');
+            if (string.IsNullOrEmpty(ext))
+                ext = kind == "resource" ? ".rsc" : "." + kind;
+            leaf = stem + ext;
+        }
+        else
+        {
+            leaf = $"{entry.Offset:x12}.{kind}";
+        }
+        string rel = entry.FromToc ? $"toc/{leaf}" : $"{kind}/{leaf}";
         return entry.ArchiveIndex > 0
             ? $"rpf_{index.Archives[entry.ArchiveIndex].Offset:x12}/{rel}"
             : rel;
@@ -433,7 +731,7 @@ public static class Rpf9Scanner
     {
         using var fs = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var ms = new MemoryStream((int)Math.Min(entry.Size, int.MaxValue));
-        CopyMember(fs, entry, ms.Write, cancellationToken);
+        CopyMember(fs, archivePath, entry, ms.Write, cancellationToken);
         return ms.ToArray();
     }
 
@@ -446,7 +744,7 @@ public static class Rpf9Scanner
             using (var fs = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var outFs = File.Create(part))
             {
-                CopyMember(fs, entry, outFs.Write, cancellationToken);
+                CopyMember(fs, archivePath, entry, outFs.Write, cancellationToken);
             }
             File.Move(part, targetPath, overwrite: true);
         }
@@ -509,6 +807,10 @@ public static class Rpf9Scanner
             {
                 return null;
             }
+            if (doc.Mode != "toc" && Rpf9KeySource.FindExecutable(path) is not null)
+            {
+                return null; // Re-read with the table of contents now that the executable is available.
+            }
 
             var archives = doc.Archives.Select(a => new RpfArchiveInfo
             {
@@ -527,9 +829,27 @@ public static class Rpf9Scanner
                 ArchiveIndex = e[4].GetInt32(),
                 Parts = e[5].GetInt32(),
                 Head = Convert.FromHexString(e[6].GetString() ?? string.Empty),
+                Slot = e.Length > 7 ? e[7].GetInt32() : -1,
+                PathHash = e.Length > 8 ? e[8].GetUInt64() : 0,
+                IsResource = e.Length > 9 && e[9].GetBoolean(),
+                IsEncrypted = e.Length > 10 && e[10].GetBoolean(),
+                HasChunks = e.Length > 11 && e[11].GetBoolean(),
+                ExtensionCode = e.Length > 12 ? e[12].GetByte() : (byte)0,
+                ResourceVersion = e.Length > 13 ? e[13].GetInt32() : 0,
+                SystemSize = e.Length > 14 ? e[14].GetInt64() : 0,
+                GraphicsSize = e.Length > 15 ? e[15].GetInt64() : 0,
+                EncDescriptor = e.Length > 16 && e[16].ValueKind == JsonValueKind.String
+                    ? Convert.FromHexString(e[16].GetString() ?? string.Empty)
+                    : null,
             }).ToList();
 
-            return new RpfIndex(path, size, archives, entries);
+            return new RpfIndex(path, size, archives, entries)
+            {
+                Mode = doc.Mode,
+                Platform = doc.Platform,
+                CipherStamp = doc.CipherStamp,
+                FallbackReason = doc.FallbackReason,
+            };
         }
         catch
         {
@@ -550,6 +870,10 @@ public static class Rpf9Scanner
                 Path = index.Path,
                 Size = index.Size,
                 Mtime = mtime,
+                Mode = index.Mode,
+                Platform = index.Platform,
+                CipherStamp = index.CipherStamp,
+                FallbackReason = index.FallbackReason,
                 Archives = index.Archives.Select(a => new long[] { a.Offset, a.DataOffset, a.Declared, a.Found }).ToList(),
                 Entries = index.Entries.Select(e => new[]
                 {
@@ -560,6 +884,16 @@ public static class Rpf9Scanner
                     JsonSerializer.SerializeToElement(e.ArchiveIndex),
                     JsonSerializer.SerializeToElement(e.Parts),
                     JsonSerializer.SerializeToElement(Convert.ToHexStringLower(e.Head)),
+                    JsonSerializer.SerializeToElement(e.Slot),
+                    JsonSerializer.SerializeToElement(e.PathHash),
+                    JsonSerializer.SerializeToElement(e.IsResource),
+                    JsonSerializer.SerializeToElement(e.IsEncrypted),
+                    JsonSerializer.SerializeToElement(e.HasChunks),
+                    JsonSerializer.SerializeToElement(e.ExtensionCode),
+                    JsonSerializer.SerializeToElement(e.ResourceVersion),
+                    JsonSerializer.SerializeToElement(e.SystemSize),
+                    JsonSerializer.SerializeToElement(e.GraphicsSize),
+                    JsonSerializer.SerializeToElement(e.EncDescriptor is null ? null : Convert.ToHexStringLower(e.EncDescriptor)),
                 }).ToList(),
             };
 
@@ -580,7 +914,8 @@ public static class Rpf9Scanner
         }
     }
 
-    private static void CopyMember(Stream f, RpfEntry entry, Action<ReadOnlySpan<byte>> sink, CancellationToken cancellationToken)
+    private static void CopyMember(Stream f, string archivePath, RpfEntry entry,
+        Action<ReadOnlySpan<byte>> sink, CancellationToken cancellationToken)
     {
         long done = 0;
         void Put(ReadOnlySpan<byte> data)
@@ -590,7 +925,11 @@ public static class Rpf9Scanner
             sink(data);
         }
 
-        if (entry.Kind != "zlib")
+        if (entry.FromToc)
+        {
+            CopyTocMember(f, archivePath, entry, Put, cancellationToken);
+        }
+        else if (entry.Kind != "zlib")
         {
             f.Seek(entry.Offset, SeekOrigin.Begin);
             long left = entry.Stored;
@@ -618,10 +957,96 @@ public static class Rpf9Scanner
             }
         }
 
-        if (done != entry.Size)
+        if (!entry.FromToc && done != entry.Size)
         {
             throw new RpfError($"Member at {entry.Offset} changed since scan (expected {entry.Size}, got {done}).");
         }
+    }
+
+    private static void CopyTocMember(Stream f, string archivePath, RpfEntry entry,
+        Action<ReadOnlySpan<byte>> sink, CancellationToken cancellationToken)
+    {
+        if (entry.Stored <= 0)
+        {
+            if (entry.Size > 0)
+                throw new RpfError($"Member at {entry.Offset} is empty.");
+            return;
+        }
+
+        // Clear, uncompressed members can be copied directly, including large ones.
+        if (!entry.IsResource && !entry.IsEncrypted && entry.Kind != "zlib" && entry.Size <= entry.Stored)
+        {
+            f.Seek(entry.Offset, SeekOrigin.Begin);
+            long left = entry.Size > 0 ? entry.Size : entry.Stored;
+            var buf = new byte[1 << 20];
+            while (left > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int n = f.Read(buf, 0, (int)Math.Min(left, buf.Length));
+                if (n == 0)
+                    throw new RpfError($"Member at {entry.Offset} is truncated.");
+                left -= n;
+                sink(buf.AsSpan(0, n));
+            }
+            return;
+        }
+
+        if (entry.Stored > int.MaxValue)
+            throw new RpfError($"Member at {entry.Offset} is too large to transform in memory.");
+
+        f.Seek(entry.Offset, SeekOrigin.Begin);
+        var raw = new byte[(int)entry.Stored];
+        int read = AwcFile.ReadExact(f, raw);
+        if (read != raw.Length)
+            Array.Resize(ref raw, read);
+
+        if (entry.IsEncrypted && entry.EncDescriptor is { Length: >= 0x40 } descriptor)
+        {
+            if (!Rpf9KeySource.TryGetCipher(archivePath, out Rpf9KeySource.LoadedCipher? loaded, out string? error) ||
+                loaded?.Cipher.Payload is not { IsReady: true } payload)
+            {
+                throw new RpfError($"Encrypted member at {entry.Offset} needs the payload cipher data ({error ?? "not found in the executable"}).");
+            }
+
+            bool ok;
+            if (entry.IsResource && raw.Length > Rpf9Resource.HeaderSize)
+                ok = payload.TryDecrypt(raw.AsSpan(Rpf9Resource.HeaderSize), raw.Length - Rpf9Resource.HeaderSize, descriptor);
+            else
+                ok = payload.TryDecrypt(raw, entry.Size, descriptor);
+            if (!ok)
+                throw new RpfError($"Unsupported payload encryption for member at {entry.Offset}.");
+        }
+
+        if (entry.IsResource)
+        {
+            byte[]? body = Rpf9Resource.Unpack(raw, entry.SystemSize, entry.GraphicsSize);
+            if (body is not null)
+            {
+                sink(body);
+                return;
+            }
+            throw new RpfError($"Broken resource pages in member at {entry.Offset}.");
+        }
+
+        // zlib pages, raw-deflate pages (PS5) and plain members shorter than their decoded size all go
+        // through the page unpacker so intermediate raw chunks and an uncompressed tail are kept.
+        if (IsZlibHeader(raw, 0) || entry.Kind == "zlib" || entry.Size > raw.Length)
+        {
+            byte[]? body = Rpf9Resource.Unpack(raw, entry.Size, 0);
+            if (body is not null)
+            {
+                sink(body);
+                return;
+            }
+            if (IsZlibHeader(raw, 0) || entry.Kind == "zlib")
+                throw new RpfError($"Broken zlib stream in member at {entry.Offset}.");
+        }
+
+        // Stored members are padded on disk; return their exact size when the padding is all there is.
+        long take = entry.Size > 0 && entry.Size < raw.Length && raw.Length - entry.Size < 16
+            ? entry.Size
+            : raw.Length;
+        sink(raw.AsSpan(0, (int)take));
     }
 
     private static bool IsAllPrintable(ReadOnlySpan<byte> data)

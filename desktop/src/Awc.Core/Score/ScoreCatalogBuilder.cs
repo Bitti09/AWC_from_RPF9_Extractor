@@ -35,6 +35,8 @@ public static partial class ScoreCatalogBuilder
     private const byte TStem = 105;
     private const byte TClip = 107;
     private const byte TFollow = 109;
+    private const byte TCurveBind = 112;
+    private const byte TFilter = 114;
     private const byte TFade = 68;
     private const byte SWrapper = 6;
     private const uint None = 0xFFFFFFFF;
@@ -1709,5 +1711,129 @@ public static partial class ScoreCatalogBuilder
         }
 
         return pieces;
+    }
+
+    /// <summary>
+    /// Loads ALL <c>Type 112</c> / <c>Type 17</c> clip curves per clip play-state handle, using the
+    /// variable-length array layout following <c>+0x1D</c>.
+    /// </summary>
+    public static Dictionary<uint, List<ScoreGainCurve>> LoadAllClipCurves(Config cfg, string archivePath)
+    {
+        var result = new Dictionary<uint, List<ScoreGainCurve>>();
+        var m = cfg.Music;
+
+        var wantedCurves = new HashSet<uint>();
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.IsEmpty || d[0] != TCurveBind || d.Length < 20) continue;
+            uint cvRef = U32(d, 8);
+            if (cvRef < (uint)m.Refs.Count)
+                wantedCurves.Add(m.Refs[(int)cvRef]);
+        }
+
+        if (wantedCurves.Count == 0)
+            return result;
+
+        Dictionary<uint, byte[]>? curveIndex = null;
+        int bestHits = 0;
+        foreach (var data in MetaFile.ReadConfigFiles(archivePath))
+        {
+            var idx = MetaFile.TryReadIndexOnly(data);
+            if (idx is null) continue;
+            int hits = 0;
+            foreach (uint wh in wantedCurves)
+                if (idx.ContainsKey(wh)) hits++;
+            if (hits > bestHits)
+            {
+                bestHits = hits;
+                curveIndex = idx;
+            }
+        }
+
+        if (curveIndex is null || bestHits == 0)
+            return result;
+
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.IsEmpty || d[0] != TClip || d.Length < 30) continue;
+            uint handleRef = U32(d, 9);
+            if (handleRef >= (uint)m.Refs.Count) continue;
+
+            int n112 = d[0x1D];
+            if (n112 == 0 || 0x1E + n112 * 4 > d.Length) continue;
+
+            var list = new List<ScoreGainCurve>(n112);
+            for (int i = 0; i < n112; i++)
+            {
+                uint t112Ref = U32(d, 0x1E + i * 4);
+                if (t112Ref == None || t112Ref >= (uint)m.Refs.Count) continue;
+
+                var t112 = m.Get(m.Refs[(int)t112Ref]);
+                if (t112.Length < 20 || t112[0] != TCurveBind) continue;
+
+                uint cvRef = U32(t112, 8);
+                if (cvRef >= (uint)m.Refs.Count) continue;
+                if (!curveIndex.TryGetValue(m.Refs[(int)cvRef], out var rawCurve)) continue;
+
+                var curve = ScoreCurve.Parse(rawCurve);
+                if (curve is null) continue;
+
+                list.Add(new ScoreGainCurve
+                {
+                    Flags = t112[1],
+                    Mode = t112[5],
+                    ParamKind = t112[6],
+                    OffsetSeconds = F32(t112, 12),
+                    LoopStartSeconds = F32(t112, 16),
+                    Curve = curve,
+                });
+            }
+
+            if (list.Count > 0)
+                result[m.Refs[(int)handleRef]] = list;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Loads all <c>Type 114</c> (<c>0x72</c>) filters attached to each clip, keyed by the clip's own
+    /// object hash (so all 1,636 clips / 1,969 filters are preserved without handle collisions),
+    /// using the variable-length layout following the <c>Type 112</c> reference array.
+    /// </summary>
+    public static Dictionary<uint, List<ScoreFilterMod>> LoadAllClipFilters(Config cfg)
+    {
+        var result = new Dictionary<uint, List<ScoreFilterMod>>();
+        var m = cfg.Music;
+        foreach (var h in m.Index.Keys)
+        {
+            var d = m.Get(h);
+            if (d.IsEmpty || d[0] != TClip || d.Length < 31) continue;
+
+            int n112 = d[0x1D];
+            int pos114 = 0x1E + n112 * 4;
+            if (pos114 >= d.Length) continue;
+
+            int n114 = d[pos114];
+            if (n114 == 0 || pos114 + 1 + n114 * 4 > d.Length) continue;
+
+            var list = new List<ScoreFilterMod>(n114);
+            for (int i = 0; i < n114; i++)
+            {
+                // Unlike refs112 (LE indices into m.Refs), refs114 stores direct BIG-ENDIAN 32-bit
+                // object hashes (1969/1969 exact match in music_common.dat86.rel!).
+                uint t114Hash = BinaryPrimitives.ReadUInt32BigEndian(d.Slice(pos114 + 1 + i * 4, 4));
+                var raw = m.Get(t114Hash);
+                var mod = ScoreFilterMod.Parse(raw);
+                if (mod is not null)
+                    list.Add(mod);
+            }
+
+            if (list.Count > 0)
+                result[h] = list;
+        }
+        return result;
     }
 }

@@ -114,11 +114,13 @@ public static class FfmpegLocator
         {
             // Python awc_tool._ffmpeg_convert: station logo as attached cover picture (FLAC / MP3).
             args.AddRange(["-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"]);
-            if (dst.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
-            {
-                args.Add("-id3v2_version");
-                args.Add("3");
-            }
+        }
+
+        if (fmt == ExportFormat.Mp3 || dst.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+        {
+            // Always use ID3v2.3 for MP3 so TXXX (REPLAYGAIN_*, AWC_*) and cover art work reliably.
+            args.Add("-id3v2_version");
+            args.Add("3");
         }
 
         if (metaIndex >= 0)

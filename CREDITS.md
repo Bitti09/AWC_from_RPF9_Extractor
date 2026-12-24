@@ -13,6 +13,11 @@ This project is a cross-platform C# / .NET 11 + Avalonia UI + SoundFlow desktop 
 
 ## Format & Research Acknowledgments
 
+- **RPF9 format research** — [vicerpf](https://github.com/0x000NULL/vicerpf) (MIT), [forge9](https://github.com/nineforge0/forge9)
+  (MIT), [OpenRage](https://github.com/ragetools/openrage) and **SparkIV** ([reditec/SparkIV](https://github.com/reditec/SparkIV),
+  GPL-3.0) were consulted as public format documentation and behavioral references for the table of contents, member
+  metadata and payload layout. The RPF9 reader in this repository is an independent implementation; no SparkIV source
+  code, data files or key material is bundled, so this repository remains MIT-licensed.
 - **OpenVI-CE — GTA6-StringsDatabase** ([github.com/OpenVI-CE-Team/GTA6-StringsDatabase](https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase)) —
   copyright © 2026 OpenVI-CE, all rights reserved. Optional stream names can be imported from a copy of the database
   that **you** provide; no data from it is bundled, mirrored or redistributed by this repository. The tool credits

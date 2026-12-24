@@ -36,7 +36,8 @@ public sealed class AwcMetadataTests
             new(AwcMarker.BeatHash, "beat", 0f, 960 + 24000), // 0.5 s per beat = 120 BPM
         };
 
-        var tags = AwcExportMetadata.BuildTags("Song", "Artist", "Album", 7, st, markers);
+        var tags = AwcExportMetadata.BuildTags("Song", "Artist", "Album", 7, st, markers,
+            headroomApplied: true, category: "Jingles");
 
         Assert.Equal("Song", tags["TITLE"]);
         Assert.Equal("Artist", tags["ARTIST"]);
@@ -51,6 +52,12 @@ public sealed class AwcMetadataTests
         Assert.Equal("2", tags["AWC_CHANNELS"]);
         Assert.Equal("48000", tags["AWC_SAMPLE_RATE"]);
         Assert.Equal("-320", tags["AWC_HEADROOM"]);
+        Assert.Equal("-3.20 dB", tags["AWC_HEADROOM_DB"]);
+        Assert.Equal("+3.20 dB", tags["AWC_GAIN_DB"]);
+        Assert.Equal(OggOpusWriter.HeadroomToOpusGain(-320).ToString(), tags["AWC_OPUS_GAIN_Q78"]);
+        Assert.Equal("true", tags["AWC_HEADROOM_APPLIED"]);
+        Assert.Equal("48000", tags["AWC_SAMPLES"]);
+        Assert.Equal("Jingles", tags["AWC_CATEGORY"]);
         Assert.Equal("120", tags["BPM"]);
 
         // Without a loop, LOOPSTART falls back to the loop point; nothing is written when absent.
@@ -213,5 +220,148 @@ public sealed class AwcMetadataTests
             File.Delete(path);
             File.Delete(sidecar);
         }
+    }
+
+    [Fact]
+    public void BuildId3Chunk_PreservesGainHeadroomAndCustomTags()
+    {
+        var st = StreamWith(headroom: 348);
+        var tags = AwcExportMetadata.BuildTags("Track", "Artist", "Station", 2, st, headroomApplied: true);
+
+        byte[]? chunk = AwcExportMetadata.BuildId3Chunk(tags);
+        Assert.NotNull(chunk);
+        Assert.Equal(0, chunk!.Length % 2); // RIFF even-byte padded
+        Assert.Equal("id3 "u8, chunk.AsSpan(0, 4).ToArray());
+        Assert.Equal("ID3"u8, chunk.AsSpan(8, 3).ToArray());
+        Assert.Equal(3, chunk[11]); // ID3v2.3
+
+        // Parse the ID3v2.3 frames out of the RIFF id3  chunk to verify exact binary framing.
+        var textFrames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var txxxFrames = new Dictionary<string, string>(StringComparer.Ordinal);
+        int pos = 18; // 8-byte RIFF header + 10-byte ID3 header
+        int id3End = 8 + (int)BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(4));
+        while (pos + 10 <= id3End)
+        {
+            string id = Encoding.ASCII.GetString(chunk, pos, 4);
+            int size = (int)BinaryPrimitives.ReadUInt32BigEndian(chunk.AsSpan(pos + 4));
+            pos += 10;
+            var payload = chunk.AsSpan(pos, size);
+            pos += size;
+            Assert.Equal(0x01, payload[0]); // UTF-16 with BOM
+            if (id == "TXXX")
+            {
+                // BOM(2) + desc + NUL(2) + BOM(2) + val
+                int split = -1;
+                for (int i = 3; i + 1 < payload.Length; i += 2)
+                {
+                    if (payload[i] == 0 && payload[i + 1] == 0)
+                    {
+                        split = i;
+                        break;
+                    }
+                }
+                Assert.True(split > 3);
+                string desc = Encoding.Unicode.GetString(payload.Slice(3, split - 3));
+                string val = Encoding.Unicode.GetString(payload.Slice(split + 4));
+                txxxFrames[desc] = val;
+            }
+            else
+            {
+                textFrames[id] = Encoding.Unicode.GetString(payload.Slice(3));
+            }
+        }
+
+        Assert.Equal("Track", textFrames["TIT2"]);
+        Assert.Equal("Artist", textFrames["TPE1"]);
+        Assert.Equal("Station", textFrames["TALB"]);
+        Assert.Equal("2", textFrames["TRCK"]);
+        Assert.Equal("-3.48 dB", txxxFrames["REPLAYGAIN_TRACK_GAIN"]);
+        Assert.Equal("348", txxxFrames["AWC_HEADROOM"]);
+        Assert.Equal("+3.48 dB", txxxFrames["AWC_HEADROOM_DB"]);
+        Assert.Equal("-3.48 dB", txxxFrames["AWC_GAIN_DB"]);
+        Assert.Equal(OggOpusWriter.HeadroomToOpusGain(348).ToString(), txxxFrames["AWC_OPUS_GAIN_Q78"]);
+        Assert.Equal("true", txxxFrames["AWC_HEADROOM_APPLIED"]);
+    }
+
+    [Fact]
+    public void NormalizeForFfmpeg_PreservesReplayGainAndAwcTags()
+    {
+        var st = StreamWith(headroom: 250);
+        var markers = new List<AwcMarker>
+        {
+            new(AwcMarker.BeatHash, "beat", 0f, 0),
+            new(AwcMarker.BeatHash, "beat", 0f, 24000),
+        };
+        var tags = AwcExportMetadata.BuildTags("Title", "Artist", "Album", 5, st, markers, headroomApplied: true);
+
+        var mp3Meta = AwcExportMetadata.NormalizeForFfmpeg(tags, ExportFormat.Mp3);
+        Assert.Equal("Title", mp3Meta["title"]);
+        Assert.Equal("5", mp3Meta["track"]);
+        Assert.Equal("120", mp3Meta["TBPM"]);
+        Assert.Equal("-2.50 dB", mp3Meta["REPLAYGAIN_TRACK_GAIN"]);
+        Assert.Equal("250", mp3Meta["AWC_HEADROOM"]);
+        Assert.Equal("+2.50 dB", mp3Meta["AWC_HEADROOM_DB"]);
+        Assert.Equal("-2.50 dB", mp3Meta["AWC_GAIN_DB"]);
+        Assert.Equal("true", mp3Meta["AWC_HEADROOM_APPLIED"]);
+
+        var flacMeta = AwcExportMetadata.NormalizeForFfmpeg(tags, ExportFormat.Flac);
+        Assert.Equal("120", flacMeta["BPM"]);
+        Assert.Equal("5", flacMeta["track"]);
+        Assert.Equal("-2.50 dB", flacMeta["REPLAYGAIN_TRACK_GAIN"]);
+
+        var opusMeta = AwcExportMetadata.NormalizeForFfmpeg(tags, ExportFormat.Opus);
+        Assert.False(opusMeta.ContainsKey("REPLAYGAIN_TRACK_GAIN"));
+        Assert.False(opusMeta.ContainsKey("REPLAYGAIN_TRACK_PEAK"));
+        Assert.Equal("250", opusMeta["AWC_HEADROOM"]);
+    }
+
+    [Fact]
+    public void BuildOpusTags_StripsReplayGainAndSetsR128PerRfc7845()
+    {
+        var st = StreamWith(headroom: 348);
+        var baseTags = AwcExportMetadata.BuildTags("Song", "Artist", "Station", 1, st, headroomApplied: true);
+        Assert.True(baseTags.ContainsKey("REPLAYGAIN_TRACK_GAIN"));
+
+        // Passthrough Opus: headroom is in OpusHead.output_gain -> R128_TRACK_GAIN=0, no REPLAYGAIN_*
+        var inHeader = AwcExportMetadata.BuildOpusTags(baseTags, st.Headroom, headroomInHeader: true);
+        Assert.False(inHeader.ContainsKey("REPLAYGAIN_TRACK_GAIN"));
+        Assert.False(inHeader.ContainsKey("REPLAYGAIN_TRACK_PEAK"));
+        Assert.Equal("0", inHeader["R128_TRACK_GAIN"]);
+        Assert.Equal("348", inHeader["AWC_HEADROOM"]);
+        Assert.Equal("-3.48 dB", inHeader["AWC_GAIN_DB"]);
+
+        // Re-encoded Opus (header gain 0): R128_TRACK_GAIN carries the Q7.8 headroom gain, no REPLAYGAIN_*
+        var inTag = AwcExportMetadata.BuildOpusTags(baseTags, st.Headroom, headroomInHeader: false);
+        Assert.False(inTag.ContainsKey("REPLAYGAIN_TRACK_GAIN"));
+        Assert.Equal(OggOpusWriter.HeadroomToOpusGain(348).ToString(), inTag["R128_TRACK_GAIN"]);
+    }
+
+    [Fact]
+    public void ApplyExportReplayGain_PreventsDoubleGainWhenHeadroomBaked()
+    {
+        var st = StreamWith(headroom: 348);
+
+        var baked = new Dictionary<string, string>();
+        AwcExportMetadata.ApplyExportReplayGain(baked, st, headroomBakedIntoSamples: true);
+        Assert.Equal("+0.00 dB", baked["REPLAYGAIN_TRACK_GAIN"]);
+        Assert.Equal("0.891", baked["REPLAYGAIN_TRACK_PEAK"]);
+
+        var raw = new Dictionary<string, string>();
+        AwcExportMetadata.ApplyExportReplayGain(raw, st, headroomBakedIntoSamples: false);
+        Assert.Equal("-3.48 dB", raw["REPLAYGAIN_TRACK_GAIN"]);
+        Assert.Equal("0.891", raw["REPLAYGAIN_TRACK_PEAK"]);
+    }
+
+    [Fact]
+    public void BuildWavInfoChunk_NormalizesEmDashWithoutUtf8Mojibake()
+    {
+        var info = AwcExportMetadata.BuildWavInfoChunk(new Dictionary<string, string>
+        {
+            ["title"] = "Example Mission \u2014 Branch 1 \u2014 Main / Stealth Path",
+        });
+        Assert.NotNull(info);
+        string latin1 = Encoding.Latin1.GetString(info!);
+        Assert.Contains("Example Mission - Branch 1 - Main / Stealth Path", latin1);
+        Assert.DoesNotContain("â€", latin1);
     }
 }

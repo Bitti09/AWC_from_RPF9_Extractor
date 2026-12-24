@@ -139,12 +139,9 @@
             <Button.Flyout>
               <Flyout Placement="TopEdgeAlignedLeft">
                 <StackPanel Spacing="6" Width="260" Margin="4">
-                  <CheckBox Content="{Binding Loc[opt_chapters]}" IsChecked="{Binding ExportChapters}" />
-                  <CheckBox Content="{Binding Loc[opt_cover]}" IsChecked="{Binding ExportCoverArt}" />
-                  <CheckBox Content="{Binding Loc[opt_loops]}" IsChecked="{Binding ExportLoopChunks}" />
-                  <CheckBox Content="{Binding Loc[opt_replaygain]}" IsChecked="{Binding ExportReplayGain}" />
+                  <TextBlock Text="Exports always pass through full audio, headroom &amp; metadata." FontSize="11" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
                   <CheckBox Content="{Binding Loc[opt_sidecar]}" IsChecked="{Binding ExportJsonSidecar}" />
-                  <CheckBox Content="{Binding Loc[opt_headroom]}" IsChecked="{Binding ApplyHeadroom}" />
+                  <CheckBox Content="{Binding Loc[opt_headroom]}" IsChecked="{Binding ApplyHeadroom}" ToolTip.Tip="Applies to in-tool playback; exports always pass through container headroom." />
                   <Separator />
                   <TextBlock Text="{Binding FfmpegStatusText}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -175,6 +172,7 @@
           <DockPanel>
             <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
               <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" Margin="0,0,14,0" />
+              <CheckBox Content="Group by container" IsChecked="{Binding GroupByContainer}" Margin="0,0,14,0" ToolTip.Tip="Group streams by their AWC container (offset &amp; name)" />
               <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" Margin="0,0,14,0" />
               <CheckBox Content="{Binding Loc[chk_split_mixes]}" IsChecked="{Binding SplitMixesAtMarkers}" Margin="0,0,14,0" />
               <TextBlock Text="{Binding Loc[lbl_min_dur]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource VcMutedBrush}" />
@@ -625,6 +623,8 @@
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Archive #" Binding="{Binding ArchiveIndex}" Width="Auto" MinWidth="90" />
                 <DataGridTextColumn Header="Type" Binding="{Binding DetectedType}" Width="Auto" MinWidth="80" />
+                <DataGridTextColumn Header="Path hash" Binding="{Binding PathHashText}" Width="1*" MinWidth="140" />
+                <DataGridTextColumn Header="Traits" Binding="{Binding TraitsText}" Width="Auto" MinWidth="80" />
                 <DataGridTextColumn Header="Parts" Binding="{Binding Parts}" Width="Auto" MinWidth="70" />
                 <DataGridTextColumn Header="Offset" Binding="{Binding Offset, StringFormat=0x{0:X}}" Width="1*" MinWidth="120" />
                 <DataGridTextColumn Header="Stored" Binding="{Binding Stored}" Width="1*" MinWidth="100" />

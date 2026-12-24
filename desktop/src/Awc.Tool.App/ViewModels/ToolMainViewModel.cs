@@ -63,6 +63,7 @@ public sealed class StreamInfoRow
 public sealed class StreamRowItem
 {
     public string ContainerPath { get; init; } = string.Empty;
+    public string ContainerName { get; init; } = string.Empty;
     public int? TrackId { get; init; }
     public long BaseOffset { get; init; }
     public long Length { get; init; }
@@ -73,6 +74,7 @@ public sealed class StreamRowItem
     public string StationLabel { get; set; } = string.Empty;
     public string PositionLabel { get; set; } = string.Empty;
     public string GroupLabel { get; set; } = string.Empty;
+    public string ExportSubfolder { get; init; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
 
@@ -302,6 +304,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _outputFolder = string.Empty;
     [ObservableProperty] private string _selectedExportFormat = "Opus (lossless)";
     [ObservableProperty] private bool _groupByStation = true;
+    [ObservableProperty] private bool _groupByContainer;
     [ObservableProperty] private bool _useScanCache = true;
     [ObservableProperty] private bool _splitMixesAtMarkers;
     [ObservableProperty] private bool _writeM3u8 = true;
@@ -392,6 +395,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     private SequentialBranchDataProvider? _activeBranchProvider;
     private List<int> _activeBranchRowIndices = [];
     private string _activeBranchLabel = string.Empty;
+    private string _activeBranchContextName = string.Empty;
     public bool IsDraggingSeek { get; set; }
     public string PlayButtonText => IsPlaying ? Loc["btn_pause"] : Loc["btn_play"];
     partial void OnIsPlayingChanged(bool value) => OnPropertyChanged(nameof(PlayButtonText));
@@ -604,6 +608,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         RefreshFilteredStreams();
     }
 
+    partial void OnGroupByContainerChanged(bool value) => RefreshFilteredStreams();
+
     partial void OnSelectedLanguageChanged(string value)
     {
         I18n.CurrentLanguage = value;
@@ -765,10 +771,22 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         {
             SelectedScorePiece = row.Piece;
         }
-        else if (value is ScoreGroupNode grp && !grp.IsTopGroup && !string.IsNullOrWhiteSpace(grp.SubgroupKey))
+        else if (value is ScoreGroupNode grp)
         {
             SelectedScorePiece = null;
-            PopulateBranchesForSubgroup(grp.SubgroupKey);
+            if (!grp.IsTopGroup && !string.IsNullOrWhiteSpace(grp.SubgroupKey))
+            {
+                PopulateBranchesForSubgroup(grp.SubgroupKey);
+            }
+            else if (grp.IsTopGroup)
+            {
+                var groupPieces = grp.Children
+                    .OfType<ScoreGroupNode>()
+                    .SelectMany(sg => sg.Children.OfType<ScorePieceTreeRow>())
+                    .Select(r => r.Piece)
+                    .ToList();
+                PopulateBranchesForPieces(grp.Name, groupPieces);
+            }
         }
         else
         {
@@ -832,22 +850,34 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         SelectedScoreStem = SelectedPieceStems.FirstOrDefault();
         ScoreDetailsHeader = $"{value.Title}  ({value.Name})  —  {SelectedPieceStems.Count} stem(s)";
 
-        if (string.IsNullOrWhiteSpace(value.Subgroup))
-        {
-            return;
-        }
-
-        PopulateBranchesForSubgroup(value.Subgroup);
+        string subKey = string.IsNullOrWhiteSpace(value.Subgroup) ? "(General)" : value.Subgroup;
+        PopulateBranchesForSubgroup(subKey);
     }
 
     private void PopulateBranchesForSubgroup(string subgroup)
     {
         ActiveBranches.Clear();
+        _activeBranchContextName = subgroup;
+        bool isGeneral = subgroup.Equals("(General)", StringComparison.OrdinalIgnoreCase);
         var subPieces = _scoreCache.Pieces
-            .Where(p => p.Subgroup.Equals(subgroup, StringComparison.OrdinalIgnoreCase))
+            .Where(p => isGeneral
+                ? string.IsNullOrWhiteSpace(p.Subgroup)
+                : p.Subgroup.Equals(subgroup, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (subPieces.Count < 2) return;
+        if (subPieces.Count == 0) return;
         foreach (var br in MissionMixEngine.BranchesForSubgroup(subgroup, subPieces, _missionCache))
+        {
+            ActiveBranches.Add(br);
+        }
+        SelectedBranch = ActiveBranches.FirstOrDefault();
+    }
+
+    private void PopulateBranchesForPieces(string groupLabel, IReadOnlyList<ScorePiece> pieces)
+    {
+        ActiveBranches.Clear();
+        _activeBranchContextName = groupLabel;
+        if (pieces.Count == 0) return;
+        foreach (var br in MissionMixEngine.SuggestBranches(pieces))
         {
             ActiveBranches.Add(br);
         }
@@ -859,7 +889,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         SelectedMissionEvents.Clear();
         ActiveBranches.Clear();
         BranchSequenceItems.Clear();
+        _activeBranchContextName = string.Empty;
         if (value is null) return;
+        _activeBranchContextName = !string.IsNullOrWhiteSpace(value.ScoreSubgroup)
+            ? value.ScoreSubgroup
+            : value.Name;
 
         var matchedByHash = value.MatchedEvents.ToDictionary(e => e.Hash);
         foreach (uint h in value.Hashes)
@@ -941,7 +975,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 if (target.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase))
                 {
                     bool isAudioRpf = fileName.Equals("audio.rpf", StringComparison.OrdinalIgnoreCase);
-                    if (isAudioRpf || string.IsNullOrWhiteSpace(ScoreArchivePath))
+                    if (isAudioRpf)
                     {
                         ScoreArchivePath = target;
                     }
@@ -994,23 +1028,35 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
                 // Build station / track / podcast lookup from migrated radio-index.json + group_names + advert_names
                 var radioIdx = RadioIndexLoader.Load(_paths);
-                var byTrackKey = new Dictionary<string, (string Station, string Title, string Artist)>(StringComparer.Ordinal);
-                foreach (var stDef in radioIdx.Stations)
+                var byTrackKey = new Dictionary<string, (string Station, string Title, string Artist, string Subfolder)>(StringComparer.Ordinal);
+                static void IndexStationPool(
+                    Dictionary<string, (string Station, string Title, string Artist, string Subfolder)> map,
+                    string stationName,
+                    IEnumerable<RadioTrackEntry> tracks,
+                    string subfolder)
                 {
-                    foreach (var tr in stDef.Songs.Concat(stDef.Jingles).Concat(stDef.Talk).Concat(stDef.Adverts).Concat(stDef.MusicBeds))
+                    foreach (var tr in tracks)
                     {
-                        byTrackKey.TryAdd(tr.Key, (stDef.Name, tr.Title, tr.Artist));
+                        map.TryAdd(tr.Key, (stationName, tr.Title, tr.Artist, subfolder));
                         foreach (var pt in tr.Parts)
                         {
-                            byTrackKey.TryAdd($"{pt.BaseOffset}_{pt.StreamIndex}", (stDef.Name, tr.Title, tr.Artist));
+                            map.TryAdd($"{pt.BaseOffset}_{pt.StreamIndex}", (stationName, tr.Title, tr.Artist, subfolder));
                         }
                     }
+                }
+                foreach (var stDef in radioIdx.Stations)
+                {
+                    IndexStationPool(byTrackKey, stDef.Name, stDef.Songs, string.Empty);
+                    IndexStationPool(byTrackKey, stDef.Name, stDef.Jingles, "Jingles");
+                    IndexStationPool(byTrackKey, stDef.Name, stDef.Talk, "Talk");
+                    IndexStationPool(byTrackKey, stDef.Name, stDef.Adverts, "Adverts");
+                    IndexStationPool(byTrackKey, stDef.Name, stDef.MusicBeds, "Music Beds");
                 }
                 foreach (var pod in radioIdx.Podcasts)
                 {
                     foreach (var ep in pod.Episodes)
                     {
-                        byTrackKey.TryAdd(ep.Key, ($"Podcast: {pod.Name}", ep.Title, string.Empty));
+                        byTrackKey.TryAdd(ep.Key, ($"Podcast: {pod.Name}", ep.Title, string.Empty, string.Empty));
                     }
                 }
                 var groupNames = NextJson.LoadOrDefault(_paths.GroupNamesFile, () => new GroupNamesDto());
@@ -1074,17 +1120,28 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             : (!string.IsNullOrWhiteSpace(rec?.Station) ? rec.Station : "Unassigned");
 
                         string? openVi = OpenViStrings.Resolve(st.Id, item.Name);
+                        string gameTitle = string.Empty;
+                        string gameArtist = string.Empty;
+                        if (item.TrackId is int gtid && _gameTitles.TryGetValue(gtid, out var gpair))
+                        {
+                            gameTitle = TextTableReader.Pretty(gpair.Title);
+                            gameArtist = TextTableReader.Pretty(gpair.Artist);
+                        }
+
                         string title = !string.IsNullOrWhiteSpace(idxInfo.Title) ? idxInfo.Title
                             : !string.IsNullOrWhiteSpace(rec?.Title) ? rec.Title
+                            : !string.IsNullOrWhiteSpace(gameTitle) ? gameTitle
                             : !string.IsNullOrWhiteSpace(adName) ? adName
                             : !string.IsNullOrWhiteSpace(openVi) ? openVi
                             : $"{Path.GetFileNameWithoutExtension(target)}_{st.Index}_{sidHex}";
                         string artist = !string.IsNullOrWhiteSpace(idxInfo.Artist) ? idxInfo.Artist
-                            : (rec?.Artist ?? string.Empty);
+                            : !string.IsNullOrWhiteSpace(rec?.Artist) ? rec.Artist
+                            : gameArtist;
                         bool hasKnownName = !string.IsNullOrWhiteSpace(idxInfo.Title)
                             || !string.IsNullOrWhiteSpace(idxInfo.Artist)
                             || !string.IsNullOrWhiteSpace(rec?.Title)
                             || !string.IsNullOrWhiteSpace(rec?.Artist)
+                            || !string.IsNullOrWhiteSpace(gameTitle)
                             || !string.IsNullOrWhiteSpace(adName)
                             || !string.IsNullOrWhiteSpace(openVi);
 
@@ -1105,6 +1162,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         _allStreams.Add(new StreamRowItem
                         {
                             ContainerPath = target,
+                            ContainerName = item.Name,
+                            TrackId = item.TrackId,
                             BaseOffset = item.BaseOffset,
                             Length = itemLen,
                             StreamIndex = st.Index,
@@ -1113,6 +1172,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             StationLabel = stLabel,
                             PositionLabel = posLabel,
                             GroupLabel = GroupByStation ? stLabel : posLabel,
+                            ExportSubfolder = idxInfo.Subfolder ?? string.Empty,
                             Title = title,
                             Artist = artist,
                             HasKnownName = hasKnownName,
@@ -1511,9 +1571,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found.";
@@ -1565,9 +1623,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (SelectedScoreStem is null || IsBusy) return;
 
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found.";
@@ -1683,6 +1739,22 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns the archive path that matches the loaded <see cref="_scoreCache"/> piece offsets,
+    /// falling back to <see cref="ScoreArchivePath"/> only when no valid cache archive is known.
+    /// </summary>
+    private string ResolveScoreArchive()
+    {
+        if (!string.IsNullOrWhiteSpace(_scoreCache.ArchivePath) && File.Exists(_scoreCache.ArchivePath))
+        {
+            return _scoreCache.ArchivePath;
+        }
+
+        return !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
+            ? ScoreArchivePath
+            : string.Empty;
+    }
+
     [RelayCommand]
     private async Task ScanScoreArchiveAsync()
     {
@@ -1696,12 +1768,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        ScoreArchivePath = archive;
         BeginWork($"Scanning interactive score in {Path.GetFileName(archive)}…");
         var ct = _workCts!.Token;
         try
         {
-            var doc = await Task.Run(() =>
+            var (doc, error) = await Task.Run(() =>
             {
                 try
                 {
@@ -1717,16 +1788,26 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             StatusText = $"Scanning interactive score… {p:P0}";
                         }),
                         ct);
+                    return (Doc: ScoreEngine.LoadCache(_paths), Error: (string?)null);
                 }
                 catch (ScoreCatalogBuilder.ScoreError ex)
                 {
                     CrashLogger.LogError("Score scan", ex);
-                    Dispatcher.UIThread.Post(() => StatusText = $"Score scan failed: {ex.Message}");
+                    return (Doc: (ScoreCacheDocument?)null, Error: ex.Message);
                 }
-
-                return ScoreEngine.LoadCache(_paths);
             }, ct);
 
+            if (error is not null || doc is null)
+            {
+                if (!string.IsNullOrWhiteSpace(_scoreCache.ArchivePath) && File.Exists(_scoreCache.ArchivePath))
+                {
+                    ScoreArchivePath = _scoreCache.ArchivePath;
+                }
+                StatusText = $"Score scan failed ({Path.GetFileName(archive)}): {error}";
+                return;
+            }
+
+            ScoreArchivePath = archive;
             _scoreCache = doc;
             RefreshFilteredScore();
             RefreshMissionList();
@@ -1796,9 +1877,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             StatusText = "No score pieces loaded to pack.";
             return;
         }
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Select audio.rpf first to export .scorepak files.";
@@ -1959,9 +2038,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found for branch export.";
@@ -1976,7 +2053,19 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         try
         {
             Directory.CreateDirectory(OutputFolder);
-            string baseName = SanitizeFileName($"Branch - {SelectedBranch?.Label ?? "Custom"}");
+            string branchSub = !string.IsNullOrWhiteSpace(_activeBranchContextName)
+                ? _activeBranchContextName
+                : (SelectedTabIndex == 1
+                    ? (!string.IsNullOrWhiteSpace(SelectedScorePiece?.Subgroup)
+                        ? SelectedScorePiece.Subgroup
+                        : (SelectedScoreNode is ScoreGroupNode sgn ? sgn.Name : SelectedScorePiece?.Title ?? string.Empty))
+                    : (!string.IsNullOrWhiteSpace(SelectedMission?.ScoreSubgroup)
+                        ? SelectedMission.ScoreSubgroup
+                        : SelectedMission?.Name ?? string.Empty));
+            string branchLabel = (SelectedBranch?.Label ?? "Custom").Replace('\u2014', '-').Replace('\u2013', '-');
+            string baseName = SanitizeFileName(string.IsNullOrWhiteSpace(branchSub)
+                ? $"Branch - {branchLabel}"
+                : $"{branchSub} - {branchLabel}");
             string ext = fmt switch
             {
                 ExportFormat.Flac => ".flac",
@@ -2020,19 +2109,20 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
                 // Python awc_score_ui.export_branch_mix: title="<branch_sub> — <branch label>",
                 // album="<branch_sub>", chapters one per item ("Pause (BPM Transition)" for _SILENCE_).
-                string branchSub = !string.IsNullOrWhiteSpace(SelectedMission?.ScoreSubgroup)
-                    ? SelectedMission.ScoreSubgroup
-                    : SelectedScorePiece?.Subgroup ?? string.Empty;
                 var mixTags = new Dictionary<string, string>
                 {
-                    ["title"] = $"{branchSub} \u2014 {SelectedBranch?.Label ?? "Mix"}",
+                    ["title"] = string.IsNullOrWhiteSpace(branchSub)
+                        ? (SelectedBranch?.Label ?? "Mix")
+                        : $"{branchSub} \u2014 {SelectedBranch?.Label ?? "Mix"}",
                     ["album"] = branchSub,
                 };
 
                 using var seq = new SequentialBranchDataProvider(segments);
                 if (fmt == ExportFormat.Wav)
                 {
-                    WavWriter.WriteFloat32(seq, dst, mixTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct);
+                    var cuePoints = chapters.Select(c => (c.StartSeconds, c.Title)).ToList();
+                    byte[]? cueChunks = AwcExportMetadata.BuildCueChunks(cuePoints, AudioPipelineConfig.DefaultSampleRate);
+                    WavWriter.WriteFloat32(seq, dst, mixTags, p => Dispatcher.UIThread.Post(() => ProgressValue = p), ct, cueChunks);
                 }
                 else
                 {
@@ -2132,9 +2222,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found for score playback.";
@@ -2632,9 +2720,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found for branch playback.";
@@ -2807,6 +2893,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
             int done = 0;
             var playlistsByDir = new Dictionary<string, List<(string FileName, double Seconds, string Label)>>(StringComparer.OrdinalIgnoreCase);
+            var usedInBatch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             await Task.Run(async () =>
             {
@@ -2816,6 +2903,16 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     string subDir = batch.Count > 1 && !string.IsNullOrWhiteSpace(stream.GroupLabel)
                         ? Path.Combine(OutputFolder, SanitizeFileName(stream.GroupLabel))
                         : OutputFolder;
+                    if (batch.Count > 1)
+                    {
+                        string categoryDir = !string.IsNullOrWhiteSpace(stream.ExportSubfolder)
+                            ? stream.ExportSubfolder
+                            : (!stream.HasKnownName ? "Unnamed" : string.Empty);
+                        if (!string.IsNullOrWhiteSpace(categoryDir))
+                        {
+                            subDir = Path.Combine(subDir, SanitizeFileName(categoryDir));
+                        }
+                    }
                     Directory.CreateDirectory(subDir);
 
                     string safe = SanitizeFileName(string.IsNullOrWhiteSpace(stream.Artist)
@@ -2825,17 +2922,12 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         ? Path.Combine(subDir, safe, safe + ".lof")
                         : Path.Combine(subDir, safe + ext);
 
-                    // Deduplicate filename collisions (name (2).ext)
-                    if (fmt != ExportFormat.AudacityLof && File.Exists(dst))
+                    // Overwrite existing files on disk; only disambiguate if two distinct streams
+                    // in the same batch collide on the exact same target path.
+                    if (fmt != ExportFormat.AudacityLof && !usedInBatch.Add(dst))
                     {
-                        int suffix = 2;
-                        string cand;
-                        do
-                        {
-                            cand = Path.Combine(subDir, $"{safe} ({suffix}){ext}");
-                            suffix++;
-                        } while (File.Exists(cand));
-                        dst = cand;
+                        dst = Path.Combine(subDir, $"{safe}_{stream.StreamIdHex}{ext}");
+                        usedInBatch.Add(dst);
                     }
 
                     long? len = stream.Length > 0 ? stream.Length : null;
@@ -2859,41 +2951,52 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         : !string.IsNullOrWhiteSpace(stream.StationLabel) && stream.StationLabel != "Unassigned"
                             ? stream.StationLabel
                             : inRpfGroup ? GroupStationFallback(stream) : string.Empty;
-                    if (rec is null && stream.HasKnownName)
+                    if (rec is null)
                     {
                         rec = new TrackRecord { Title = stream.Title, Artist = stream.Artist };
                     }
-                    m3uEntries.Add((Path.GetFileName(dst), stream.DurationSeconds, rec?.Label ?? string.Empty));
-                    Dictionary<string, string> tags = rec is not null
-                        ? NameStore.MakeTags(rec, station, m3uEntries.Count)
-                        : new Dictionary<string, string>();
+                    else if (string.IsNullOrWhiteSpace(rec.Title))
+                    {
+                        rec = new TrackRecord { Title = stream.Title, Artist = rec.Artist, Station = rec.Station };
+                    }
+                    m3uEntries.Add((Path.GetFileName(dst), stream.DurationSeconds, rec.Label));
+                    Dictionary<string, string> tags = NameStore.MakeTags(rec, station, m3uEntries.Count);
                     AwcStream? awcSt = awc is not null && stream.StreamIndex < awc.Streams.Count
                         ? awc.Streams[stream.StreamIndex]
                         : bank is not null && stream.StreamIndex < bank.Streams.Count
                             ? bank.Streams[stream.StreamIndex]
                             : null;
+                    bool isRawPcmBank = bank is not null && awcSt is not null && awcSt.Codec != AwcConstants.OpusCodecId;
+                    bool headroomAppliedOnExport = !isRawPcmBank;
                     if (awcSt is not null)
                     {
                         var markers = awc?.Markers ?? bank?.Markers;
+                        string? category = !string.IsNullOrWhiteSpace(stream.ExportSubfolder)
+                            ? stream.ExportSubfolder
+                            : (!stream.HasKnownName ? "Unnamed" : null);
                         var extraTags = AwcExportMetadata.BuildTags(
                             title: null, artist: null, album: null, trackNumber: null,
                             stream: awcSt,
                             markers: markers,
-                            loopTags: ExportLoopChunks,
+                            loopTags: true,
                             replayGain: false,
-                            awcTags: true);
+                            awcTags: true,
+                            headroomApplied: headroomAppliedOnExport,
+                            category: category);
                         foreach (var (k, v) in extraTags)
                         {
                             tags.TryAdd(k, v);
                         }
-                        if (ExportReplayGain)
+                        if (fmt != ExportFormat.Opus)
                         {
-                            AwcLoudness.ApplyReplayGain(tags, awcSt, awc?.FileRawChunks);
+                            AwcExportMetadata.ApplyExportReplayGain(tags, awcSt,
+                                headroomBakedIntoSamples: headroomAppliedOnExport,
+                                fileChunks: awc?.FileRawChunks);
                         }
                     }
 
-                    // Python awc_tool: cover = icons.icon_path(station) for flac / mp3 (plus Opus METADATA_BLOCK_PICTURE).
-                    string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3 or ExportFormat.Opus
+                    // Station logo as cover art for FLAC / MP3 / Opus / WAV (ID3v2 APIC).
+                    string cover = fmt is ExportFormat.Flac or ExportFormat.Mp3 or ExportFormat.Opus or ExportFormat.Wav
                         && stream.ContainerPath.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase)
                         ? StationLogoCatalog.ResolveIconPath(station, _paths)
                         : string.Empty;
@@ -2904,33 +3007,31 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                     else if (fmt == ExportFormat.Opus)
                     {
-                        var opusTags = tags;
-                        if (ExportCoverArt && !string.IsNullOrEmpty(cover))
-                        {
-                            // Station logo as METADATA_BLOCK_PICTURE (vorbis comment, base64).
-                            string? pic = AwcExportMetadata.BuildOpusPictureTag(cover);
-                            if (pic is not null)
-                            {
-                                opusTags = new Dictionary<string, string>(tags) { ["METADATA_BLOCK_PICTURE"] = pic };
-                            }
-                        }
+                        // RFC 7845 full passthrough: container headroom in OpusHead.output_gain,
+                        // R128_TRACK_GAIN=0 (no double-gain), and no deprecated REPLAYGAIN_* tags.
+                        var opusTags = AwcExportMetadata.BuildOpusTags(
+                            tags,
+                            awcSt?.Headroom ?? 0,
+                            headroomInHeader: true,
+                            coverArtPath: cover);
 
                         awc!.Extract(new Dictionary<int, string> { [stream.StreamIndex] = dst }, null, ct,
                             tags: opusTags.Count > 0
                                 ? new Dictionary<int, IReadOnlyDictionary<string, string>> { [stream.StreamIndex] = opusTags }
                                 : null,
-                            applyHeadroom: _settings.ApplyHeadroom);
+                            applyHeadroom: true);
                     }
                     else if (fmt == ExportFormat.Wav)
                     {
-                        using var pkt = new MusicOpusPacketSource(awc!, stream.StreamIndex, applyHeadroom: _settings.ApplyHeadroom);
+                        using var pkt = new MusicOpusPacketSource(awc!, stream.StreamIndex, applyHeadroom: true);
                         using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                        byte[]? cueChunks = ExportChapters ? BuildWavCueChunks(awc!) : null;
-                        byte[]? smplChunk = ExportLoopChunks && awcSt is not null
+                        byte[]? cueChunks = BuildWavCueChunks(awc!);
+                        byte[]? smplChunk = awcSt is not null
                             ? AwcExportMetadata.BuildSmplChunk(awcSt, awcSt.SampleRate)
                             : null;
                         byte[]? extraChunks = CombineChunks(cueChunks, smplChunk);
-                        WavWriter.WriteFloat32(prov, dst, tags, null, ct, extraChunks);
+                        WavWriter.WriteFloat32(prov, dst, tags, null, ct, extraChunks,
+                            coverArtPath: !string.IsNullOrEmpty(cover) ? cover : null);
                     }
                     else if (fmt == ExportFormat.AudacityLof)
                     {
@@ -2938,13 +3039,31 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string rawDir = Path.Combine(projDir, "raw");
                         Directory.CreateDirectory(rawDir);
                         var lofLines = new List<string> { "window" };
+                        byte[]? cueChunks = BuildWavCueChunks(awc!);
                         for (int si = 0; si < awc!.Streams.Count; si++)
                         {
-                            string wavName = $"{si + 1:D2}_Track_{awc.Streams[si].Id:X8}.wav";
+                            var lofSt = awc.Streams[si];
+                            string wavName = $"{si + 1:D2}_Track_{lofSt.Id:X8}.wav";
                             string wavPath = Path.Combine(projDir, wavName);
-                            using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: _settings.ApplyHeadroom);
+                            var lofTags = AwcExportMetadata.BuildTags(
+                                title: tags.GetValueOrDefault("TITLE"),
+                                artist: tags.GetValueOrDefault("ARTIST"),
+                                album: tags.GetValueOrDefault("ALBUM"),
+                                trackNumber: si + 1,
+                                stream: lofSt,
+                                markers: awc.Markers,
+                                loopTags: true,
+                                replayGain: false,
+                                awcTags: true,
+                                headroomApplied: true,
+                                category: !string.IsNullOrWhiteSpace(stream.ExportSubfolder) ? stream.ExportSubfolder : null);
+                            AwcExportMetadata.ApplyExportReplayGain(lofTags, lofSt,
+                                headroomBakedIntoSamples: true,
+                                fileChunks: awc.FileRawChunks);
+                            byte[]? smplChunk = AwcExportMetadata.BuildSmplChunk(lofSt, lofSt.SampleRate);
+                            using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: true);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                            WavWriter.WriteFloat32(prov, wavPath, null, ct);
+                            WavWriter.WriteFloat32(prov, wavPath, lofTags, null, ct, CombineChunks(cueChunks, smplChunk));
                             File.Copy(wavPath, Path.Combine(rawDir, wavName), overwrite: true);
                             lofLines.Add($"file \"{wavName}\" offset 0.000000");
                         }
@@ -2987,15 +3106,12 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         try
                         {
                             awc!.Extract(new Dictionary<int, string> { [stream.StreamIndex] = tmpOpus }, null, ct,
-                                applyHeadroom: _settings.ApplyHeadroom);
-                            // Python names.ffmpeg_meta_args: keys are lowercased for -metadata.
-                            var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
-                            var chapters = ExportChapters
-                                ? AwcExportMetadata.BuildChapters(awc.Markers, awc.Cues, awc.Regions,
-                                    stream.DurationSeconds, id => I18n.Tr("cue_track", id))
-                                : null;
+                                applyHeadroom: true);
+                            var meta = AwcExportMetadata.NormalizeForFfmpeg(tags, fmt);
+                            var chapters = AwcExportMetadata.BuildChapters(awc.Markers, awc.Cues, awc.Regions,
+                                stream.DurationSeconds, id => I18n.Tr("cue_track", id));
                             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, tmpOpus, dst, fmt, meta,
-                                coverArtPath: ExportCoverArt && !string.IsNullOrEmpty(cover) ? cover : null,
+                                coverArtPath: !string.IsNullOrEmpty(cover) ? cover : null,
                                 chapters: chapters,
                                 cancellationToken: ct);
                         }
@@ -3133,7 +3249,6 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         string cover,
         CancellationToken ct)
     {
-        bool applyHeadroom = _settings.ApplyHeadroom;
         if (stream.StreamIndex < 0 || stream.StreamIndex >= bank.Streams.Count)
         {
             throw new AwcError("Bank stream index out of range.");
@@ -3154,19 +3269,15 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         if (fmt == ExportFormat.Opus && st.Codec == AwcConstants.OpusCodecId)
         {
-            // Bit-exact passthrough of the bank's Opus packets.
+            // Bit-exact passthrough of the bank's Opus packets with RFC 7845 headroom + tags.
             long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
             var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
-                st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
-            var opusTags = tags;
-            if (ExportCoverArt && !string.IsNullOrEmpty(cover))
-            {
-                string? pic = AwcExportMetadata.BuildOpusPictureTag(cover);
-                if (pic is not null)
-                {
-                    opusTags = new Dictionary<string, string>(tags) { ["METADATA_BLOCK_PICTURE"] = pic };
-                }
-            }
+                st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+            var opusTags = AwcExportMetadata.BuildOpusTags(
+                tags,
+                st.Headroom,
+                headroomInHeader: true,
+                coverArtPath: cover);
 
             pkt.WriteOggOpus(dst, opusTags);
             return;
@@ -3179,13 +3290,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             {
                 long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
                 using var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
-                    st.OpusChannels, st.Headroom, applyHeadroom: applyHeadroom, frameBudget: frames);
-                byte[]? smpl = ExportLoopChunks ? AwcExportMetadata.BuildSmplChunk(st, st.SampleRate) : null;
-                byte[]? cues = ExportChapters ? BuildBankCueChunks(bank) : null;
+                    st.OpusChannels, st.Headroom, applyHeadroom: true, frameBudget: frames);
+                byte[]? smpl = AwcExportMetadata.BuildSmplChunk(st, st.SampleRate);
+                byte[]? cues = BuildBankCueChunks(bank);
                 if (fmt == ExportFormat.Wav)
                 {
                     using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
-                    WavWriter.WriteFloat32(prov, dst, tags, null, ct, CombineChunks(cues, smpl));
+                    WavWriter.WriteFloat32(prov, dst, tags, null, ct, CombineChunks(cues, smpl),
+                        coverArtPath: !string.IsNullOrEmpty(cover) ? cover : null);
                     return;
                 }
 
@@ -3212,12 +3324,13 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     pcmFormat = PcmSampleFormat.F32Le;
                 }
 
-                byte[]? smpl = ExportLoopChunks ? AwcExportMetadata.BuildSmplChunk(st, st.SampleRate) : null;
+                byte[]? smpl = AwcExportMetadata.BuildSmplChunk(st, st.SampleRate);
                 if (fmt == ExportFormat.Wav)
                 {
                     AwcPcmExporter.WriteLosslessWav(dst, raw, pcmFormat, st.OpusChannels, st.SampleRate, tags,
-                        cueChunks: ExportChapters ? BuildBankCueChunks(bank) : null,
-                        smplChunk: smpl);
+                        cueChunks: BuildBankCueChunks(bank),
+                        smplChunk: smpl,
+                        coverArtPath: !string.IsNullOrEmpty(cover) ? cover : null);
                     return;
                 }
 
@@ -3230,15 +3343,25 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             if (fmt == ExportFormat.Opus)
             {
                 // Encode the exact WAV to Opus (FFmpeg's libopus); the passthrough path above is
-                // for streams that are already Opus.
+                // for streams that are already Opus. RFC 7845: strip REPLAYGAIN_*, set R128_TRACK_GAIN.
                 string? ffmpegEnc = FfmpegLocator.FindFfmpeg()
                     ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
                 var encArgs = new List<string> { "-y", "-v", "error", "-i", exactWav!, "-c:a", "libopus", "-b:a", "192k" };
-                foreach (var (k, v) in tags)
+                var encMeta = AwcExportMetadata.NormalizeForFfmpeg(tags, ExportFormat.Opus);
+                if (st.Headroom != 0)
+                {
+                    encMeta["R128_TRACK_GAIN"] = OggOpusWriter.HeadroomToOpusGain(st.Headroom).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                if (!string.IsNullOrEmpty(cover))
+                {
+                    string? pic = AwcExportMetadata.BuildOpusPictureTag(cover);
+                    if (pic is not null) encMeta["METADATA_BLOCK_PICTURE"] = pic;
+                }
+                foreach (var (k, v) in encMeta)
                 {
                     if (string.IsNullOrWhiteSpace(v)) continue;
                     encArgs.Add("-metadata");
-                    encArgs.Add($"{k.ToLowerInvariant()}={v}");
+                    encArgs.Add($"{k}={v}");
                 }
 
                 encArgs.Add(dst);
@@ -3248,12 +3371,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
             string? ffmpeg = FfmpegLocator.FindFfmpeg()
                 ?? throw new InvalidOperationException("ffmpeg not found in app folder or PATH.");
-            var meta = tags.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value);
-            var chapters = ExportChapters
-                ? AwcExportMetadata.BuildChapters(bank.Markers, [], [], st.EstimatedSeconds, id => I18n.Tr("cue_track", id))
-                : null;
+            var meta = AwcExportMetadata.NormalizeForFfmpeg(tags, fmt);
+            var chapters = AwcExportMetadata.BuildChapters(bank.Markers, [], bank.Regions, st.EstimatedSeconds, id => I18n.Tr("cue_track", id));
             await FfmpegLocator.ConvertWithFfmpegAsync(ffmpeg, exactWav!, dst, fmt, meta,
-                coverArtPath: ExportCoverArt && !string.IsNullOrEmpty(cover) ? cover : null,
+                coverArtPath: !string.IsNullOrEmpty(cover) ? cover : null,
                 chapters: chapters,
                 cancellationToken: ct);
         }
@@ -3290,9 +3411,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
     private async Task ExtractSelectedScorePieceAsync(ScorePiece piece, ExportFormat fmt)
     {
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found for score extraction.";
@@ -3630,7 +3749,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             }
             SelectedRpfType = RpfTypeOptions[0];
             RefreshFilteredRpfEntries();
-            StatusText = $"Found {fileEntries.Count:N0} extractable entries in {Path.GetFileName(RpfArchivePath)}" + (fromCache ? " (cached)." : ".");
+            string mode = scan.Mode == "toc"
+                ? $"decrypted table of contents{(scan.Platform is null ? "" : $", {scan.Platform}")}"
+                : "raw scan";
+            StatusText = $"Found {fileEntries.Count:N0} extractable entries in {Path.GetFileName(RpfArchivePath)} ({mode}{(fromCache ? ", cached" : "")}).";
             CrashLogger.LogInfo(StatusText);
         }
         catch (OperationCanceledException)
@@ -3692,7 +3814,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             RpfEntries.Add(e);
             totalBytes += e.Size;
         }
-        RpfSummaryText = $"{RpfEntries.Count:N0} files, {totalBytes / (1024.0 * 1024.0):F1} MiB";
+        string mode = _lastRpfIndex.Mode == "toc"
+            ? $"TOC{(_lastRpfIndex.Platform is null ? "" : $" ({_lastRpfIndex.Platform})")}"
+            : "raw scan";
+        RpfSummaryText = $"{RpfEntries.Count:N0} files, {totalBytes / (1024.0 * 1024.0):F1} MiB · {mode}";
     }
 
     private async Task ExtractAllFilteredScorePiecesAsync()
@@ -3702,9 +3827,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             StatusText = "No score pieces to extract.";
             return;
         }
-        string archive = !string.IsNullOrWhiteSpace(ScoreArchivePath) && File.Exists(ScoreArchivePath)
-            ? ScoreArchivePath
-            : _scoreCache.ArchivePath;
+        string archive = ResolveScoreArchive();
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
             StatusText = "Audio archive (audio.rpf) not found for score extraction.";
@@ -3859,6 +3982,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 && !s.Title.Contains(StreamSearch, StringComparison.OrdinalIgnoreCase)
                 && !s.Artist.Contains(StreamSearch, StringComparison.OrdinalIgnoreCase)
                 && !s.GroupLabel.Contains(StreamSearch, StringComparison.OrdinalIgnoreCase)
+                && !s.ContainerName.Contains(StreamSearch, StringComparison.OrdinalIgnoreCase)
                 && !s.StreamIdHex.Contains(StreamSearch, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -3882,7 +4006,27 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         bool autoExpand = !string.IsNullOrWhiteSpace(StreamSearch);
 
-        if (GroupByStation)
+        if (GroupByContainer)
+        {
+            var grouped = matches
+                .GroupBy(s => (s.ContainerPath, s.BaseOffset))
+                .OrderBy(g => g.Key.ContainerPath, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(g => g.Key.BaseOffset);
+
+            foreach (var g in grouped)
+            {
+                var ordered = g.OrderBy(s => s.StreamIndex).ToList();
+                var first = ordered[0];
+                string cname = string.IsNullOrWhiteSpace(first.ContainerName)
+                    ? $"{Path.GetFileNameWithoutExtension(first.ContainerPath)}_at_{first.BaseOffset:X16}"
+                    : first.ContainerName;
+                double maxDur = ordered.Max(s => s.DurationSeconds);
+                string label = $"{cname} — {StreamRowItem.FormatClock(maxDur)}";
+                foreach (var item in ordered) FilteredStreams.Add(item);
+                StreamTreeNodes.Add(new StreamGroupNode(label, ordered, isExpanded: autoExpand));
+            }
+        }
+        else if (GroupByStation)
         {
             static int StationBucket(string label)
             {
