@@ -947,7 +947,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                     ProgressValue = p;
                     StatusText = msg;
                 }),
-                ct);
+                ct,
+                _paths);
 
             RefreshAvailablePacks();
             StatusText = $"Exported {written} pack(s) to {PackOutputFolder}.";
@@ -1606,7 +1607,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                     StatusText = msg;
                 }),
                 ct,
-                forceRebuild: forceRebuild), ct);
+                forceRebuild: forceRebuild,
+                loadExisting: RadioIndexLoader.Load), ct);
 
             ApplyRadioIndex(doc);
             StatusText = doc.Stations.Count > 0

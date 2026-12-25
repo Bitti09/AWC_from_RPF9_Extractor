@@ -35,6 +35,9 @@ public interface IGamePlugin
 
     /// <summary>Opens a game data source through the neutral facade.</summary>
     IGameDataArchive Open(string path);
+
+    /// <summary>Opens a game data source honoring the caller's scan-cache preference when supported.</summary>
+    IGameDataArchive Open(string path, bool useScanCache) => Open(path);
 }
 
 public static class GamePluginExtensions

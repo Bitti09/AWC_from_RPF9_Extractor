@@ -121,6 +121,9 @@ public interface IAudioEntryHandle
 
     /// <summary>Container kind: "music", "bank", "cache", …</summary>
     string Kind { get; }
+
+    /// <summary>Actual payload byte size inside the container when known; 0 if unknown.</summary>
+    long PayloadSize => 0;
 }
 
 /// <summary>

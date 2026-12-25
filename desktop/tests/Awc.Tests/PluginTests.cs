@@ -27,8 +27,12 @@ public sealed class PluginTests
         Assert.Same(plugin, GameRegistry.FindForPath("foo/bar.rpf"));
         Assert.True(plugin.HasCapability(GameCapabilities.InteractiveScore));
         Assert.True(plugin.HasCapability(GameCapabilities.MissionFlow));
+        Assert.True(plugin.HasCapability(GameCapabilities.RawArchiveBrowser));
         Assert.True(plugin.HasCapability(GameCapabilities.LiveRadio));
         Assert.False(plugin.HasCapability(GameCapabilities.DirectorySource));
+        Assert.IsAssignableFrom<IMissionFlowProvider>(plugin);
+        Assert.IsAssignableFrom<IExportMetadataProvider>(plugin);
+        Assert.Contains(plugin, GameRegistry.FindWithCapability(GameCapabilities.MissionFlow));
         Assert.Contains(plugin, GameRegistry.FindWithCapability(GameCapabilities.LiveRadio));
         Assert.Contains(".rpf", GameRegistry.GetCombinedFileExtensions());
     }

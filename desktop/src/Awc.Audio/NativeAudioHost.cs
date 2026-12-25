@@ -151,6 +151,7 @@ public sealed class NativeAudioHost : IDisposable
     public void SetEqBand(int index, float gainDb)
     {
         _eqGains[Math.Clamp(index, 0, _eqGains.Length - 1)] = Math.Clamp(gainDb, -12f, 12f);
+        _eqEnabled = _eqGains.Any(g => Math.Abs(g) > 0.01f);
         lock (_sync)
         {
             if (_player is not null)

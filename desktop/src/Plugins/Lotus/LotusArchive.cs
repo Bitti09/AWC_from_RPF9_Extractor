@@ -230,6 +230,7 @@ public sealed class LotusArchive : IGameDataArchive
         public string Source => Package.H?.TocPath ?? Package.Name;
         public long BaseOffset => FileNode.CacheOffset;
         public string Kind => "cache";
+        public long PayloadSize => Header.Raw.Size;
     }
 
     private sealed class LotusUnavailableHandle(LotusPackage package, LotusTocNode fileNode, LotusUnavailableEntry entry) : IAudioEntryHandle

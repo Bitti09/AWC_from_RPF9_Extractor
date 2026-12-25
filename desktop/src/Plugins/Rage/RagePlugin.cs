@@ -54,7 +54,9 @@ public sealed partial class RagePlugin :
         return FileExtensions.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase));
     }
 
-    public IGameDataArchive Open(string path) => new RageArchive(path);
+    public IGameDataArchive Open(string path) => new RageArchive(path, useScanCache: true);
+
+    public IGameDataArchive Open(string path, bool useScanCache) => new RageArchive(path, useScanCache);
 
     public IAwcOpusPacketSource? OpenOpusPackets(IGameDataArchive archive, IAudioEntryHandle handle, bool applyHeadroom = true) =>
         archive is RageArchive rage ? rage.OpenOpusPackets(handle, applyHeadroom) : null;

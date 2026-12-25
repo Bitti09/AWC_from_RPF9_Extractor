@@ -291,9 +291,6 @@ public sealed partial class MissionFlowViewModel : ObservableObject
         SyncFlowGraphSelection();
     }
 
-    public IReadOnlyList<BranchSegment> BuildSequenceParts() =>
-        BranchSequenceItems.Select(r => new BranchSegment(r.Token, r.Label)).ToList();
-
     public ScorePiece? BuildBranchScorePiece()
     {
         var parts = new List<ScorePart>();
@@ -320,8 +317,6 @@ public sealed partial class MissionFlowViewModel : ObservableObject
             DurationSeconds = parts.Sum(p => p.DurationSeconds),
         };
     }
-
-    public sealed record BranchSegment(string Token, string Label);
 
     private void RebuildFlowGraph()
     {

@@ -9,13 +9,15 @@ namespace Awc.Plugin.Rage;
 public sealed class RageArchive : IGameDataArchive
 {
     private readonly string _path;
+    private readonly bool _useScanCache;
     private readonly List<RageContainer> _containers = [];
 
     public string GameId => RagePlugin.Id;
 
-    public RageArchive(string path)
+    public RageArchive(string path, bool useScanCache = true)
     {
         _path = path;
+        _useScanCache = useScanCache;
         Load();
     }
 
@@ -28,8 +30,8 @@ public sealed class RageArchive : IGameDataArchive
             return;
         }
 
-        var (items, _) = AwcScanner.ScanContainer(_path);
-        foreach (var item in items)
+        var scan = AwcScanner.ScanContainerCached(_path, null, default, useCache: _useScanCache);
+        foreach (var item in scan.Items)
         {
             TryAdd(item.Path, item.BaseOffset, item.Length);
         }
@@ -154,6 +156,7 @@ public sealed class RageArchive : IGameDataArchive
         public string Source => container.Awc?.FilePath ?? container.Bank!.FilePath;
         public long BaseOffset => container.Awc?.BaseOffset ?? container.Bank!.BaseOffset;
         public string Kind { get; } = kind;
+        public long PayloadSize => container.Bank is { } bank ? bank.Data[index].Size : container.Awc!.DataSize;
 
         public (AwcFile? Awc, AwcBankFile? Bank, int Index) GetContainerRef() => (container.Awc, container.Bank, index);
 

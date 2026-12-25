@@ -113,24 +113,3 @@ public interface IRadioAudioProvider
     ISoundDataProvider? CreateBedProvider(string sourcePath, RadioTrackEntry bed, bool applyHeadroom);
     ISoundDataProvider? CreateSpeechProvider(string sourcePath, DjSpeechClip clip, bool applyHeadroom);
 }
-
-/// <summary>Audio-layer helper letting base Tool export/play rich game-specific archives without referencing plugins.</summary>
-public interface IToolAudioBridge
-{
-    string SilenceToken { get; }
-    string GroupDisplayName(string groupKey);
-    IReadOnlyList<BranchPreset> BranchesForSubgroup(string subgroup, IReadOnlyList<ScorePiece> pieces, MissionScanResult? missionCache);
-    IReadOnlyList<BranchPreset> SuggestBranches(IReadOnlyList<ScorePiece> pieces);
-    byte[]? BuildExportExtraChunks(IGameDataArchive archive, IAudioEntryHandle handle, bool includeCues, bool includeLoops);
-    Dictionary<string, string> BuildExportTags(IGameDataArchive archive, IAudioEntryHandle handle, string? groupOverride, int trackNumber);
-    void WriteExportSidecar(IGameDataArchive archive, IAudioEntryHandle handle, string sidecarPath, IReadOnlyDictionary<string, string> tags, string fileName);
-    double WriteBestFormat(
-        IGameDataArchive archive,
-        IAudioEntryHandle handle,
-        string outputPath,
-        ExportFormat format,
-        IReadOnlyDictionary<string, string> tags,
-        bool applyHeadroom,
-        string? ffmpegPath,
-        CancellationToken cancellationToken);
-}

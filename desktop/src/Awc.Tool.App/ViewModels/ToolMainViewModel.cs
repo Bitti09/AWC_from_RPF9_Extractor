@@ -231,6 +231,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         _audioHost = new NativeAudioHost();
         _audioHost.Volume = (float)_settings.Volume;
+        _audioHost.PlaybackEnded += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            PlayButtonText = I18n.Tr("btn_play");
+            SeekPosition = 0;
+        });
 
         Score = new ScoreTabViewModel(_paths, s => StatusText = s, p => ProgressValue = p, BeginWork, EndWork);
         Mission = new MissionFlowViewModel(_paths, Score, s => StatusText = s, p => ProgressValue = p, BeginWork, EndWork);
@@ -483,7 +488,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                 }
 
                 StatusText = $"Opening {Path.GetFileName(path)} ({i + 1}/{targets.Count})…";
-                var archive = await Task.Run(() => plugin.Open(path), ct);
+                bool useCache = UseScanCache;
+                var archive = await Task.Run(() => plugin.Open(path, useCache), ct);
                 _openArchives.Add(archive);
 
                 var rows = await Task.Run(() =>
@@ -522,7 +528,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             CodecBadge = badge,
                             ChannelsLabel = e.Channels == 1 ? "Mono" : e.Channels == 2 ? "Stereo" : $"{e.Channels}ch",
                             DurationSeconds = e.EstimatedSeconds,
-                            SizeBytes = e.HeaderSamples > 0 && e.Channels > 0 ? e.HeaderSamples * e.Channels * 2L : 0,
+                            SizeBytes = handle.PayloadSize,
                             Support = support,
                         });
                     }
@@ -648,6 +654,8 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     s.CopyTo(ms);
                     return ms.ToArray();
                 });
+                WaveformPeaks = ComputeWaveformPeaks(pcmBytes, pcmFmt, 96);
+                OnPropertyChanged(nameof(WaveformPeaks));
                 provider = new PcmStreamDataProvider(pcmBytes, pcmFmt, entry.SampleRate, entry.Channels);
             }
             else if (_ffmpegPath is not null && entry.Codec is AudioCodec.Xma2 or AudioCodec.MsAdpcm or AudioCodec.Xwma)
@@ -676,7 +684,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     }
                 });
                 int dataStart = wavBytes.Length > 44 ? 44 : 0;
-                provider = new PcmStreamDataProvider(wavBytes[dataStart..], PcmSampleFormat.S16Le, Math.Max(1, entry.SampleRate), Math.Max(1, entry.Channels));
+                byte[] decoded = wavBytes[dataStart..];
+                WaveformPeaks = ComputeWaveformPeaks(decoded, PcmSampleFormat.S16Le, 96);
+                OnPropertyChanged(nameof(WaveformPeaks));
+                provider = new PcmStreamDataProvider(decoded, PcmSampleFormat.S16Le, Math.Max(1, entry.SampleRate), Math.Max(1, entry.Channels));
             }
 
             if (provider is null)
@@ -824,7 +835,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                     exported++;
                     if (ExportJsonSidecar && item.Plugin is IExportMetadataProvider sidecar)
                     {
-                        sidecar.WriteSidecar(dst, item.Handle, tags);
+                        sidecar.WriteSidecar(dst, item.Archive, item.Handle, tags);
                     }
                     if (!playlistByDir.TryGetValue(folder, out var pl))
                     {
@@ -1048,7 +1059,11 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
     private void OnUiTick()
     {
-        if (!_audioHost.HasTrack) return;
+        if (!_audioHost.HasTrack)
+        {
+            if (!string.IsNullOrEmpty(SpectrumText)) SpectrumText = string.Empty;
+            return;
+        }
         double pos = _audioHost.PositionSeconds;
         double dur = Math.Max(0.1, _audioHost.DurationSeconds);
         SeekMaximum = dur;
@@ -1059,6 +1074,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             2 => StreamRowItem.FormatClock(pos),
             _ => $"{StreamRowItem.FormatClock(pos)} / {StreamRowItem.FormatClock(dur)}",
         };
+        var spectrum = _audioHost.GetSpectrum(12);
+        SpectrumText = spectrum is { Count: > 0 }
+            ? string.Join(' ', spectrum.Select(v => new[] { '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█' }[Math.Clamp((int)(v * 7.99f), 0, 7)]))
+            : string.Empty;
         if (HasLoopRegion && pos >= LoopRegionEnd) _audioHost.Seek(LoopRegionStart);
     }
 
@@ -1087,6 +1106,35 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
     private void SaveSettings() => NextJson.Save(_paths.ToolSettingsFile, _settings);
     private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
+
+    private static float[] ComputeWaveformPeaks(byte[] pcm, PcmSampleFormat format, int buckets)
+    {
+        int sampleSize = format == PcmSampleFormat.F32Le ? 4 : 2;
+        int totalSamples = pcm.Length / sampleSize;
+        if (totalSamples == 0 || buckets <= 0) return [];
+        int count = Math.Min(buckets, totalSamples);
+        var peaks = new float[count];
+        int step = Math.Max(1, totalSamples / count);
+        int stride = Math.Max(1, step / 16);
+
+        for (int b = 0; b < count; b++)
+        {
+            int start = b * step;
+            int end = b == count - 1 ? totalSamples : Math.Min(totalSamples, start + step);
+            float max = 0f;
+            for (int i = start; i < end; i += stride)
+            {
+                int off = i * sampleSize;
+                float amp = format == PcmSampleFormat.F32Le
+                    ? Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(pcm.AsSpan(off, 4)))
+                    : Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(off, 2)) / 32768f);
+                if (amp > max) max = amp;
+            }
+            peaks[b] = Math.Clamp(max, 0f, 1f);
+        }
+
+        return peaks;
+    }
 
     public void Dispose()
     {

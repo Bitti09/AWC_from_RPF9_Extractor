@@ -33,15 +33,9 @@ public sealed partial class RagePlugin
         AppPaths paths,
         Action<double, string>? onProgress = null,
         CancellationToken cancellationToken = default,
-        bool forceRebuild = false) =>
-        RadioIndexBuilder.LoadOrBuild(sourcePath, auxPath, paths, onProgress, cancellationToken, forceRebuild);
-
-    public Stream OpenTrackRawStream(string sourcePath, long baseOffset, long length)
-    {
-        var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        fs.Seek(Math.Max(0, baseOffset), SeekOrigin.Begin);
-        return fs;
-    }
+        bool forceRebuild = false,
+        Func<AppPaths, RadioIndexDocument>? loadExisting = null) =>
+        RadioIndexBuilder.LoadOrBuild(sourcePath, auxPath, paths, onProgress, cancellationToken, forceRebuild, loadExisting);
 
     public IReadOnlyList<PackSummary> InspectPacks(
         RadioIndexDocument index,
@@ -59,10 +53,11 @@ public sealed partial class RagePlugin
         string outputDirectory,
         IReadOnlySet<string>? selectedIds = null,
         Action<double, string>? onProgress = null,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        AppPaths? paths = null) =>
         Task.Run(() => AndroidPackExporter.ExportAll(
             sourcePath, index, scoreCache, outputDirectory,
-            AppPaths.Default, onProgress, cancellationToken, selectedIds), cancellationToken);
+            paths ?? AppPaths.Default, onProgress, cancellationToken, selectedIds), cancellationToken);
 
     public int ExtractMissingLogos(string sourceOrAuxPath, AppPaths paths, Action<string>? log = null) =>
         StationLogoCatalog.ExtractMissingLogos(sourceOrAuxPath, paths, progress: null);
@@ -177,37 +172,20 @@ public sealed partial class RagePlugin
 
     void IExportMetadataProvider.WriteSidecar(
         string audioPath,
+        IGameDataArchive archive,
         IAudioEntryHandle handle,
         IReadOnlyDictionary<string, string>? extraTags)
     {
-        if (handle.Source is null) return;
-        AwcFile? awc = null;
-        AwcBankFile? bank = null;
-        try
+        if (archive is not RageArchive rage || rage.TryGetContainer(handle) is not { } target)
         {
-            awc = new AwcFile(handle.Source, handle.BaseOffset, null);
-        }
-        catch
-        {
-            try { bank = new AwcBankFile(handle.Source, handle.BaseOffset, null); } catch { return; }
-        }
-
-        int streamIndex = 0;
-        var streams = awc?.Streams ?? bank!.Streams;
-        for (int i = 0; i < streams.Count; i++)
-        {
-            if (streams[i].Id == handle.Entry.Id)
-            {
-                streamIndex = i;
-                break;
-            }
+            return;
         }
 
         RageExportMetadata.WriteSidecar(
             audioPath + ".awc.json",
-            awc,
-            bank,
-            streamIndex,
+            target.Awc,
+            target.Bank,
+            target.Index,
             extraTags ?? new Dictionary<string, string>(),
             Path.GetFileName(audioPath));
     }
@@ -238,7 +216,22 @@ public sealed partial class RagePlugin
                     return $"Imported {n} OpenVI-CE name(s).";
                 case "credits" when !string.IsNullOrWhiteSpace(pickedPath):
                     var songs = CreditsMatcher.Parse(File.ReadAllText(pickedPath));
-                    return $"Parsed {songs.Count} song(s) from credits HTML.";
+                    if (!string.IsNullOrWhiteSpace(sourceArchivePath) && File.Exists(sourceArchivePath))
+                    {
+                        var creditScan = AwcScanner.ScanContainerCached(sourceArchivePath, null, cancellationToken, useCache: true);
+                        var wantedIds = creditScan.Items.SelectMany(i => i.Streams).Select(s => s.Id).ToHashSet();
+                        var matched = CreditsMatcher.Match(songs, wantedIds);
+                        var stationsFound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (sid, info) in matched)
+                        {
+                            store.Set(sid, info.Title, info.Artist, info.Station);
+                            if (!string.IsNullOrWhiteSpace(info.Station)) stationsFound.Add(info.Station);
+                        }
+                        if (matched.Count > 0) store.Save();
+                        if (stationsFound.Count > 0) NameStore.SaveStations(stationsFound);
+                        return $"Parsed {songs.Count} song(s); matched & saved {matched.Count} stream(s).";
+                    }
+                    return $"Parsed {songs.Count} song(s) from credits HTML (open archive first to match stream IDs).";
                 case "import_file" when !string.IsNullOrWhiteSpace(pickedPath):
                     var (imported, skipped) = store.ImportFile(pickedPath, []);
                     return $"Imported {imported} track name(s) ({skipped} skipped).";
@@ -246,8 +239,18 @@ public sealed partial class RagePlugin
                     var scan = AwcScanner.ScanContainerCached(sourceArchivePath, null, cancellationToken, useCache: true);
                     var wanted = scan.Items.SelectMany(i => i.Streams).Select(s => s.Id).ToHashSet();
                     var (names, stations) = GameConfigReader.ReadNames(sourceArchivePath, wanted);
+                    int savedNames = 0;
+                    foreach (var (sid, rawName) in names)
+                    {
+                        if (store.Get(sid) is null)
+                        {
+                            store.Set(sid, GameConfigReader.PrettySlug(rawName), string.Empty, string.Empty);
+                            savedNames++;
+                        }
+                    }
+                    if (savedNames > 0) store.Save();
                     if (stations.Count > 0) NameStore.SaveStations(stations);
-                    return $"Read {names.Count} name(s) and {stations.Count} station(s).";
+                    return $"Read {names.Count} name(s) ({savedNames} new saved) and {stations.Count} station(s).";
                 case "export_csv" when !string.IsNullOrWhiteSpace(pickedPath):
                     var lines = new List<string> { "stream_id,title,artist,station" };
                     foreach (var (key, rec) in store.Tracks.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))

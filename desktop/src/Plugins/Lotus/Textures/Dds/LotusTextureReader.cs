@@ -103,7 +103,7 @@ public static class LotusTextureReader
             var fNode = fCache.GetFileNode(node.FullPath)
                         ?? throw new FileNotFoundException($"F cache node not found: {node.FullPath}");
 
-            if (header.Raw.FCacheImageOffsets.Count > 0)
+            if (fCache.IsPostEnsmallening && header.Raw.FCacheImageOffsets.Count > 0)
             {
                 uint subOffset = header.Raw.FCacheImageOffsets[^1];
                 using var handle = File.OpenHandle(fCache.CachePath, FileMode.Open, FileAccess.Read, FileShare.Read);

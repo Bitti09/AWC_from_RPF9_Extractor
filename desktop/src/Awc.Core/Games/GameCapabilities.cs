@@ -103,7 +103,7 @@ public interface INameImportProvider
 public interface IExportMetadataProvider
 {
     string SidecarExtension { get; }
-    void WriteSidecar(string audioPath, IAudioEntryHandle handle, IReadOnlyDictionary<string, string>? extraTags = null);
+    void WriteSidecar(string audioPath, IGameDataArchive archive, IAudioEntryHandle handle, IReadOnlyDictionary<string, string>? extraTags = null);
 }
 
 /// <summary>Plugin capability feeding the base Radio engine and Radio app.</summary>
@@ -117,8 +117,8 @@ public interface IRadioContentProvider
         Storage.AppPaths paths,
         Action<double, string>? onProgress = null,
         CancellationToken cancellationToken = default,
-        bool forceRebuild = false);
-    Stream OpenTrackRawStream(string sourcePath, long baseOffset, long length);
+        bool forceRebuild = false,
+        Func<Storage.AppPaths, RadioIndexDocument>? loadExisting = null);
 }
 
 /// <summary>Describes one pack produced by <see cref="IPackExportProvider"/>.</summary>
@@ -147,7 +147,8 @@ public interface IPackExportProvider
         string outputDirectory,
         IReadOnlySet<string>? selectedIds = null,
         Action<double, string>? onProgress = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Storage.AppPaths? paths = null);
 }
 
 /// <summary>Plugin capability for the Interactive Score &amp; Branches tab.</summary>
