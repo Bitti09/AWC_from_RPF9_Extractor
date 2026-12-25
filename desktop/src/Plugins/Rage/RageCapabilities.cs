@@ -108,6 +108,17 @@ public sealed partial class RagePlugin
         return result;
     }
 
+    string IMissionFlowProvider.SilenceToken => MissionMixEngine.SilenceToken;
+
+    IReadOnlyList<BranchPreset> IMissionFlowProvider.BranchesForSubgroup(
+        string subgroup,
+        IReadOnlyList<ScorePiece> pieces,
+        MissionScanResult? cache) =>
+        MissionMixEngine.BranchesForSubgroup(subgroup, pieces, cache);
+
+    IReadOnlyList<BranchPreset> IMissionFlowProvider.SuggestBranches(IReadOnlyList<ScorePiece> pieces) =>
+        MissionMixEngine.SuggestBranches(pieces);
+
     void IMissionFlowProvider.ExportMarkdown(MissionScanResult result, string outputPath) =>
         MissionMixEngine.ExportMarkdown(result, outputPath);
 

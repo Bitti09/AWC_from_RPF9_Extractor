@@ -35,6 +35,7 @@ public partial class MainWindow : Window
             }
         };
         WaveformCanvas.PointerPressed += OnWaveformPointerPressed;
+        FlowGraphControl.NodeRightClicked += token => ViewModel.Mission.ToggleFlowGraphToken(token);
         Closed += (_, _) => ViewModel.Dispose();
     }
 

@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Awc.Tool.App.ViewModels"
+        xmlns:ctrl="using:Awc.Tool.App.Controls"
         xmlns:games="using:Awc.Core.Games"
         x:Class="Awc.Tool.App.MainWindow"
         x:DataType="vm:ToolMainViewModel"
@@ -340,15 +341,93 @@
               <Button Grid.Column="4" Content="{Binding Loc[mm_export_md]}" Click="OnExportMissionMarkdownClick" IsEnabled="{Binding Mission.HasScan}" Margin="0,0,10,0" />
               <CheckBox Grid.Column="5" Content="{Binding Loc[mm_only_matched]}" IsChecked="{Binding Mission.OnlyMatched}" VerticalAlignment="Center" />
             </Grid>
-            <DataGrid ItemsSource="{Binding Mission.FilteredMissions}" SelectedItem="{Binding Mission.SelectedMission}"
-                      IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
-              <DataGrid.Columns>
-                <DataGridTextColumn Header="Script / Mission" Binding="{Binding Name}" Width="1.5*" MinWidth="150" />
-                <DataGridTextColumn Header="Subgroup" Binding="{Binding ScoreSubgroup}" Width="1*" MinWidth="110" />
-                <DataGridTextColumn Header="Events" Binding="{Binding MatchedEvents.Count}" Width="Auto" MinWidth="65" />
-                <DataGridTextColumn Header="Format" Binding="{Binding Format}" Width="Auto" MinWidth="75" />
-              </DataGrid.Columns>
-            </DataGrid>
+
+            <Grid ColumnDefinitions="*,8,1.2*">
+              <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
+                <DataGrid ItemsSource="{Binding Mission.FilteredMissions}" SelectedItem="{Binding Mission.SelectedMission}"
+                          IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Script / Mission" Binding="{Binding Name}" Width="1.5*" MinWidth="150" />
+                    <DataGridTextColumn Header="Subgroup" Binding="{Binding ScoreSubgroup}" Width="1*" MinWidth="110" />
+                    <DataGridTextColumn Header="Events" Binding="{Binding MatchedEvents.Count}" Width="Auto" MinWidth="65" />
+                    <DataGridTextColumn Header="Format" Binding="{Binding Format}" Width="Auto" MinWidth="75" />
+                  </DataGrid.Columns>
+                </DataGrid>
+              </Border>
+
+              <GridSplitter Grid.Column="1" Width="6" VerticalAlignment="Stretch" ResizeDirection="Columns" Background="Transparent" />
+
+              <Grid Grid.Column="2" RowDefinitions="*,8,1.15*">
+                <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
+                  <TabControl>
+                    <TabItem Header="Flow Graph">
+                      <DockPanel Margin="0,6,0,0">
+                        <TextBlock DockPanel.Dock="Bottom"
+                                   Text="Right-click node: toggle in branch sequence · Drag: pan · Wheel: zoom"
+                                   FontSize="10.5" Foreground="{DynamicResource VcMutedBrush}" Margin="2,4,0,0" />
+                        <ctrl:MissionFlowGraphControl x:Name="FlowGraphControl"
+                                                      GraphData="{Binding Mission.FlowGraph}"
+                                                      HighlightVersion="{Binding Mission.FlowGraphHighlightVersion}" />
+                      </DockPanel>
+                    </TabItem>
+                    <TabItem Header="{Binding Mission.ScriptCallsHeader}">
+                      <DataGrid ItemsSource="{Binding Mission.SelectedMissionCalls}"
+                                IsReadOnly="True" AutoGenerateColumns="False"
+                                GridLinesVisibility="Horizontal" Margin="0,6,0,0">
+                        <DataGrid.Columns>
+                          <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="Auto" MinWidth="70" />
+                          <DataGridTextColumn Header="Offset" Binding="{Binding Offset}" Width="Auto" MinWidth="70" />
+                          <DataGridTextColumn Header="Hash" Binding="{Binding HashHex}" Width="Auto" MinWidth="95" />
+                          <DataGridTextColumn Header="Event Name" Binding="{Binding EventName}" Width="1.8*" MinWidth="160" />
+                        </DataGrid.Columns>
+                      </DataGrid>
+                    </TabItem>
+                  </TabControl>
+                </Border>
+
+                <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" ResizeDirection="Rows" Background="Transparent" />
+
+                <Border Grid.Row="2" Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10">
+                  <DockPanel>
+                    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
+                      <TextBlock Text="{Binding Loc[mm_branch_preset]}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                 FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding Mission.ActiveBranches}" SelectedItem="{Binding Mission.SelectedBranch}"
+                                HorizontalAlignment="Stretch" MinWidth="120">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate DataType="games:BranchPreset">
+                            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                      <Border Grid.Column="2" Background="{DynamicResource VcElevatedBrush}" CornerRadius="8" Padding="8,4" Margin="6,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Mission.BranchTotalDuration}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcSunBrush}" />
+                      </Border>
+                    </Grid>
+
+                    <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                      <Button Content="{Binding Loc[mm_btn_up]}" Command="{Binding Mission.MoveSequenceUpCommand}" Margin="0,0,6,4" />
+                      <Button Content="{Binding Loc[mm_btn_down]}" Command="{Binding Mission.MoveSequenceDownCommand}" Margin="0,0,6,4" />
+                      <Button Content="{Binding Loc[mm_btn_pause]}" Command="{Binding Mission.AddSilencePauseCommand}" Margin="0,0,6,4" />
+                      <Button Content="{Binding Loc[mm_btn_remove]}" Command="{Binding Mission.RemoveSequenceItemCommand}" Margin="0,0,0,4" />
+                    </WrapPanel>
+
+                    <Border Background="{DynamicResource VcElevatedBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                      <ListBox ItemsSource="{Binding Mission.BranchSequenceItems}" SelectedIndex="{Binding Mission.SelectedSequenceIndex}">
+                        <ListBox.ItemTemplate>
+                          <DataTemplate DataType="vm:BranchSequenceRow">
+                            <Grid ColumnDefinitions="20,*">
+                              <TextBlock Text="{Binding PlayingGlyph}" Foreground="{DynamicResource VcSunBrush}" FontWeight="Bold" VerticalAlignment="Center" />
+                              <TextBlock Grid.Column="1" Text="{Binding DisplayText}" FontFamily="Consolas,Monospace" FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                          </DataTemplate>
+                        </ListBox.ItemTemplate>
+                      </ListBox>
+                    </Border>
+                  </DockPanel>
+                </Border>
+              </Grid>
+            </Grid>
           </DockPanel>
         </Border>
       </TabItem>

@@ -160,9 +160,12 @@ public interface IInteractiveScoreProvider
 /// <summary>Plugin capability for the Mission Mixes &amp; Branch Builder tab.</summary>
 public interface IMissionFlowProvider
 {
+    string SilenceToken => "_SILENCE_";
     MissionScanResult? LoadCached(Storage.AppPaths paths);
     MissionScanResult ScanScripts(string scriptsDir, string? namesPath, ScoreCacheDocument scoreCache, Storage.AppPaths paths, Action<double, string>? onProgress = null, CancellationToken cancellationToken = default);
     void ExportMarkdown(MissionScanResult result, string outputPath);
+    IReadOnlyList<BranchPreset> BranchesForSubgroup(string subgroup, IReadOnlyList<ScorePiece> pieces, MissionScanResult? cache) => [];
+    IReadOnlyList<BranchPreset> SuggestBranches(IReadOnlyList<ScorePiece> pieces) => [];
 }
 
 /// <summary>Plugin capability exposing typed settings fields to the neutral Settings dialog.</summary>
