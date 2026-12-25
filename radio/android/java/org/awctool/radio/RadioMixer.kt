@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
-import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
  * On-device live-radio mixer: every scheduled item (song, DJ voice line, looping bed) is decoded
@@ -322,7 +322,7 @@ internal class RadioMixer(
             val peak = max(abs(l), abs(r))
             if (peak > LIMIT) {
                 val excess = (peak - LIMIT) / HEADROOM
-                val limited = LIMIT + HEADROOM * tan(excess).toFloat()
+                val limited = LIMIT + HEADROOM * tanh(excess.toDouble()).toFloat()
                 val scale = limited / peak
                 out[li] = l * scale
                 out[li + 1] = r * scale

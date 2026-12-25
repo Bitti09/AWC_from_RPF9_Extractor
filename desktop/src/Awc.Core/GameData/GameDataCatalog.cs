@@ -1085,12 +1085,16 @@ public static class GameDataCatalog
 
         // Proximity bank resolver matching awc_gamedata._Banks
         var byId = new Dictionary<uint, List<(AwcItem Item, AwcStreamInfo Stream)>>();
+        // Full lookup including cue-bearing items (e.g. continuous club DJ sets with chapter cues).
+        var byIdWithCues = new Dictionary<uint, List<(AwcItem Item, AwcStreamInfo Stream)>>();
         foreach (var it in items)
         {
-            if (it.Cues is { Count: > 0 }) continue;
             foreach (var s in it.Streams)
             {
                 uint m = s.Id & AwcConstants.StreamIdMask;
+                if (!byIdWithCues.TryGetValue(m, out var allList)) byIdWithCues[m] = allList = [];
+                allList.Add((it, s));
+                if (it.Cues is { Count: > 0 }) continue;
                 if (!byId.TryGetValue(m, out var list)) byId[m] = list = [];
                 list.Add((it, s));
             }
@@ -1369,13 +1373,26 @@ public static class GameDataCatalog
             {
                 var set = new RadioTrackEntry { Title = "DJ set", Artist = dj, Station = name, Category = RadioCategory.DjSet, PoolCategory = "set", IsDjSet = true };
                 var parts = new List<RadioTrackEntry>();
+                var chapters = new List<MixChapter>();
+                double partStartSec = 0.0;
                 foreach (var layers in tracks)
                 {
                     var ids = layers.Select(w => w.Stream & AwcConstants.StreamIdMask).ToList();
                     uint main = ids.FirstOrDefault(ClubMainLayers.Contains, ids[0]);
-                    if (!byId.TryGetValue(main, out var cand) || cand.Count == 0) { parts.Clear(); break; }
+                    if (!byIdWithCues.TryGetValue(main, out var cand) || cand.Count == 0) { parts.Clear(); chapters.Clear(); break; }
                     var (it, s) = cand[0];
                     var part = MakeTrack(it, s, name, string.Empty, string.Empty, RadioCategory.DjSet, "set");
+                    if (it.Cues is { Count: > 0 })
+                    {
+                        foreach (var cue in it.Cues)
+                        {
+                            if (cue.Length < 2) continue;
+                            double sec = cue[0].ValueKind == System.Text.Json.JsonValueKind.Number ? cue[0].GetDouble() : 0.0;
+                            int trackId = cue[1].ValueKind == System.Text.Json.JsonValueKind.Number ? cue[1].GetInt32() : 0;
+                            chapters.Add(new MixChapter(Math.Round(partStartSec + sec, 2), $"Track {trackId}", dj));
+                        }
+                    }
+                    partStartSec += part.DurationSeconds;
                     if (parts.Count == 0)
                     {
                         set.BaseOffset = part.BaseOffset;
@@ -1389,6 +1406,7 @@ public static class GameDataCatalog
                     parts.Add(part);
                 }
                 if (parts.Count != tracks.Count || parts.Count == 0) continue;
+                if (chapters.Count > 0) set.Chapters = chapters;
                 if (parts.Count > 1)
                 {
                     set.DurationSeconds = Math.Round(parts.Sum(p => p.DurationSeconds), 2);
