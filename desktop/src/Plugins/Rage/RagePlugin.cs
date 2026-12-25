@@ -1,9 +1,10 @@
+using Awc.Audio;
 using Awc.Core.Games;
 
 namespace Awc.Plugin.Rage;
 
 /// <summary>Build-time plugin for the RAGE ADAT audio containers (GTA V / GTA VI archives).</summary>
-public sealed class RagePlugin : IGamePlugin
+public sealed class RagePlugin : IGamePlugin, IGameAudioPlugin
 {
     public const string Id = "rage";
 
@@ -41,4 +42,7 @@ public sealed class RagePlugin : IGamePlugin
     }
 
     public IGameDataArchive Open(string path) => new RageArchive(path);
+
+    public IAwcOpusPacketSource? OpenOpusPackets(IGameDataArchive archive, IAudioEntryHandle handle, bool applyHeadroom = true) =>
+        archive is RageArchive rage ? rage.OpenOpusPackets(handle, applyHeadroom) : null;
 }

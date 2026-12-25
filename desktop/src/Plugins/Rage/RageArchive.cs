@@ -1,4 +1,6 @@
+using Awc.Audio;
 using Awc.Core.Games;
+using Awc.Plugin.Rage.Audio;
 using Awc.Plugin.Rage.Containers;
 
 namespace Awc.Plugin.Rage;
@@ -91,6 +93,16 @@ public sealed class RageArchive : IGameDataArchive
         return rage.OpenData();
     }
 
+    internal IAwcOpusPacketSource? OpenOpusPackets(IAudioEntryHandle handle, bool applyHeadroom = true)
+    {
+        if (handle is not RageEntryHandle rage || rage.Entry.Codec != AudioCodec.Opus)
+        {
+            return null;
+        }
+
+        return rage.OpenOpusPackets(applyHeadroom);
+    }
+
     public IReadOnlyList<AudioInfoRow> GetInfoRows(IAudioEntryHandle handle)
     {
         if (handle.Entry is not AwcStream stream)
@@ -140,6 +152,24 @@ public sealed class RageArchive : IGameDataArchive
 
             var awc = container.Awc!;
             return new BoundedReadStream(Source, awc.BaseOffset + awc.DataOffset, awc.DataSize);
+        }
+
+        public IAwcOpusPacketSource OpenOpusPackets(bool applyHeadroom)
+        {
+            if (container.Bank is { } bank)
+            {
+                var (offset, size) = bank.Data[index];
+                return new RawBankOpusPacketSource(
+                    Source,
+                    BaseOffset + offset,
+                    size,
+                    entry.Channels,
+                    entry.Headroom,
+                    applyHeadroom,
+                    entry.HeaderSamples > 0 ? entry.HeaderSamples : null);
+            }
+
+            return new MusicOpusPacketSource(container.Awc!, index, applyHeadroom);
         }
     }
 

@@ -16,6 +16,7 @@ public sealed class OggOpusWriter : IDisposable
     private readonly int _sampleRate;
     private readonly short _outputGain;
     private readonly IReadOnlyDictionary<string, string>? _tags;
+    private readonly string _vendor;
     private readonly List<byte[]> _pending = new(40);
 
     private uint _sequence;
@@ -40,8 +41,9 @@ public sealed class OggOpusWriter : IDisposable
         int sampleRate = AwcConstants.OpusSampleRate,
         IReadOnlyDictionary<string, string>? tags = null,
         short outputGain = 0,
-        int preSkip = AwcConstants.OpusPreSkip)
-        : this(File.Create(path), serial, sampleRate, tags, outputGain, leaveOpen: false, preSkip)
+        int preSkip = AwcConstants.OpusPreSkip,
+        string vendor = "AWCTool")
+        : this(File.Create(path), serial, sampleRate, tags, outputGain, leaveOpen: false, preSkip, vendor)
     {
     }
 
@@ -52,7 +54,8 @@ public sealed class OggOpusWriter : IDisposable
         IReadOnlyDictionary<string, string>? tags = null,
         short outputGain = 0,
         bool leaveOpen = false,
-        int preSkip = AwcConstants.OpusPreSkip)
+        int preSkip = AwcConstants.OpusPreSkip,
+        string vendor = "AWCTool")
     {
         _output = output;
         _leaveOpen = leaveOpen;
@@ -61,6 +64,7 @@ public sealed class OggOpusWriter : IDisposable
         _outputGain = outputGain;
         _tags = tags;
         _preSkip = Math.Max(0, preSkip);
+        _vendor = string.IsNullOrEmpty(vendor) ? "AWCTool" : vendor;
     }
 
     private readonly int _preSkip;
@@ -193,10 +197,11 @@ public sealed class OggOpusWriter : IDisposable
             }
         }
 
+        byte[] vendorBytes = Encoding.UTF8.GetBytes(_vendor);
         using var ms = new MemoryStream(64);
         ms.Write("OpusTags"u8);
-        WriteUInt32LE(ms, 7);
-        ms.Write("AWCTool"u8);
+        WriteUInt32LE(ms, (uint)vendorBytes.Length);
+        ms.Write(vendorBytes);
         WriteUInt32LE(ms, (uint)tagEntries.Count);
         foreach (var entry in tagEntries)
         {
