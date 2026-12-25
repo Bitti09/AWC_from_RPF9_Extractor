@@ -233,4 +233,70 @@ public sealed class LotusPluginTests
         Assert.Equal(3, src.ReadPacket(1, buf));
         Assert.Equal([0xFC, 0x03, 0x04], buf[..3]);
     }
+
+    [Fact]
+    public void LotusArchive_MarksOodleBlockedHeaderAndCompanionAsNeedsOodle()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"lotus_oodle_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            // Post-ensmallening 8-byte header + Oodle 0x8C magic payload
+            static byte[] MakeOodleBlock(int decompLen)
+            {
+                byte[] payload = [0x8C, 0x06, 0x01, 0x02, 0x03];
+                var block = new byte[8 + payload.Length];
+                BinaryPrimitives.WriteUInt32BigEndian(block.AsSpan(0, 4), 0x80000000u | ((uint)payload.Length << 2));
+                BinaryPrimitives.WriteUInt32BigEndian(block.AsSpan(4, 4), ((uint)decompLen << 5) | 0x1u);
+                payload.CopyTo(block, 8);
+                return block;
+            }
+
+            static void WritePair(string dir, char prefix, byte[] cacheBytes, int decompLen, string nodeName)
+            {
+                File.WriteAllBytes(Path.Combine(dir, $"{prefix}.Oodle.cache"), cacheBytes);
+                using var ms = new MemoryStream();
+                ms.Write(new byte[8]);
+                ms.Write(BuildTocEntry(-1, 100, 0, 0, 0, "Lotus"));
+                ms.Write(BuildTocEntry(0, 100, cacheBytes.Length, decompLen, 1, nodeName));
+                File.WriteAllBytes(Path.Combine(dir, $"{prefix}.Oodle.toc"), ms.ToArray());
+            }
+
+            // Case 1: header itself is Oodle-compressed
+            byte[] hOodle = MakeOodleBlock(128);
+            WritePair(tmp, 'H', hOodle, 128, "blocked_hdr.wav");
+
+            using var archive1 = new LotusArchive(tmp);
+            var h1 = archive1.EnumerateAudio().ToList();
+            Assert.Single(h1);
+            Assert.True(h1[0].Entry.RequiresOodle);
+            Assert.Equal(Awc.Audio.AwcCodecSupport.NeedsOodle, Awc.Audio.AwcCodecs.Support(h1[0].Entry));
+            Assert.Contains(archive1.GetInfoRows(h1[0]), r => r.Value.Contains("Oodle", StringComparison.OrdinalIgnoreCase));
+
+            // Case 2: uncompressed header, Oodle-compressed F companion payload
+            string tmp2 = Path.Combine(Path.GetTempPath(), $"lotus_oodle2_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmp2);
+            try
+            {
+                byte[] plainHdr = BuildRawAudioHeader(0x8B, 0x01, 48000, 16, 2, 192000, 4, 0, 1024);
+                WritePair(tmp2, 'H', plainHdr, plainHdr.Length, "blocked_f.wav");
+                byte[] fOodle = MakeOodleBlock(1024);
+                WritePair(tmp2, 'F', fOodle, 1024, "blocked_f.wav");
+
+                using var archive2 = new LotusArchive(tmp2);
+                var h2 = archive2.EnumerateAudio().ToList();
+                Assert.Single(h2);
+                Assert.True(h2[0].Entry.RequiresOodle);
+                Assert.Equal(Awc.Audio.AwcCodecSupport.NeedsOodle, Awc.Audio.AwcCodecs.Support(h2[0].Entry));
+            }
+            finally
+            {
+                if (Directory.Exists(tmp2)) Directory.Delete(tmp2, recursive: true);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, recursive: true);
+        }
+    }
 }

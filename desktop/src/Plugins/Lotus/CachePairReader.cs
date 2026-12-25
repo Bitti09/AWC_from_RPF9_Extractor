@@ -50,6 +50,29 @@ public sealed class CachePairReader : IDisposable
     public LotusTocNode? GetDirectoryNode(string path) => _toc.GetDirectoryNode(path);
     public LotusTocNode? GetFileNode(string path) => _toc.GetFileNode(path);
 
+    public bool RequiresOodle(LotusTocNode fileNode)
+    {
+        if (!IsPostEnsmallening || fileNode.CompressedLength == fileNode.Length || OodleNative.IsAvailable)
+        {
+            return false;
+        }
+
+        if (!File.Exists(CachePath) || fileNode.CacheOffset < 0)
+        {
+            return false;
+        }
+
+        var handle = EnsureHandle();
+        Span<byte> peek = stackalloc byte[9];
+        int read = RandomAccess.Read(handle, peek, fileNode.CacheOffset);
+        if (read >= 9 && PostEnsmalleningDecompressor.IsPostEnsmalleningHeader(peek[..8]))
+        {
+            return peek[8] == 0x8C;
+        }
+
+        return read >= 1 && peek[0] == 0x8C;
+    }
+
     public byte[] GetRawData(LotusTocNode fileNode)
     {
         var handle = EnsureHandle();

@@ -34,7 +34,8 @@ public static class AwcCodecs
         _ => AwcCodecSupport.Unsupported,
     };
 
-    public static AwcCodecSupport Support(IAudioEntry entry, string? ffmpeg = null) => Support(entry.Codec, ffmpeg);
+    public static AwcCodecSupport Support(IAudioEntry entry, string? ffmpeg = null) =>
+        entry.RequiresOodle ? AwcCodecSupport.NeedsOodle : Support(entry.Codec, ffmpeg);
 
     /// <summary>The sample encoding behind a raw PCM codec, or null for non-PCM codecs.</summary>
     public static PcmSampleFormat? PcmFormat(AudioCodec codec) => codec switch

@@ -1,6 +1,7 @@
 using Awc.Audio;
 using Awc.Core.Games;
 using Awc.Plugin.Lotus.Audio;
+using Awc.Plugin.Lotus.Compression;
 using Awc.Plugin.Lotus.Package;
 using Awc.Plugin.Lotus.Toc;
 
@@ -43,26 +44,50 @@ public sealed class LotusArchive : IGameDataArchive
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!file.Name.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) continue;
 
-                LotusAudioHeader? header;
+                IAudioEntryHandle? result = null;
                 try
                 {
-                    byte[] headerBytes = pkg.H.DecompressData(file);
-                    var raw = LotusRawAudioHeader.Parse(headerBytes);
-                    if (!LotusRawAudioHeader.IsSupportedAudioKind(raw.FileType)) continue;
-                    header = new LotusAudioHeader(file.FullPath, raw);
+                    if (pkg.H.RequiresOodle(file))
+                    {
+                        result = new LotusUnavailableHandle(pkg, file, new LotusUnavailableEntry(file.FullPath));
+                    }
+                    else
+                    {
+                        byte[] headerBytes = pkg.H.DecompressData(file);
+                        var raw = LotusRawAudioHeader.Parse(headerBytes);
+                        if (LotusRawAudioHeader.IsSupportedAudioKind(raw.FileType))
+                        {
+                            var header = new LotusAudioHeader(file.FullPath, raw)
+                            {
+                                RequiresOodle = CompanionRequiresOodle(pkg, file.FullPath),
+                            };
+                            result = new LotusEntryHandle(pkg, file, header);
+                        }
+                    }
+                }
+                catch (OodleUnavailableException)
+                {
+                    result = new LotusUnavailableHandle(pkg, file, new LotusUnavailableEntry(file.FullPath));
                 }
                 catch
                 {
-                    continue;
+                    result = null;
                 }
 
-                yield return new LotusEntryHandle(pkg, file, header);
+                if (result is not null)
+                {
+                    yield return result;
+                }
             }
         }
     }
 
     public Stream OpenAudio(IAudioEntryHandle handle)
     {
+        if (handle is LotusUnavailableHandle)
+        {
+            throw new OodleUnavailableException("Oodle library required to decompress this entry.");
+        }
         if (handle is not LotusEntryHandle lotus)
         {
             throw new ArgumentException("Handle was not produced by this Lotus archive.", nameof(handle));
@@ -89,10 +114,19 @@ public sealed class LotusArchive : IGameDataArchive
 
     public IReadOnlyList<AudioInfoRow> GetInfoRows(IAudioEntryHandle handle)
     {
+        if (handle is LotusUnavailableHandle unavail)
+        {
+            return
+            [
+                new("Lotus", "Package", unavail.Package.Name),
+                new("Lotus", "Node path", unavail.FileNode.FullPath),
+                new("Lotus", "Status", "Oodle library required (configure path in Settings)"),
+            ];
+        }
         if (handle is not LotusEntryHandle lotus) return [];
         var raw = lotus.Header.Raw;
-        return
-        [
+        var rows = new List<AudioInfoRow>
+        {
             new("Lotus", "Package", lotus.Package.Name),
             new("Lotus", "Node path", lotus.FileNode.FullPath),
             new("Lotus", "Hash", Convert.ToHexString(raw.Hash)),
@@ -103,7 +137,24 @@ public sealed class LotusArchive : IGameDataArchive
             new("Lotus", "Payload bytes", raw.Size.ToString("N0")),
             new("Lotus", "Merged files", raw.MergedFileCount.ToString()),
             new("Lotus", "Compression", lotus.Package.IsPostEnsmallening ? "Post-ensmallening" : "Pre-ensmallening"),
-        ];
+        };
+        if (lotus.Header.RequiresOodle)
+        {
+            rows.Add(new("Lotus", "Status", "Oodle library required (configure path in Settings)"));
+        }
+        return rows;
+    }
+
+    private static bool CompanionRequiresOodle(LotusPackage package, string fullPath)
+    {
+        if (OodleNative.IsAvailable) return false;
+        var fNode = FindCompanionNode(package.F, fullPath);
+        if (package.F is not null && fNode is not null && package.F.RequiresOodle(fNode))
+        {
+            return true;
+        }
+        var bNode = FindCompanionNode(package.B, fullPath);
+        return package.B is not null && bNode is not null && package.B.RequiresOodle(bNode);
     }
 
     /// <summary>
@@ -175,6 +226,17 @@ public sealed class LotusArchive : IGameDataArchive
         public LotusAudioHeader Header { get; } = header;
 
         public IAudioEntry Entry => Header;
+        public int Channel => 0;
+        public string Source => Package.H?.TocPath ?? Package.Name;
+        public long BaseOffset => FileNode.CacheOffset;
+        public string Kind => "cache";
+    }
+
+    private sealed class LotusUnavailableHandle(LotusPackage package, LotusTocNode fileNode, LotusUnavailableEntry entry) : IAudioEntryHandle
+    {
+        public LotusPackage Package { get; } = package;
+        public LotusTocNode FileNode { get; } = fileNode;
+        public IAudioEntry Entry => entry;
         public int Channel => 0;
         public string Source => Package.H?.TocPath ?? Package.Name;
         public long BaseOffset => FileNode.CacheOffset;

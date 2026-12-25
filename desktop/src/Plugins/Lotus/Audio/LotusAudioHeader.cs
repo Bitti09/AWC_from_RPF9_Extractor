@@ -167,6 +167,7 @@ public sealed class LotusAudioHeader : IAudioEntry
         : 0.0;
     public IReadOnlyList<AudioRawChunk> RawChunks => [];
     public AudioLoopInfo Loop => default;
+    public bool RequiresOodle { get; set; }
     public AudioStreamFormat StreamFormat => new(
         Raw.BitsPerSample,
         Raw.BlockAlign,
@@ -186,4 +187,30 @@ public sealed class LotusAudioHeader : IAudioEntry
 
     public static LotusAudioHeader Parse(string nodePath, ReadOnlySpan<byte> headerBytes) =>
         new(nodePath, LotusRawAudioHeader.Parse(headerBytes));
+}
+
+/// <summary>Placeholder entry emitted when a header node requires an unavailable Oodle library.</summary>
+public sealed class LotusUnavailableEntry : IAudioEntry
+{
+    public string Name { get; }
+    public string GroupPath { get; }
+    public uint Id => 0;
+    public AudioCodec Codec => AudioCodec.Unknown;
+    public string CodecName => "Oodle";
+    public int SampleRate => 0;
+    public int Channels => 0;
+    public uint HeaderSamples => 0;
+    public short Headroom => 0;
+    public uint? Peak => null;
+    public double EstimatedSeconds => 0.0;
+    public IReadOnlyList<AudioRawChunk> RawChunks => [];
+    public AudioLoopInfo Loop => default;
+    public bool RequiresOodle => true;
+
+    public LotusUnavailableEntry(string nodePath)
+    {
+        Name = nodePath;
+        int lastSlash = nodePath.LastIndexOf('/');
+        GroupPath = lastSlash > 0 ? nodePath[..lastSlash].TrimStart('/') : string.Empty;
+    }
 }

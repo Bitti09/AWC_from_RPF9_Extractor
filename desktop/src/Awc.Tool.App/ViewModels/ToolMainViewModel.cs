@@ -857,6 +857,10 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
     private string ExportSingle(StreamRowItem item, string folder, string stem, ExportFormat fmt, Dictionary<string, string> tags, CancellationToken ct)
     {
+        if (item.Support == AwcCodecSupport.NeedsOodle)
+        {
+            return string.Empty;
+        }
         var entry = item.Handle.Entry;
         if (entry.Codec == AudioCodec.Opus && item.Plugin is IGameAudioPlugin audioPlugin)
         {

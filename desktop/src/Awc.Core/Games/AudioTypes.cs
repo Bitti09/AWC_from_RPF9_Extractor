@@ -95,6 +95,9 @@ public interface IAudioEntry
 
     /// <summary>Optional layout metadata required for wrapping PCM/MS-ADPCM/xWMA payloads.</summary>
     AudioStreamFormat StreamFormat => default;
+
+    /// <summary>True when decompressing this entry requires a user-provided Oodle library that is not loaded.</summary>
+    bool RequiresOodle => false;
 }
 
 /// <summary>
