@@ -8,5 +8,6 @@
     <ProjectReference Include="..\..\Awc.Core\Awc.Core.csproj" />
     <ProjectReference Include="..\..\Awc.Audio\Awc.Audio.csproj" />
     <PackageReference Include="K4os.Compression.LZ4" />
+    <PackageReference Include="BCnEncoder.Net" />
   </ItemGroup>
 </Project>

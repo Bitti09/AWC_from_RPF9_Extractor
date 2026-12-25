@@ -291,6 +291,38 @@ public sealed partial class MissionFlowViewModel : ObservableObject
         SyncFlowGraphSelection();
     }
 
+    public IReadOnlyList<BranchSegment> BuildSequenceParts() =>
+        BranchSequenceItems.Select(r => new BranchSegment(r.Token, r.Label)).ToList();
+
+    public ScorePiece? BuildBranchScorePiece()
+    {
+        var parts = new List<ScorePart>();
+        foreach (var row in BranchSequenceItems)
+        {
+            if (row.Token == SilenceToken)
+            {
+                parts.Add(new ScorePart { Name = "Silence", DurationSeconds = 2.0 });
+                continue;
+            }
+
+            var piece = FindPieceByToken(row.Token);
+            if (piece is null) continue;
+            parts.AddRange(piece.Parts);
+        }
+
+        if (parts.Count == 0) return null;
+        return new ScorePiece
+        {
+            Title = SelectedBranch?.Label ?? SelectedMission?.Name ?? "Branch Mix",
+            Subgroup = SelectedMission?.ScoreSubgroup ?? string.Empty,
+            Parts = parts,
+            PartCount = parts.Count,
+            DurationSeconds = parts.Sum(p => p.DurationSeconds),
+        };
+    }
+
+    public sealed record BranchSegment(string Token, string Label);
+
     private void RebuildFlowGraph()
     {
         var branches = ActiveBranches

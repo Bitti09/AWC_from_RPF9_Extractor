@@ -298,6 +298,63 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(folder)) ViewModel.Mission.ScriptsFolder = folder;
     }
 
+    private async void OnPlayBranchClick(object? sender, RoutedEventArgs e)
+    {
+        var piece = ViewModel.Mission.BuildBranchScorePiece();
+        if (piece is null)
+        {
+            ViewModel.StatusText = "Branch sequence has no playable parts.";
+            return;
+        }
+
+        string archive = ViewModel.Score.ArchivePath;
+        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
+        {
+            ViewModel.StatusText = $"Archive ({ViewModel.PrimarySourceLabel}) not found.";
+            return;
+        }
+
+        var window = new ScoreLiveWindow(piece, archive, ViewModel.Score.FlatHeadroom, sequentialParts: true, scoreAudio: ViewModel.Score.AudioProvider);
+        await window.ShowDialog(this);
+    }
+
+    private async void OnExportBranchMixClick(object? sender, RoutedEventArgs e)
+    {
+        var piece = ViewModel.Mission.BuildBranchScorePiece();
+        if (piece is null || ViewModel.Score.AudioProvider is not { } scoreAudio)
+        {
+            ViewModel.StatusText = "Branch sequence has no exportable parts.";
+            return;
+        }
+
+        string archive = ViewModel.Score.ArchivePath;
+        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
+        {
+            ViewModel.StatusText = $"Archive ({ViewModel.PrimarySourceLabel}) not found.";
+            return;
+        }
+
+        string suggested = ExportHelpers.SafeFileName(piece.Title, "branch_mix") + ".wav";
+        string? dst = await StorageDialogService.PickSaveFileAsync(this, "Export branch mix WAV", suggested, "wav", ("WAV audio", ["*.wav"]));
+        if (string.IsNullOrEmpty(dst)) return;
+
+        ViewModel.StatusText = $"Rendering branch mix to {Path.GetFileName(dst)}…";
+        try
+        {
+            await Task.Run(() =>
+            {
+                var auto = scoreAudio.LoadAutomation(archive);
+                using var provider = scoreAudio.CreateTimelineProvider(archive, piece, ViewModel.Score.FlatHeadroom, auto);
+                WavWriter.WriteFloat32(provider, dst);
+            });
+            ViewModel.StatusText = $"Exported branch mix: {Path.GetFileName(dst)}.";
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusText = $"Branch mix export failed: {ex.Message}";
+        }
+    }
+
     private async void OnExportMissionMarkdownClick(object? sender, RoutedEventArgs e)
     {
         string? path = await StorageDialogService.PickSaveFileAsync(this, "Export mission report", "mission_mixes.md", "md", ("Markdown", ["*.md"]));

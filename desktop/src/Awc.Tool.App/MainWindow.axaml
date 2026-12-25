@@ -406,6 +406,8 @@
                     </Grid>
 
                     <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                      <Button Classes="accent" Content="{Binding Loc[score_btn_play_branch]}" Click="OnPlayBranchClick" Margin="0,0,6,4" />
+                      <Button Content="{Binding Loc[mm_btn_export_mix]}" Click="OnExportBranchMixClick" Margin="0,0,10,4" />
                       <Button Content="{Binding Loc[mm_btn_up]}" Command="{Binding Mission.MoveSequenceUpCommand}" Margin="0,0,6,4" />
                       <Button Content="{Binding Loc[mm_btn_down]}" Command="{Binding Mission.MoveSequenceDownCommand}" Margin="0,0,6,4" />
                       <Button Content="{Binding Loc[mm_btn_pause]}" Command="{Binding Mission.AddSilencePauseCommand}" Margin="0,0,6,4" />
