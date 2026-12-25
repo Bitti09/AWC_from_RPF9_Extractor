@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using SoundFlow.Interfaces;
 
 namespace Awc.Audio;
@@ -74,7 +73,7 @@ public static class WavWriter
         short bitsPerSample = WriteFloat32 ? (short)32 : (short)16;
         short formatTag = WriteFloat32 ? (short)3 : (short)1;
         short blockAlign = (short)(channels * (bitsPerSample / 8));
-        int headerSize = WriteFloat32 ? 46 : 44;
+        int headerSize = WavFormat.HeaderSize(formatTag);
 
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
         Span<byte> header = stackalloc byte[headerSize];
@@ -135,95 +134,11 @@ public static class WavWriter
             fs.Write(id3Chunk);
         }
 
-        WriteWavHeader(header, formatTag, channels, sampleRate, bitsPerSample, blockAlign, dataBytes,
+        WavFormat.WriteHeader(header, formatTag, channels, sampleRate, bitsPerSample, blockAlign, dataBytes,
             (uint)extraBytes);
         fs.Seek(0, SeekOrigin.Begin);
         fs.Write(header[..headerSize]);
 
         return totalSamples / (2.0 * sampleRate);
-    }
-
-    /// <summary>RIFF LIST/INFO chunk with the export tags (FFmpeg's WAV muxer writes the same one).</summary>
-    private static byte[]? BuildInfoChunk(IReadOnlyDictionary<string, string>? tags)
-    {
-        if (tags is null) return null;
-        var infos = new List<(string FourCC, string Value)>();
-        foreach (var (key, value) in tags)
-        {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            string fourcc = key.ToUpperInvariant() switch
-            {
-                "TITLE" => "INAM",
-                "ARTIST" => "IART",
-                "ALBUM" => "IPRD",
-                "TRACKNUMBER" => "ITRK",
-                "COMMENT" => "ICMT",
-                "GENRE" => "IGNR",
-                "DATE" or "YEAR" => "ICRD",
-                _ => string.Empty,
-            };
-            if (fourcc.Length == 4) infos.Add((fourcc, value));
-        }
-        if (infos.Count == 0) return null;
-
-        // "LIST" (4) + size (4) + "INFO" (4) + per entry: fourcc (4) + len (4) + text + NUL + pad
-        int size = 12;
-        foreach (var (_, value) in infos)
-        {
-            int len = System.Text.Encoding.UTF8.GetByteCount(value) + 1;
-            size += 8 + len + (len & 1);
-        }
-
-        byte[] buf = new byte[size];
-        System.Text.Encoding.ASCII.GetBytes("LIST").CopyTo(buf, 0);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), (uint)(size - 8));
-        System.Text.Encoding.ASCII.GetBytes("INFO").CopyTo(buf, 8);
-        int pos = 12;
-        foreach (var (fourcc, value) in infos)
-        {
-            System.Text.Encoding.ASCII.GetBytes(fourcc).CopyTo(buf, pos);
-            int len = System.Text.Encoding.UTF8.GetByteCount(value) + 1;
-            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(pos + 4), (uint)len);
-            pos += 8;
-            pos += System.Text.Encoding.UTF8.GetBytes(value, buf.AsSpan(pos));
-            buf[pos++] = 0; // NUL terminator
-            if ((len & 1) != 0) buf[pos++] = 0; // pad to even
-        }
-        return buf;
-    }
-
-    private static void WriteWavHeader(
-        Span<byte> hdr,
-        short formatTag,
-        short channels,
-        int sampleRate,
-        short bitsPerSample,
-        short blockAlign,
-        uint dataBytes,
-        uint extraBytes = 0)
-    {
-        bool isFloat = formatTag == 3;
-        "RIFF"u8.CopyTo(hdr[0..4]);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], (uint)((isFloat ? 38 : 36) + dataBytes + extraBytes));
-        "WAVE"u8.CopyTo(hdr[8..12]);
-        "fmt "u8.CopyTo(hdr[12..16]);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr[16..20], isFloat ? 18u : 16u);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[20..22], formatTag);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[22..24], channels);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr[24..28], sampleRate);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr[28..32], sampleRate * blockAlign);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[32..34], blockAlign);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[34..36], bitsPerSample);
-        if (isFloat)
-        {
-            BinaryPrimitives.WriteInt16LittleEndian(hdr[36..38], 0); // cbSize (float minimum extensible)
-            "data"u8.CopyTo(hdr[38..42]);
-            BinaryPrimitives.WriteUInt32LittleEndian(hdr[42..46], dataBytes);
-        }
-        else
-        {
-            "data"u8.CopyTo(hdr[36..40]);
-            BinaryPrimitives.WriteUInt32LittleEndian(hdr[40..44], dataBytes);
-        }
     }
 }

@@ -6,6 +6,7 @@ using SoundFlow.Enums;
 using SoundFlow.Interfaces;
 using SoundFlow.Metadata.Models;
 using Xunit;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tests;
 
@@ -14,12 +15,12 @@ public sealed class AudioEngineTests
     [Fact]
     public void ScoreLiveMixer_KeepsASectionWithoutAFollow()
     {
-        var piece = new Awc.Core.Score.ScorePiece
+        var piece = new Awc.Plugin.Rage.Score.ScorePiece
         {
             Parts =
             [
-                new Awc.Core.Score.ScorePart { Name = "A", DurationSeconds = 18, Bpm = 120, FollowIndex = 0 },
-                new Awc.Core.Score.ScorePart { Name = "B", DurationSeconds = 18, Bpm = 120, FollowIndex = -1 },
+                new Awc.Plugin.Rage.Score.ScorePart { Name = "A", DurationSeconds = 18, Bpm = 120, FollowIndex = 0 },
+                new Awc.Plugin.Rage.Score.ScorePart { Name = "B", DurationSeconds = 18, Bpm = 120, FollowIndex = -1 },
             ],
         };
         using var mixer = new ScoreLiveMixer("unused.rpf", piece, outputChannels: 2);
@@ -33,9 +34,9 @@ public sealed class AudioEngineTests
     [InlineData(8)]
     public void ScoreLiveMixer_ReadsTheConfiguredChannelCount(int channels)
     {
-        var piece = new Awc.Core.Score.ScorePiece
+        var piece = new Awc.Plugin.Rage.Score.ScorePiece
         {
-            Parts = [new Awc.Core.Score.ScorePart { Name = "silence", DurationSeconds = 1.0, Bpm = 120 }],
+            Parts = [new Awc.Plugin.Rage.Score.ScorePart { Name = "silence", DurationSeconds = 1.0, Bpm = 120 }],
         };
         using var mixer = new ScoreLiveMixer("unused.rpf", piece, flatHeadroom: false, outputChannels: channels);
         Assert.Equal(channels, mixer.Channels);

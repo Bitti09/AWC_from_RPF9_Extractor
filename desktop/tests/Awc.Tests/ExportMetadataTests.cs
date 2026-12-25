@@ -1,6 +1,6 @@
 using Awc.Audio;
-using Awc.Core.Metadata;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Metadata;
+using Awc.Plugin.Rage.Score;
 using Xunit;
 
 namespace Awc.Tests;

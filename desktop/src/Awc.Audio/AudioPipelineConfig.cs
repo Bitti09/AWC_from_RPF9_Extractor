@@ -1,5 +1,6 @@
 using SoundFlow.Enums;
 using SoundFlow.Structs;
+using Awc.Core.Audio;
 
 namespace Awc.Audio;
 
@@ -30,7 +31,7 @@ public sealed record AudioPipelineConfig(
     /// </summary>
     public static float HeadroomToLinearGain(short headroom)
     {
-        short q78 = Awc.Core.Containers.OggOpusWriter.HeadroomToOpusGain(headroom);
+        short q78 = Awc.Core.Audio.OggOpusWriter.HeadroomToOpusGain(headroom);
         return OpusGainQ78ToLinear(q78);
     }
 

@@ -1,8 +1,9 @@
 using System.Buffers.Binary;
 using Awc.Core;
-using Awc.Core.Containers;
-using Awc.Core.GameData;
-using Awc.Core.Hashing;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Hashing;
+using Awc.Plugin.Rage;
 
 namespace Awc.Radio.Engine.Dj;
 
@@ -200,7 +201,7 @@ public static class DjMetadataReader
             foreach (var song in st.Songs)
             {
                 where.Add((song.BaseOffset, st.Name));
-                if (songInternalNames is not null && songInternalNames.TryGetValue(song.StreamId & AwcConstants.StreamIdMask, out var nset))
+                if (songInternalNames is not null && songInternalNames.TryGetValue(song.StreamId & RageConstants.StreamIdMask, out var nset))
                 {
                     foreach (string n in nset)
                     {
@@ -273,7 +274,7 @@ public static class DjMetadataReader
                 song.DjWindows = wins;
                 if (wins.Count == 0) continue;
 
-                var songWords = songInternalNames is not null && songInternalNames.TryGetValue(song.StreamId & AwcConstants.StreamIdMask, out var sw)
+                var songWords = songInternalNames is not null && songInternalNames.TryGetValue(song.StreamId & RageConstants.StreamIdMask, out var sw)
                     ? sw
                     : [];
 

@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
-using Awc.Core.Rpf;
+using Awc.Plugin.Rage.Rpf;
 using Xunit;
 
 namespace Awc.Tests;

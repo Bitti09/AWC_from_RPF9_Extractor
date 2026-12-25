@@ -9,7 +9,8 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Awc.Audio;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Score;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tool.App;
 

@@ -13,5 +13,6 @@
     <ProjectReference Include="..\Awc.Audio\Awc.Audio.csproj" />
     <ProjectReference Include="..\Awc.UI.Common\Awc.UI.Common.csproj" />
     <PackageReference Include="Avalonia.Desktop" />
+    <ProjectReference Include="..\Plugins\Rage\Awc.Plugin.Rage.csproj" />
   </ItemGroup>
 </Project>

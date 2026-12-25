@@ -3,22 +3,25 @@ using Avalonia.Threading;
 using Awc.Audio;
 using Awc.Tool.App.Controls;
 using Awc.Core;
-using Awc.Core.Config;
-using Awc.Core.Containers;
+using Awc.Plugin.Rage.Config;
+using Awc.Plugin.Rage.Containers;
 using Awc.Core.Localization;
-using Awc.Core.Metadata;
-using Awc.Core.Mission;
-using Awc.Core.Rpf;
-using Awc.Core.GameData;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Metadata;
+using Awc.Plugin.Rage.Mission;
+using Awc.Plugin.Rage.Rpf;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
-using Awc.Core.Textures;
+using Awc.Plugin.Rage.Textures;
 using Awc.Radio.Engine.Packs;
 using Awc.Radio.Engine.Radio;
 using Awc.UI.Common.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SoundFlow.Interfaces;
+using Awc.Core.Audio;
+using Awc.Plugin.Rage;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tool.App.ViewModels;
 
@@ -1718,7 +1721,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             Cues = cueList,
                             Codec = st.Codec switch
                             {
-                                AwcConstants.OpusCodecId => "Opus",
+                                RageConstants.OpusCodecId => "Opus",
                                 0x00 or 0x01 => "PCM16",
                                 0x02 => "Float32",
                                 0x05 => "XMA2",
@@ -1726,7 +1729,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                             },
                             ChannelsLabel = st.Channels == 1 ? "Mono" : "Stereo",
                             Kind = string.Equals(item.Kind, "bank", StringComparison.Ordinal) ? "bank" : "music",
-                            Support = AwcCodecs.Support(st.Codec, ffmpeg),
+                            Support = RageCodecMap.Support(st.Codec, ffmpeg),
                             DurationSeconds = st.Seconds,
                             SizeBytes = itemLen,
                             Headroom = st.Headroom,
@@ -1784,7 +1787,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
             switch (st.Codec)
             {
-                case AwcConstants.OpusCodecId:
+                case RageConstants.OpusCodecId:
                 {
                     long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
                     var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,
@@ -2427,7 +2430,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         var ct = _workCts!.Token;
         try
         {
-            var emptyRadio = new Awc.Core.GameData.RadioIndexDocument();
+            var emptyRadio = new Awc.Plugin.Rage.GameData.RadioIndexDocument();
             int written = await Task.Run(() => AndroidPackExporter.ExportAll(
                 archive,
                 emptyRadio,
@@ -2535,14 +2538,14 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy) return;
         string ttpf = !string.IsNullOrWhiteSpace(RpfArchivePath)
-            ? Awc.Core.Textures.StationLogoCatalog.FindPool(RpfArchivePath)
+            ? Awc.Plugin.Rage.Textures.StationLogoCatalog.FindPool(RpfArchivePath)
             : string.Empty;
         if (string.IsNullOrWhiteSpace(ttpf))
         {
             string? firstRpf = _allStreams.Select(s => s.ContainerPath).FirstOrDefault(File.Exists);
             if (!string.IsNullOrEmpty(firstRpf))
             {
-                ttpf = Awc.Core.Textures.StationLogoCatalog.FindPool(firstRpf);
+                ttpf = Awc.Plugin.Rage.Textures.StationLogoCatalog.FindPool(firstRpf);
             }
         }
         if (string.IsNullOrWhiteSpace(ttpf) || !File.Exists(ttpf))
@@ -2554,7 +2557,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         BeginWork("Extracting station logos from ttdb_ui.ttpf…");
         try
         {
-            int count = await Task.Run(() => Awc.Core.Textures.StationLogoCatalog.ExtractMissingLogos(
+            int count = await Task.Run(() => Awc.Plugin.Rage.Textures.StationLogoCatalog.ExtractMissingLogos(
                 ttpf, _paths, p => Dispatcher.UIThread.Post(() => ProgressValue = p)), _workCts!.Token);
             StatusText = count > 0 ? $"Extracted {count} station logo(s)." : "All station logos are already extracted.";
         }
@@ -3565,7 +3568,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         : bank is not null && stream.StreamIndex < bank.Streams.Count
                             ? bank.Streams[stream.StreamIndex]
                             : null;
-                    bool isRawPcmBank = bank is not null && awcSt is not null && awcSt.Codec != AwcConstants.OpusCodecId;
+                    bool isRawPcmBank = bank is not null && awcSt is not null && awcSt.Codec != RageConstants.OpusCodecId;
                     bool headroomAppliedOnExport = !isRawPcmBank;
                     if (awcSt is not null)
                     {
@@ -3590,7 +3593,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         {
                             AwcExportMetadata.ApplyExportReplayGain(tags, awcSt,
                                 headroomBakedIntoSamples: headroomAppliedOnExport,
-                                fileChunks: awc?.FileRawChunks);
+                                filePeak: awc?.FilePeak);
                         }
                     }
 
@@ -3658,7 +3661,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                                 category: !string.IsNullOrWhiteSpace(stream.ExportSubfolder) ? stream.ExportSubfolder : null);
                             AwcExportMetadata.ApplyExportReplayGain(lofTags, lofSt,
                                 headroomBakedIntoSamples: true,
-                                fileChunks: awc.FileRawChunks);
+                                filePeak: awc.FilePeak);
                             byte[]? smplChunk = AwcExportMetadata.BuildSmplChunk(lofSt, lofSt.SampleRate);
                             using var pkt = new MusicOpusPacketSource(awc, si, applyHeadroom: true);
                             using var prov = new AwcOpusDataProvider(pkt, ownsSource: false);
@@ -3726,7 +3729,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
                         string sidecar = dst.EndsWith(".lof", StringComparison.OrdinalIgnoreCase)
                             ? dst
                             : Path.ChangeExtension(dst, ".awc.json");
-                        AwcExportMetadata.WriteSidecar(sidecar, awc, bank, stream.StreamIndex, tags, Path.GetFileName(dst));
+                        RageExportMetadata.WriteSidecar(sidecar, awc, bank, stream.StreamIndex, tags, Path.GetFileName(dst));
                     }
 
                     // Python awc_tool._extract_worker/_split_mix: cut the exported mix at its track
@@ -3855,7 +3858,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
 
         var st = bank.Streams[stream.StreamIndex];
         var (dataOff, dataSize) = bank.Data[stream.StreamIndex];
-        var support = AwcCodecs.Support(st.Codec, FfmpegLocator.FindFfmpeg());
+        var support = AwcCodecs.Support(st.AudioCodec, FfmpegLocator.FindFfmpeg());
         if (support == AwcCodecSupport.NeedsFfmpeg)
         {
             throw new AwcError($"{st.CodecName} needs FFmpeg — ffmpeg was not found in the app folder or PATH.");
@@ -3866,7 +3869,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             throw new AwcError($"Unsupported codec: {st.CodecName}");
         }
 
-        if (fmt == ExportFormat.Opus && st.Codec == AwcConstants.OpusCodecId)
+        if (fmt == ExportFormat.Opus && st.Codec == RageConstants.OpusCodecId)
         {
             // Bit-exact passthrough of the bank's Opus packets with RFC 7845 headroom + tags.
             long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
@@ -3885,7 +3888,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         string? exactWav = null;
         try
         {
-            if (st.Codec == AwcConstants.OpusCodecId)
+            if (st.Codec == RageConstants.OpusCodecId)
             {
                 long frames = st.OpusChannels > 0 ? st.HeaderSamples / (uint)st.OpusChannels : st.HeaderSamples;
                 using var pkt = new RawBankOpusPacketSource(stream.ContainerPath, dataOff, dataSize,

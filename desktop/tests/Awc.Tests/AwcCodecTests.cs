@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Text;
 using Awc.Audio;
-using Awc.Core.Containers;
+using Awc.Core.Games;
+using Awc.Plugin.Rage.Containers;
 using Xunit;
+using Awc.Plugin.Rage;
 
 namespace Awc.Tests;
 
@@ -35,7 +37,7 @@ public sealed class AwcCodecTests
         }
         else if (formatSize >= 20)
         {
-            fmt[0x13] = codec == Awc.Core.AwcConstants.OpusCodecId ? (byte)0 : codec;
+            fmt[0x13] = codec == Awc.Plugin.Rage.RageConstants.OpusCodecId ? (byte)0 : codec;
         }
 
         int headSize = 0x10 + 4 + 8 * 2; // header + id word + two tags
@@ -98,7 +100,7 @@ public sealed class AwcCodecTests
         {
             var bank = new AwcBankFile(p24);
             var st = Assert.Single(bank.Streams);
-            Assert.Equal(Awc.Core.AwcConstants.OpusCodecId, st.Codec);
+            Assert.Equal(Awc.Plugin.Rage.RageConstants.OpusCodecId, st.Codec);
             Assert.Equal(48000, st.SampleRate);
         }
         finally
@@ -249,15 +251,15 @@ public sealed class AwcCodecTests
     [Fact]
     public void CodecSupport_Matrix_MatchesPlan()
     {
-        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(0x00));
-        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(0x02));
-        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(0x0B));
-        Assert.Equal(AwcCodecSupport.NeedsFfmpeg, AwcCodecs.Support(0x05, ffmpeg: null));
-        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(0x05, ffmpeg: "/usr/bin/ffmpeg"));
-        Assert.Equal(AwcCodecSupport.Unsupported, AwcCodecs.Support(0x04));
-        Assert.Null(AwcCodecs.PcmFormat(0x0B));
-        Assert.Equal(PcmSampleFormat.S16Le, AwcCodecs.PcmFormat(0x00));
-        Assert.Equal(PcmSampleFormat.F32Le, AwcCodecs.PcmFormat(0x02));
+        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(AudioCodec.Pcm16));
+        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(AudioCodec.PcmFloat32));
+        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(AudioCodec.Opus));
+        Assert.Equal(AwcCodecSupport.NeedsFfmpeg, AwcCodecs.Support(AudioCodec.Xma2, ffmpeg: null));
+        Assert.Equal(AwcCodecSupport.Supported, AwcCodecs.Support(AudioCodec.Xma2, ffmpeg: "/usr/bin/ffmpeg"));
+        Assert.Equal(AwcCodecSupport.Unsupported, AwcCodecs.Support(AudioCodec.ImaAdpcm));
+        Assert.Null(AwcCodecs.PcmFormat(AudioCodec.Opus));
+        Assert.Equal(PcmSampleFormat.S16Le, AwcCodecs.PcmFormat(AudioCodec.Pcm16));
+        Assert.Equal(PcmSampleFormat.F32Le, AwcCodecs.PcmFormat(AudioCodec.PcmFloat32));
     }
 
     [Fact]

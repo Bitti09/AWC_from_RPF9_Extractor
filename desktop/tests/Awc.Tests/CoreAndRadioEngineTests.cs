@@ -1,18 +1,19 @@
 using System.IO.Compression;
 using System.Text;
 using Awc.Core;
-using Awc.Core.Config;
-using Awc.Core.GameData;
-using Awc.Core.Hashing;
+using Awc.Plugin.Rage.Config;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Hashing;
 using Awc.Core.Localization;
-using Awc.Core.Mission;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Mission;
+using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
 using Awc.Radio.Engine.Music;
 using Awc.Radio.Engine.Packs;
 using Awc.Radio.Engine.Podcasts;
 using Awc.Radio.Engine.Radio;
 using Xunit;
+using Awc.Plugin.Rage;
 
 namespace Awc.Tests;
 
@@ -291,8 +292,8 @@ public sealed class CoreAndRadioEngineTests
     [Fact]
     public void GameConfigReader_ResolveStreamIds_HandlesPrefixedAndDottedNames()
     {
-        uint id1 = Joaat.Hash("SymphonyFM_Prokofiev_Suite") & AwcConstants.StreamIdMask;
-        uint id2 = Joaat.Hash("flash_fm_track") & AwcConstants.StreamIdMask;
+        uint id1 = Joaat.Hash("SymphonyFM_Prokofiev_Suite") & RageConstants.StreamIdMask;
+        uint id2 = Joaat.Hash("flash_fm_track") & RageConstants.StreamIdMask;
         var wanted = new HashSet<uint> { id1, id2 };
 
         var resolved = GameConfigReader.ResolveStreamIds(

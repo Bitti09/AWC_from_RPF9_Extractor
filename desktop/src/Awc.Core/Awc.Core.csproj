@@ -4,7 +4,4 @@
     <RootNamespace>Awc.Core</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="BCnEncoder.Net" />
-  </ItemGroup>
 </Project>

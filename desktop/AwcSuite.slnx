@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Awc.Core/Awc.Core.csproj" />
+    <Project Path="src/Plugins/Rage/Awc.Plugin.Rage.csproj" />
     <Project Path="src/Awc.Radio.Engine/Awc.Radio.Engine.csproj" />
     <Project Path="src/Awc.Audio/Awc.Audio.csproj" />
     <Project Path="src/Awc.UI.Common/Awc.UI.Common.csproj" />

@@ -3,7 +3,8 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Awc.Core.Containers;
+using Awc.Core.Audio;
+using Awc.Core.Games;
 
 namespace Awc.Audio;
 
@@ -27,8 +28,8 @@ public static class AwcExportMetadata
         string? artist,
         string? album,
         int? trackNumber,
-        AwcStream stream,
-        IReadOnlyList<AwcMarker>? markers = null,
+        IAudioEntry stream,
+        IReadOnlyList<AudioMarker>? markers = null,
         bool loopTags = true,
         bool replayGain = true,
         bool awcTags = true,
@@ -46,21 +47,22 @@ public static class AwcExportMetadata
             AwcLoudness.ApplyReplayGain(tags, stream);
         }
 
-        if (loopTags && stream.LoopEnd > stream.LoopBegin)
+        var loop = stream.Loop;
+        if (loopTags && loop.LoopEnd > loop.LoopBegin)
         {
-            tags["LOOPSTART"] = stream.LoopBegin.ToString(CultureInfo.InvariantCulture);
-            tags["LOOPLENGTH"] = (stream.LoopEnd - stream.LoopBegin).ToString(CultureInfo.InvariantCulture);
+            tags["LOOPSTART"] = loop.LoopBegin.ToString(CultureInfo.InvariantCulture);
+            tags["LOOPLENGTH"] = (loop.LoopEnd - loop.LoopBegin).ToString(CultureInfo.InvariantCulture);
         }
-        else if (loopTags && stream.LoopPoint > 0)
+        else if (loopTags && loop.LoopPoint > 0)
         {
-            tags["LOOPSTART"] = stream.LoopPoint.ToString(CultureInfo.InvariantCulture);
+            tags["LOOPSTART"] = loop.LoopPoint.ToString(CultureInfo.InvariantCulture);
         }
 
         if (awcTags)
         {
             tags["AWC_STREAM_ID"] = $"{stream.Id:X8}";
             tags["AWC_CODEC"] = stream.CodecName;
-            tags["AWC_CHANNELS"] = stream.OpusChannels.ToString(CultureInfo.InvariantCulture);
+            tags["AWC_CHANNELS"] = stream.Channels.ToString(CultureInfo.InvariantCulture);
             tags["AWC_SAMPLE_RATE"] = stream.SampleRate.ToString(CultureInfo.InvariantCulture);
             tags["AWC_HEADROOM"] = stream.Headroom.ToString(CultureInfo.InvariantCulture);
             double headroomDb = stream.Headroom / 100.0;
@@ -78,14 +80,14 @@ public static class AwcExportMetadata
                 tags["AWC_SAMPLES"] = stream.HeaderSamples.ToString(CultureInfo.InvariantCulture);
             }
 
-            if (stream.PlayBegin > 0)
+            if (loop.PlayBegin > 0)
             {
-                tags["AWC_PLAY_BEGIN"] = stream.PlayBegin.ToString(CultureInfo.InvariantCulture);
+                tags["AWC_PLAY_BEGIN"] = loop.PlayBegin.ToString(CultureInfo.InvariantCulture);
             }
 
-            if (stream.PlayEnd > 0)
+            if (loop.PlayEnd > 0)
             {
-                tags["AWC_PLAY_END"] = stream.PlayEnd.ToString(CultureInfo.InvariantCulture);
+                tags["AWC_PLAY_END"] = loop.PlayEnd.ToString(CultureInfo.InvariantCulture);
             }
 
             if (stream.Peak is { } peak)
@@ -120,9 +122,9 @@ public static class AwcExportMetadata
     /// Beats per minute computed from consecutive <c>beat</c> markers (the median interval is one
     /// beat at 48 kHz), or null with fewer than two beat markers.
     /// </summary>
-    public static string? BeatMarkersBpm(IReadOnlyList<AwcMarker> markers)
+    public static string? BeatMarkersBpm(IReadOnlyList<AudioMarker> markers)
     {
-        var beats = markers.Where(m => m.NameHash == AwcMarker.BeatHash)
+        var beats = markers.Where(m => string.Equals(m.Name, "beat", StringComparison.OrdinalIgnoreCase))
             .Select(m => (double)m.SampleOffset)
             .OrderBy(x => x)
             .ToList();
@@ -160,8 +162,8 @@ public static class AwcExportMetadata
     /// points, the paired regions and the DJ windows. Returns null when nothing to write.
     /// </summary>
     public static List<FfmpegLocator.FfmpegChapter>? BuildChapters(
-        IReadOnlyList<AwcMarker> markers,
-        IReadOnlyList<AwcCue> cues,
+        IReadOnlyList<AudioMarker> markers,
+        IReadOnlyList<AudioCue> cues,
         IReadOnlyList<(uint StartSample, uint EndSample)> regions,
         double totalSeconds,
         Func<int, string>? cueLabel = null)
@@ -285,14 +287,15 @@ public static class AwcExportMetadata
     /// RIFF <c>smpl</c> chunk for the 0x76 loop points (one forward loop, sample positions at the
     /// WAV's rate). Returns null when the stream has no loop.
     /// </summary>
-    public static byte[]? BuildSmplChunk(AwcStream stream, int sampleRate)
+    public static byte[]? BuildSmplChunk(IAudioEntry stream, int sampleRate)
     {
-        uint begin = stream.LoopBegin > 0 || stream.LoopEnd > 0
-            ? stream.LoopBegin
-            : stream.LoopPoint;
-        uint end = stream.LoopEnd > stream.LoopBegin
-            ? stream.LoopEnd
-            : stream.LoopPoint;
+        var loopInfo = stream.Loop;
+        uint begin = loopInfo.LoopBegin > 0 || loopInfo.LoopEnd > 0
+            ? loopInfo.LoopBegin
+            : loopInfo.LoopPoint;
+        uint end = loopInfo.LoopEnd > loopInfo.LoopBegin
+            ? loopInfo.LoopEnd
+            : loopInfo.LoopPoint;
         if (end <= begin)
         {
             return null;
@@ -576,11 +579,11 @@ public static class AwcExportMetadata
     /// </summary>
     public static void ApplyExportReplayGain(
         IDictionary<string, string> tags,
-        AwcStream stream,
+        IAudioEntry stream,
         bool headroomBakedIntoSamples,
-        IEnumerable<AwcRawChunk>? fileChunks = null)
+        uint? filePeak = null)
     {
-        AwcLoudness.ApplyReplayGain(tags, stream, fileChunks);
+        AwcLoudness.ApplyReplayGain(tags, stream, filePeak);
         if (headroomBakedIntoSamples && stream.Headroom != 0)
         {
             tags["REPLAYGAIN_TRACK_GAIN"] = "+0.00 dB";
@@ -688,94 +691,4 @@ public static class AwcExportMetadata
         target.Write(payload);
     }
 
-    // ------------------------------------------------------------------ sidecar
-
-    /// <summary>
-    /// Writes the optional <c>*.awc.json</c> sidecar with every parsed field of the container and
-    /// the stream (plan section 5) for full traceability.
-    /// </summary>
-    public static void WriteSidecar(
-        string sidecarPath,
-        AwcFile? awc,
-        AwcBankFile? bank,
-        int streamIndex,
-        IReadOnlyDictionary<string, string> tags,
-        string outputFileName)
-    {
-        var st = awc is not null && streamIndex < awc.Streams.Count ? awc.Streams[streamIndex]
-            : bank is not null && streamIndex < bank.Streams.Count ? bank.Streams[streamIndex]
-            : null;
-        if (st is null)
-        {
-            return;
-        }
-
-        var container = awc is not null ? (object)awc : bank!;
-        var doc = new Dictionary<string, object?>
-        {
-            ["file"] = outputFileName,
-            ["container"] = new Dictionary<string, object?>
-            {
-                ["path"] = container is AwcFile a ? a.FilePath : ((AwcBankFile)container).FilePath,
-                ["base_offset"] = container is AwcFile a2 ? a2.BaseOffset : ((AwcBankFile)container).BaseOffset,
-                ["size"] = container is AwcFile a3 ? a3.Size : ((AwcBankFile)container).Size,
-                ["kind"] = awc is not null ? "music" : "bank",
-                ["header_length"] = awc?.Header?.HeaderLength ?? bank?.Header?.HeaderLength,
-                ["flags"] = awc?.Header?.Flags ?? bank?.Flags,
-                ["extra_word"] = awc?.Header?.ExtraWord,
-            },
-            ["stream"] = new Dictionary<string, object?>
-            {
-                ["index"] = st.Index,
-                ["id"] = $"{st.Id:X8}",
-                ["codec"] = st.CodecName,
-                ["codec_id"] = st.Codec,
-                ["channels"] = st.OpusChannels,
-                ["declared_channels"] = st.DeclaredChannels,
-                ["sample_rate"] = st.SampleRate,
-                ["samples"] = st.HeaderSamples,
-                ["headroom"] = st.Headroom,
-                ["loop_point"] = st.LoopPoint,
-                ["loop_begin"] = st.LoopBegin,
-                ["loop_end"] = st.LoopEnd,
-                ["play_begin"] = st.PlayBegin,
-                ["play_end"] = st.PlayEnd,
-                ["peak"] = st.Peak,
-                ["estimated_seconds"] = st.EstimatedSeconds,
-            },
-            ["chunks"] = st.Chunks.Select(c => new Dictionary<string, object?>
-            {
-                ["type"] = $"0x{c.Type:X2}",
-                ["offset"] = c.Offset,
-                ["size"] = c.Size,
-            }).ToList(),
-            ["raw_chunks"] = st.RawChunks.Select(c => new Dictionary<string, object?>
-            {
-                ["type"] = $"0x{c.Type:X2}",
-                ["size"] = c.Data.Length,
-                ["hex"] = Convert.ToHexString(c.Data.AsSpan(0, Math.Min(c.Data.Length, 256))).ToLowerInvariant(),
-            }).ToList(),
-            ["seek_table"] = st.SeekTableChunk,
-            ["markers"] = awc?.Markers.Select(m => new Dictionary<string, object?>
-            {
-                ["name"] = m.Name ?? $"0x{m.NameHash:X8}",
-                ["value"] = m.Value,
-                ["sample"] = m.SampleOffset,
-                ["seconds"] = Math.Round(m.SampleOffset / 48000.0, 4),
-            }).ToList(),
-            ["regions"] = awc?.Regions.Select(r => new Dictionary<string, object?>
-            {
-                ["start"] = r.StartSample,
-                ["end"] = r.EndSample,
-            }).ToList(),
-            ["tags"] = tags,
-        };
-
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(sidecarPath))!);
-        File.WriteAllText(sidecarPath, JsonSerializer.Serialize(doc, new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-        }));
-    }
 }

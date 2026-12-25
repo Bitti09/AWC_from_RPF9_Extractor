@@ -3,8 +3,8 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Awc.Audio;
-using Awc.Core.Containers;
-using Awc.Core.GameData;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.GameData;
 using Awc.Core.Localization;
 using Awc.Core.Storage;
 using Awc.Radio.Engine;
@@ -15,6 +15,7 @@ using Awc.Radio.Engine.Radio;
 using Awc.UI.Common.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Radio.App.ViewModels;
 
@@ -639,7 +640,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         StatusText = "Extracting station logos from ttdb_ui.ttpf…";
         try
         {
-            int count = await Task.Run(() => Awc.Core.Textures.StationLogoCatalog.ExtractMissingLogos(
+            int count = await Task.Run(() => Awc.Plugin.Rage.Textures.StationLogoCatalog.ExtractMissingLogos(
                 TtpfPath, _paths, p => Dispatcher.UIThread.Post(() => ProgressValue = p)));
             ApplyRadioIndex(_radioIndex);
             StatusText = count > 0 ? $"Extracted {count} station logo(s)." : "All station logos are already extracted.";
@@ -864,7 +865,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private void RefreshAvailablePacks()
     {
         AvailablePacks.Clear();
-        var scoreCache = Awc.Core.Score.ScoreEngine.LoadCache(_paths);
+        var scoreCache = Awc.Plugin.Rage.Score.ScoreEngine.LoadCache(_paths);
         foreach (var desc in AndroidPackExporter.InspectPacks(_radioIndex, scoreCache, PackOutputFolder))
         {
             AvailablePacks.Add(new SelectablePackItem(desc, !desc.Status.Equals("up to date", StringComparison.OrdinalIgnoreCase)));
@@ -897,7 +898,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var scoreCache = Awc.Core.Score.ScoreEngine.LoadCache(_paths);
+            var scoreCache = Awc.Plugin.Rage.Score.ScoreEngine.LoadCache(_paths);
             int written = await Task.Run(() =>
                 AndroidPackExporter.ExportAll(
                     RpfPath,
@@ -1516,7 +1517,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         foreach (var d in _radioIndex.Stations)
         {
             string iconPath = string.IsNullOrWhiteSpace(d.LogoPath) || !File.Exists(d.LogoPath)
-                ? Awc.Core.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
+                ? Awc.Plugin.Rage.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
                 : d.LogoPath;
             d.LogoPath = iconPath;
             var bmp = LogoBitmapHelper.LoadFromFile(iconPath);
@@ -1644,7 +1645,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         foreach (var d in _radioIndex.Stations)
         {
             string iconPath = string.IsNullOrWhiteSpace(d.LogoPath) || !File.Exists(d.LogoPath)
-                ? Awc.Core.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
+                ? Awc.Plugin.Rage.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
                 : d.LogoPath;
             d.LogoPath = iconPath;
             var bmp = LogoBitmapHelper.LoadFromFile(iconPath);

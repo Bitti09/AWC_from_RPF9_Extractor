@@ -1,9 +1,9 @@
 using System.Text.Json;
-using Awc.Core.GameData;
-using Awc.Core.Hashing;
-using Awc.Core.Metadata;
-using Awc.Core.Mission;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Hashing;
+using Awc.Plugin.Rage.Metadata;
+using Awc.Plugin.Rage.Mission;
+using Awc.Plugin.Rage.Score;
 using Awc.Radio.Engine.Music;
 using Awc.Radio.Engine.Packs;
 using Awc.Radio.Engine.Podcasts;
@@ -322,7 +322,7 @@ public sealed class ParityVerificationTests
         };
         Assert.Equal("7000_1c123", mixCut.Key);
 
-        var xmlEntry = new Awc.Core.Rpf.RpfEntry { Kind = "zlib", Head = "<root></root>"u8.ToArray() };
+        var xmlEntry = new Awc.Plugin.Rage.Rpf.RpfEntry { Kind = "zlib", Head = "<root></root>"u8.ToArray() };
         Assert.Equal("xml", xmlEntry.DetectedType);
     }
 }

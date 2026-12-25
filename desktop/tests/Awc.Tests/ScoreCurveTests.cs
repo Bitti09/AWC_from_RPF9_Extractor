@@ -1,7 +1,8 @@
 using System.Buffers.Binary;
 using Awc.Audio;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Score;
 using Xunit;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tests;
 

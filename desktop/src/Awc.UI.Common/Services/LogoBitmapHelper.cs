@@ -3,7 +3,7 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
-using Awc.Core.Textures;
+using Awc.Plugin.Rage.Textures;
 
 namespace Awc.UI.Common.Services;
 

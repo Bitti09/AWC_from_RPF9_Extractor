@@ -2,8 +2,10 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using Awc.Audio;
-using Awc.Core.Containers;
+using Awc.Plugin.Rage.Containers;
 using Xunit;
+using Awc.Core.Audio;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tests;
 
@@ -201,7 +203,7 @@ public sealed class AwcMetadataTests
             var awc = new AwcFile(path);
             var st = awc.Streams[0];
             var tags = AwcExportMetadata.BuildTags("T", "A", null, null, st, awc.Markers);
-            AwcExportMetadata.WriteSidecar(sidecar, awc, null, 0, tags, "out.opus");
+            RageExportMetadata.WriteSidecar(sidecar, awc, null, 0, tags, "out.opus");
 
             using var doc = JsonDocument.Parse(File.ReadAllText(sidecar));
             var root = doc.RootElement;

@@ -1,4 +1,4 @@
-using Awc.Core.GameData;
+using Awc.Plugin.Rage.GameData;
 using Awc.Core.Storage;
 
 namespace Awc.Radio.Engine.Podcasts;

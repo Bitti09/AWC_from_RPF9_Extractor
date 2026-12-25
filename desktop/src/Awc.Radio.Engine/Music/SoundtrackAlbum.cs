@@ -2,8 +2,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Awc.Core;
-using Awc.Core.Containers;
-using Awc.Core.GameData;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.GameData;
 
 namespace Awc.Radio.Engine.Music;
 

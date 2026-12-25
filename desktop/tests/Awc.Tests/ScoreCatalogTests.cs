@@ -1,10 +1,11 @@
 using Awc.Audio;
-using Awc.Core.GameData;
-using Awc.Core.Hashing;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Hashing;
 using Awc.Core.Json;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
 using Xunit;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tests;
 
@@ -260,12 +261,12 @@ public sealed class ScoreCatalogTests
     [Fact]
     public void MetaFile_RejectsMalformedConfigBlocks()
     {
-        Assert.Throws<InvalidDataException>(() => new Awc.Core.GameData.MetaFile(new byte[16]));
+        Assert.Throws<InvalidDataException>(() => new Awc.Plugin.Rage.GameData.MetaFile(new byte[16]));
 
         var bad = new byte[64];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(8), Awc.Core.GameData.MetaFile.Magic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(8), Awc.Plugin.Rage.GameData.MetaFile.Magic);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(4), uint.MaxValue);
-        Assert.Throws<InvalidDataException>(() => new Awc.Core.GameData.MetaFile(bad));
+        Assert.Throws<InvalidDataException>(() => new Awc.Plugin.Rage.GameData.MetaFile(bad));
     }
 
     [Fact]

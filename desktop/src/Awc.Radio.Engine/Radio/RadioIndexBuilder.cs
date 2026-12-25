@@ -1,14 +1,15 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Awc.Core.Config;
-using Awc.Core.Containers;
-using Awc.Core.GameData;
-using Awc.Core.Metadata;
+using Awc.Plugin.Rage.Config;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.GameData;
+using Awc.Plugin.Rage.Metadata;
 using Awc.Core.Storage;
-using Awc.Core.Textures;
+using Awc.Plugin.Rage.Textures;
 using Awc.Radio.Engine.Dj;
 using Awc.Radio.Engine.Music;
+using Awc.Plugin.Rage;
 
 namespace Awc.Radio.Engine.Radio;
 
@@ -206,7 +207,7 @@ public static class RadioIndexBuilder
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var st in item.Streams)
                 {
-                    if (st.Codec != Awc.Core.AwcConstants.OpusCodecId || st.Seconds < 5.0) continue;
+                    if (st.Codec != Awc.Plugin.Rage.RageConstants.OpusCodecId || st.Seconds < 5.0) continue;
 
                     var rec = nameStore.Get(st.Id);
                     string stationName = !string.IsNullOrWhiteSpace(rec?.Station)
@@ -261,7 +262,7 @@ public static class RadioIndexBuilder
         var internalNames = new Dictionary<uint, HashSet<string>>();
         foreach (var (sid, rn) in rawConfigNames)
         {
-            uint m = sid & Awc.Core.AwcConstants.StreamIdMask;
+            uint m = sid & Awc.Plugin.Rage.RageConstants.StreamIdMask;
             if (!internalNames.TryGetValue(m, out var set)) internalNames[m] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             set.Add(rn.ToLowerInvariant());
         }

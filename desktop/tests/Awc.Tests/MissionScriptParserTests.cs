@@ -1,4 +1,4 @@
-using Awc.Core.Mission;
+using Awc.Plugin.Rage.Mission;
 using Xunit;
 
 namespace Awc.Tests;

@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using Awc.Audio;
 using Awc.Core;
-using Awc.Core.Containers;
-using Awc.Core.Hashing;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.Hashing;
 using Xunit;
+using Awc.Plugin.Rage.Audio;
+using Awc.Plugin.Rage;
 
 namespace Awc.Tests;
 
@@ -395,7 +397,7 @@ public sealed class AwcReaderTests
 
         var f24 = AwcFormatInfo.Parse(d24);
         Assert.Equal(24, f24.Size);
-        Assert.Equal(AwcConstants.OpusCodecId, f24.Codec); // 0x13 == 0 means Opus
+        Assert.Equal(RageConstants.OpusCodecId, f24.Codec); // 0x13 == 0 means Opus
         Assert.Equal(0x00C0D0E0u, f24.Peak);
         Assert.Equal(0, f24.Channels);
 
@@ -731,10 +733,10 @@ public sealed class AwcReaderTests
         Assert.Equal("Midi", AwcChunkData.TagName(0x68));
         Assert.Equal("Gesture", AwcChunkData.TagName(0x2B));
 
-        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "ATTACK_01"));
-        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "CURSE_02"));
-        Assert.False(Awc.Core.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "FLOW_S000AUD"));
-        Assert.True(Awc.Core.GameData.OpenViStrings.FitsBankInitials("generic_sfx.awc", "ZEBRA"));
+        Assert.True(Awc.Plugin.Rage.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "ATTACK_01"));
+        Assert.True(Awc.Plugin.Rage.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "CURSE_02"));
+        Assert.False(Awc.Plugin.Rage.GameData.OpenViStrings.FitsBankInitials("jason_ai_main_ac.awc", "FLOW_S000AUD"));
+        Assert.True(Awc.Plugin.Rage.GameData.OpenViStrings.FitsBankInitials("generic_sfx.awc", "ZEBRA"));
     }
 
     // ------------------------------------------------------------------ markers

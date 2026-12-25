@@ -2,13 +2,15 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Awc.Audio;
-using Awc.Core.Containers;
-using Awc.Core.GameData;
+using Awc.Plugin.Rage.Containers;
+using Awc.Plugin.Rage.GameData;
 using Awc.Core.Json;
-using Awc.Core.Mission;
-using Awc.Core.Score;
+using Awc.Plugin.Rage.Mission;
+using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
-using Awc.Core.Textures;
+using Awc.Plugin.Rage.Textures;
+using Awc.Core.Audio;
+using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Radio.Engine.Packs;
 

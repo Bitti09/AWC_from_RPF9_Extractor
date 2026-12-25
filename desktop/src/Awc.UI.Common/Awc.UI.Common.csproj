@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+    <ProjectReference Include="..\Plugins\Rage\Awc.Plugin.Rage.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Awc.Core\Awc.Core.csproj" />

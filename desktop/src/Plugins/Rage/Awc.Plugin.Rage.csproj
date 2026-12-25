@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>Awc.Plugin.Rage</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Awc.Core\Awc.Core.csproj" />
+    <ProjectReference Include="..\..\Awc.Audio\Awc.Audio.csproj" />
+    <PackageReference Include="BCnEncoder.Net" />
+  </ItemGroup>
+</Project>

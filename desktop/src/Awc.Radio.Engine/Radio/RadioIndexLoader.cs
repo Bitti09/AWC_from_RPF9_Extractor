@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Awc.Core.GameData;
+using Awc.Plugin.Rage.GameData;
 using Awc.Core.Storage;
 
 namespace Awc.Radio.Engine.Radio;
@@ -469,7 +469,7 @@ public static class RadioIndexLoader
     }
 
     private static string ResolveIconPath(string iconsDir, string name) =>
-        Awc.Core.Textures.StationLogoCatalog.ResolveIconPath(name);
+        Awc.Plugin.Rage.Textures.StationLogoCatalog.ResolveIconPath(name);
 
     private static string GetStr(JsonElement el, string prop) =>
         el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty) : string.Empty;
