@@ -103,6 +103,19 @@ public sealed class RageArchive : IGameDataArchive
         return rage.OpenOpusPackets(applyHeadroom);
     }
 
+    internal (AwcFile? Awc, AwcBankFile? Bank, int Index)? TryGetContainer(IAudioEntryHandle handle) =>
+        handle is RageEntryHandle rage ? rage.GetContainerRef() : null;
+
+    public IReadOnlyList<AudioMarker> GetMarkers(IAudioEntryHandle handle)
+    {
+        if (handle is not RageEntryHandle rage || rage.GetContainerRef().Awc is not { } awc)
+        {
+            return [];
+        }
+
+        return awc.Markers.Cast<AudioMarker>().ToList();
+    }
+
     public IReadOnlyList<AudioInfoRow> GetInfoRows(IAudioEntryHandle handle)
     {
         if (handle.Entry is not AwcStream stream)
@@ -141,6 +154,8 @@ public sealed class RageArchive : IGameDataArchive
         public string Source => container.Awc?.FilePath ?? container.Bank!.FilePath;
         public long BaseOffset => container.Awc?.BaseOffset ?? container.Bank!.BaseOffset;
         public string Kind { get; } = kind;
+
+        public (AwcFile? Awc, AwcBankFile? Bank, int Index) GetContainerRef() => (container.Awc, container.Bank, index);
 
         public Stream OpenData()
         {

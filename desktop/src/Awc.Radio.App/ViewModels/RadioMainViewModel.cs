@@ -180,6 +180,25 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     public string SetupButtonText => $"Select {PrimarySourceLabel}…";
     public IReadOnlyList<IGamePlugin> RadioPlugins => GameRegistry.FindWithCapability(GameCapabilities.LiveRadio);
     public IGamePlugin? ActivePlugin { get; private set; }
+    public IGamePlugin? SelectedRadioPlugin
+    {
+        get => ActivePlugin;
+        set
+        {
+            if (value is null || ReferenceEquals(value, ActivePlugin)) return;
+            ActivePlugin = value;
+            _settings.LastGameId = value.GameId;
+            SaveSettings();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasLogoExtraction));
+            OnPropertyChanged(nameof(HasPackExport));
+            OnPropertyChanged(nameof(HasAuxResourceFile));
+            OnPropertyChanged(nameof(PrimarySourceLabel));
+            OnPropertyChanged(nameof(AuxResourceLabel));
+            OnPropertyChanged(nameof(SetupPromptText));
+            OnPropertyChanged(nameof(SetupButtonText));
+        }
+    }
     private IRadioContentProvider? RadioProvider => ActivePlugin as IRadioContentProvider;
     private IRadioAudioProvider? RadioAudio => ActivePlugin as IRadioAudioProvider;
     private ILogoProvider? LogoProvider => ActivePlugin as ILogoProvider;

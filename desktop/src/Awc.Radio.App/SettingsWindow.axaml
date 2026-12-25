@@ -28,6 +28,12 @@
               <StackPanel Spacing="10">
                 <TextBlock Text="GAME FILES &amp; CACHE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
 
+                <Grid ColumnDefinitions="130,*">
+                  <TextBlock Text="{Binding Loc[lbl_game]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding RadioPlugins}" SelectedItem="{Binding SelectedRadioPlugin}"
+                            DisplayMemberBinding="{Binding DisplayName}" HorizontalAlignment="Stretch" />
+                </Grid>
+
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Text="{Binding PrimarySourceLabel}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
                   <TextBox Grid.Column="1" Text="{Binding RpfPath}" Margin="0,0,8,0" />

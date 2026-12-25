@@ -16,7 +16,8 @@ public sealed partial class RagePlugin :
     IScoreStoryProvider,
     IMissionFlowProvider,
     IRawArchiveBrowser,
-    INameImportProvider
+    INameImportProvider,
+    IExportMetadataProvider
 {
     public const string Id = "rage";
 

@@ -579,7 +579,15 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             return true;
         }).ToList();
 
-        foreach (var grp in filtered.GroupBy(s => s.GroupLabel, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key))
+        var mode = SelectedGroupingMode;
+        string KeyFor(StreamRowItem s) =>
+            string.Equals(mode, "Container", StringComparison.OrdinalIgnoreCase)
+                ? (s.Handle.BaseOffset > 0
+                    ? $"{Path.GetFileName(s.Handle.Source)} @ 0x{s.Handle.BaseOffset:X}"
+                    : Path.GetFileName(s.Handle.Source))
+                : s.GroupLabel;
+
+        foreach (var grp in filtered.GroupBy(KeyFor, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key))
         {
             var node = new StreamGroupNode(string.IsNullOrEmpty(grp.Key) ? "Ungrouped" : grp.Key);
             foreach (var item in grp) node.Children.Add(item);
@@ -973,6 +981,42 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
     {
         string path = Path.Combine(AppContext.BaseDirectory, "CREDITS.md");
         if (File.Exists(path)) PlatformLauncher.OpenPathOrUrl(path);
+    }
+
+    public void RefreshSupportBadges()
+    {
+        for (int i = 0; i < _allStreams.Count; i++)
+        {
+            var s = _allStreams[i];
+            var e = s.Handle.Entry;
+            var support = AwcCodecs.Support(e, _ffmpegPath);
+            if (support == s.Support) continue;
+            string badge = support switch
+            {
+                AwcCodecSupport.NeedsFfmpeg => $"{e.CodecName} ⚠FF",
+                AwcCodecSupport.NeedsOodle => $"{e.CodecName} ⚠Oodle",
+                AwcCodecSupport.Unsupported => $"{e.CodecName} ✗",
+                _ => e.CodecName,
+            };
+            _allStreams[i] = new StreamRowItem
+            {
+                Plugin = s.Plugin,
+                Archive = s.Archive,
+                Handle = s.Handle,
+                GroupLabel = s.GroupLabel,
+                Title = s.Title,
+                Artist = s.Artist,
+                IdHex = s.IdHex,
+                Codec = s.Codec,
+                CodecBadge = badge,
+                ChannelsLabel = s.ChannelsLabel,
+                DurationSeconds = s.DurationSeconds,
+                SizeBytes = s.SizeBytes,
+                Support = support,
+            };
+        }
+
+        RefreshFilteredStreams();
     }
 
     public void RefreshAudioDebug()

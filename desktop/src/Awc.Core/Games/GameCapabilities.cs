@@ -61,7 +61,8 @@ public sealed record NameImportAction(
     string? ToolTip = null,
     bool IsFolderPicker = false,
     IReadOnlyList<string>? FileExtensions = null,
-    bool RequiresSourceArchive = false);
+    bool RequiresSourceArchive = false,
+    bool IsSavePicker = false);
 
 /// <summary>Describes one plugin-owned setting surfaced in the neutral Settings window.</summary>
 public sealed record PluginSettingDescriptor(

@@ -173,13 +173,52 @@ public sealed partial class RagePlugin
         return done;
     }
 
+    string IExportMetadataProvider.SidecarExtension => ".awc.json";
+
+    void IExportMetadataProvider.WriteSidecar(
+        string audioPath,
+        IAudioEntryHandle handle,
+        IReadOnlyDictionary<string, string>? extraTags)
+    {
+        if (handle.Source is null) return;
+        AwcFile? awc = null;
+        AwcBankFile? bank = null;
+        try
+        {
+            awc = new AwcFile(handle.Source, handle.BaseOffset, null);
+        }
+        catch
+        {
+            try { bank = new AwcBankFile(handle.Source, handle.BaseOffset, null); } catch { return; }
+        }
+
+        int streamIndex = 0;
+        var streams = awc?.Streams ?? bank!.Streams;
+        for (int i = 0; i < streams.Count; i++)
+        {
+            if (streams[i].Id == handle.Entry.Id)
+            {
+                streamIndex = i;
+                break;
+            }
+        }
+
+        RageExportMetadata.WriteSidecar(
+            audioPath + ".awc.json",
+            awc,
+            bank,
+            streamIndex,
+            extraTags ?? new Dictionary<string, string>(),
+            Path.GetFileName(audioPath));
+    }
+
     IReadOnlyList<NameImportAction> INameImportProvider.GetActions() =>
     [
         new("read_game", "Read names from game files", RequiresSourceArchive: true),
         new("openvi", "OpenVI-CE names…", "Rename streams from your local copy of OpenVI-CE/GTA6-StringsDatabase.", IsFolderPicker: true),
         new("credits", "Songs from credits page…", IsFolderPicker: false, FileExtensions: [".html", ".htm"]),
         new("import_file", "Import names…", IsFolderPicker: false, FileExtensions: [".csv", ".tsv", ".txt", ".json"]),
-        new("export_csv", "Export stream names…", IsFolderPicker: false, FileExtensions: [".csv"]),
+        new("export_csv", "Export stream names…", IsFolderPicker: false, FileExtensions: [".csv"], IsSavePicker: true),
     ];
 
     Task<string> INameImportProvider.ExecuteActionAsync(
@@ -209,6 +248,14 @@ public sealed partial class RagePlugin
                     var (names, stations) = GameConfigReader.ReadNames(sourceArchivePath, wanted);
                     if (stations.Count > 0) NameStore.SaveStations(stations);
                     return $"Read {names.Count} name(s) and {stations.Count} station(s).";
+                case "export_csv" when !string.IsNullOrWhiteSpace(pickedPath):
+                    var lines = new List<string> { "stream_id,title,artist,station" };
+                    foreach (var (key, rec) in store.Tracks.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+                    {
+                        lines.Add($"{key},\"{rec.Title.Replace("\"", "\"\"")}\",\"{rec.Artist.Replace("\"", "\"\"")}\",\"{rec.Station.Replace("\"", "\"\"")}\"");
+                    }
+                    File.WriteAllLines(pickedPath, lines);
+                    return $"Exported {store.Tracks.Count} name(s) to {Path.GetFileName(pickedPath)}.";
                 default:
                     return string.Empty;
             }

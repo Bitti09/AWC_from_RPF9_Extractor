@@ -107,6 +107,7 @@ public partial class MainWindow : Window
     {
         var dlg = new ToolSettingsWindow(ViewModel);
         await dlg.ShowDialog(this);
+        ViewModel.RefreshSupportBadges();
     }
 
     private async void OnScanFolderClick(object? sender, RoutedEventArgs e)
@@ -137,6 +138,13 @@ public partial class MainWindow : Window
         if (action.IsFolderPicker)
         {
             picked = await StorageDialogService.PickFolderAsync(this, action.Label);
+            if (string.IsNullOrEmpty(picked)) return;
+        }
+        else if (action.IsSavePicker)
+        {
+            string ext = action.FileExtensions?.FirstOrDefault()?.TrimStart('.') ?? "csv";
+            picked = await StorageDialogService.PickSaveFileAsync(this, action.Label, $"names.{ext}", ext,
+                (action.Label, [$"*.{ext}"]));
             if (string.IsNullOrEmpty(picked)) return;
         }
         else if (action.FileExtensions is { Count: > 0 })
