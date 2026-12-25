@@ -10,8 +10,6 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Awc.Audio;
-using Awc.Plugin.Rage.Score;
-using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Tool.App;
 
@@ -123,7 +121,9 @@ public sealed class LiveStemRow : INotifyPropertyChanged
 public partial class ScoreLiveWindow : Window
 {
     private NativeAudioHost? _host;
-    private ScoreLiveMixer? _mixer;
+    private IScoreLiveMixer? _mixer;
+    private IScoreLiveAudioProvider? _scoreAudio;
+    private object? _automation;
     private readonly ObservableCollection<LiveStemRow> _stemRows = [];
     private readonly DispatcherTimer? _timer;
     private CancellationTokenSource? _prepareCts;
@@ -131,12 +131,10 @@ public partial class ScoreLiveWindow : Window
     private MusicModel? _model;
     private MusicScoreDef? _score;
     private uint[]? _keyByPart;
-    private MusicStory? _story;
+    private IReadOnlyList<ScoreStoryItem>? _story;
     private uint _lastSectionKey;
     private string _archivePath = string.Empty;
     private bool _flatHeadroom;
-    private Dictionary<uint, List<ScoreGainCurve>>? _clipCurves;
-    private Dictionary<uint, List<ScoreFilterMod>>? _clipFilters;
     private List<ScorePart> _partsForAudio = [];
     private int _outputChannels = 2;
     private bool _restarting;
@@ -159,11 +157,17 @@ public partial class ScoreLiveWindow : Window
         InitializeComponent();
     }
 
-    public ScoreLiveWindow(ScorePiece piece, string archivePath, bool flatHeadroom, bool sequentialParts = true) : this()
+    public ScoreLiveWindow(
+        ScorePiece piece,
+        string archivePath,
+        bool flatHeadroom,
+        bool sequentialParts = true,
+        IScoreLiveAudioProvider? scoreAudio = null) : this()
     {
         HeaderText.Text = string.IsNullOrWhiteSpace(piece.Subgroup) ? piece.Title : $"{piece.Subgroup} — {piece.Title}";
         if (string.IsNullOrWhiteSpace(HeaderText.Text)) HeaderText.Text = "Interactive score";
-        if (piece.Parts.Count == 0 || string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+        _scoreAudio = scoreAudio ?? GameRegistry.FindWithCapability(GameCapabilities.InteractiveScore).OfType<IScoreLiveAudioProvider>().FirstOrDefault();
+        if (_scoreAudio is null || piece.Parts.Count == 0 || string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
         {
             PositionText.Text = "No playable sections for this piece (open the game folder first).";
             return;
@@ -173,18 +177,8 @@ public partial class ScoreLiveWindow : Window
         _flatHeadroom = flatHeadroom;
         _sequentialParts = sequentialParts;
         _partsForAudio = piece.Parts.ToList();
-        try
-        {
-            var cfg = new ScoreCatalogBuilder.Config(archivePath);
-            _clipCurves = ScoreCatalogBuilder.LoadAllClipCurves(cfg, archivePath);
-            _clipFilters = ScoreCatalogBuilder.LoadAllClipFilters(cfg);
-        }
-        catch
-        {
-            _clipCurves = null;
-            _clipFilters = null;
-        }
-        _mixer = new ScoreLiveMixer(archivePath, piece, flatHeadroom, sequentialParts: sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
+        _automation = _scoreAudio.LoadAutomation(archivePath);
+        _mixer = _scoreAudio.CreateLiveMixer(archivePath, piece, flatHeadroom, channels: 2, sequentialParts: sequentialParts, automation: _automation);
         _host = new NativeAudioHost();
         _host.Play(_mixer, 0.0, ownsProvider: true);
         _host.Volume = 0.8f;
@@ -231,14 +225,14 @@ public partial class ScoreLiveWindow : Window
     /// <summary>The every-section player of one score (the catalog's sections), with the story's mission flow.</summary>
     public ScoreLiveWindow(MusicModel model, MusicScoreDef score, string archivePath, bool flatHeadroom,
         string? displayName = null, string? startTitle = null)
-        : this(new ScorePiece { Title = score.Name, Parts = ScoreEngine.PartsOf(score, OrderedSections(score)) }, archivePath, flatHeadroom, sequentialParts: false)
+        : this(new ScorePiece { Title = score.Name, Parts = BuildParts(score, OrderedSections(score)) }, archivePath, flatHeadroom, sequentialParts: false)
     {
         _model = model;
         _score = score;
         MissionFlowExpander.IsVisible = true;
         // Mission order: the type 103 event numbers, not the order the objects happen to sit in the file.
         var ordered = OrderedSections(score);
-        var parts = ScoreEngine.PartsOf(score, ordered);
+        var parts = BuildParts(score, ordered);
         _keyByPart = ordered.Select(s => s.Key).ToArray();
         string name = !string.IsNullOrWhiteSpace(displayName) ? displayName! : score.Name;
         HeaderText.Text = $"{name} · {parts.Count} sections";
@@ -269,6 +263,12 @@ public partial class ScoreLiveWindow : Window
         }
 
         PopulateStory(_story);
+    }
+
+    private static List<ScorePart> BuildParts(MusicScoreDef score, IReadOnlyList<ScoreSectionDef> sections)
+    {
+        var provider = GameRegistry.FindWithCapability(GameCapabilities.InteractiveScore).OfType<IScoreStoryProvider>().FirstOrDefault();
+        return provider?.PartsOf(score, sections) ?? [];
     }
 
     private static List<ScoreSectionDef> OrderedSections(MusicScoreDef score) =>
@@ -304,7 +304,13 @@ public partial class ScoreLiveWindow : Window
         StoryStatusText.Text = "Reading…";
         try
         {
-            _story = await Task.Run(() => ScoreStoryLoader.Load(path, _model, m => Dispatcher.UIThread.Post(() => StoryStatusText.Text = m)));
+            var storyProvider = GameRegistry.FindWithCapability(GameCapabilities.InteractiveScore).OfType<IScoreStoryProvider>().FirstOrDefault();
+            if (storyProvider is null)
+            {
+                StoryStatusText.Text = "No story provider registered.";
+                return;
+            }
+            _story = await Task.Run(() => storyProvider.LoadStory(path, _model, m => Dispatcher.UIThread.Post(() => StoryStatusText.Text = m)));
             PopulateStory(_story);
         }
         catch (Exception ex)
@@ -313,7 +319,7 @@ public partial class ScoreLiveWindow : Window
         }
     }
 
-    private void PopulateStory(MusicStory? story)
+    private void PopulateStory(IReadOnlyList<ScoreStoryItem>? story)
     {
         StoryList.Children.Clear();
         if (_model is null || _score is null)
@@ -328,8 +334,11 @@ public partial class ScoreLiveWindow : Window
             return;
         }
 
+        var storyProvider = GameRegistry.FindWithCapability(GameCapabilities.InteractiveScore).OfType<IScoreStoryProvider>().FirstOrDefault();
+        if (storyProvider is null) return;
+
         int count = 0;
-        foreach (var ev in story.Events)
+        foreach (var ev in story)
         {
             if (!ev.SectionKeys.Any(k => _model.ByKey.TryGetValue(k, out var s2) && ReferenceEquals(s2.Score, _score)))
             {
@@ -345,7 +354,7 @@ public partial class ScoreLiveWindow : Window
                 Margin = new Avalonia.Thickness(0, 4, 0, 0),
             });
 
-            foreach (var outcome in MusicStory.Outcomes(ev, h => _mixer?.HasPlayed(h) ?? false, _lastSectionKey))
+            foreach (var outcome in storyProvider.EvaluateOutcomes(ev, h => _mixer?.HasPlayed(h) ?? false, _lastSectionKey))
             {
                 string label = outcome.SectionKey == 0
                     ? "(music stays)"
@@ -358,11 +367,12 @@ public partial class ScoreLiveWindow : Window
                     HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
                 };
                 string tip = string.Join("\n", outcome.Why);
-                if (outcome.Action is { SyncCycle: > 0 } a) tip += $"\nwaits bar {a.SyncAt} of {a.SyncCycle}";
+                if (outcome.SyncCycle > 0) tip += $"\nwaits bar {outcome.SyncAt} of {outcome.SyncCycle}";
                 if (!string.IsNullOrEmpty(tip)) Avalonia.Controls.ToolTip.SetTip(button, tip);
                 uint key = outcome.SectionKey;
-                var action = outcome.Action;
-                button.Click += async (_, _) => await JumpToSectionAsync(key, action);
+                int syncCycle = outcome.SyncCycle;
+                int syncAt = outcome.SyncAt;
+                button.Click += async (_, _) => await JumpToSectionAsync(key, syncCycle, syncAt);
                 StoryList.Children.Add(button);
             }
         }
@@ -370,7 +380,7 @@ public partial class ScoreLiveWindow : Window
         StoryStatusText.Text = count == 0 ? "No story events for this score." : $"{count} events";
     }
 
-    private async Task JumpToSectionAsync(uint key, StoryAction? action = null)
+    private async Task JumpToSectionAsync(uint key, int syncCycle = 0, int syncAt = 0)
     {
         if (_keyByPart is null || _mixer is null) return;
         int index = Array.IndexOf(_keyByPart, key);
@@ -390,7 +400,7 @@ public partial class ScoreLiveWindow : Window
         }
 
         if (cts.IsCancellationRequested) return;
-        if (action is { SyncCycle: > 0 }) _mixer.ChangeOnGrid(index, action.SyncCycle, action.SyncAt);
+        if (syncCycle > 0) _mixer.ChangeOnGrid(index, syncCycle, syncAt);
         else _mixer.Change(index, SelectedTiming);
     }
 
@@ -413,7 +423,7 @@ public partial class ScoreLiveWindow : Window
             _mixer.Dispose();
 
             var piece = new ScorePiece { Parts = _partsForAudio };
-            var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, channels, sequentialParts: _sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
+            var mixer = _scoreAudio!.CreateLiveMixer(_archivePath, piece, _flatHeadroom, channels, sequentialParts: _sequentialParts, automation: _automation);
             var host = new NativeAudioHost(new AudioPipelineConfig(Channels: channels));
             host.Play(mixer, 0.0, ownsProvider: true);
             host.Volume = 0.8f;
@@ -437,7 +447,7 @@ public partial class ScoreLiveWindow : Window
                 _host?.Dispose();
                 _mixer?.Dispose();
                 var piece = new ScorePiece { Parts = _partsForAudio };
-                var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, 2, sequentialParts: _sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
+                var mixer = _scoreAudio!.CreateLiveMixer(_archivePath, piece, _flatHeadroom, 2, sequentialParts: _sequentialParts, automation: _automation);
                 var host = new NativeAudioHost();
                 host.Play(mixer, 0.0, ownsProvider: true);
                 host.Volume = 0.8f;
@@ -712,7 +722,7 @@ public partial class ScoreLiveWindow : Window
                 foreach (var clip in stems[si])
                 {
                     double clipStart = clip.FromSeconds;
-                    double clipDur = clip.Frames / (double)ScoreLiveMixer.Rate;
+                    double clipDur = clip.Frames / (double)AudioPipelineConfig.DefaultSampleRate;
                     double clipEnd = clip.IsLoop ? total : Math.Min(total, clipStart + clipDur);
                     if (clipEnd < _laneShownFrom || clipStart > endSec) continue;
 
@@ -735,7 +745,7 @@ public partial class ScoreLiveWindow : Window
                     // Mark loop-start inside the clip when present
                     if (clip.IsLoop && clip.LoopStart > 0)
                     {
-                        double lx = XOf(clipStart + clip.LoopStart / (double)ScoreLiveMixer.Rate);
+                        double lx = XOf(clipStart + clip.LoopStart / (double)AudioPipelineConfig.DefaultSampleRate);
                         if (lx >= x0 && lx <= x1)
                         {
                             LanesCanvas.Children.Add(new Line

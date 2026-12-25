@@ -16,7 +16,7 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        CrashLogger.Initialize("AWC-Radio");
+        CrashLogger.Initialize("GameAudioRadio");
         GameRegistry.Register(new RagePlugin());
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

@@ -3,6 +3,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Awc.Audio;
+using Awc.Core.Games;
 using Awc.Tool.App.ViewModels;
 using Awc.UI.Common.Services;
 
@@ -34,15 +35,9 @@ public partial class MainWindow : Window
             }
         };
         WaveformCanvas.PointerPressed += OnWaveformPointerPressed;
-        FlowGraphControl.NodeClicked += token => _ = ViewModel.PlayFlowGraphTokenAsync(token);
-        FlowGraphControl.NodeRightClicked += token => ViewModel.ToggleFlowGraphToken(token);
         Closed += (_, _) => ViewModel.Dispose();
     }
 
-    /// <summary>
-    /// Draws the timeline: waveform peak bars, the loop region, and the markers by type
-    /// (trackid / beat grid / intro-outro / DJ / other). Clicking a marker's line seeks there.
-    /// </summary>
     private void DrawWaveform()
     {
         var canvas = WaveformCanvas;
@@ -66,26 +61,9 @@ public partial class MainWindow : Window
                 Fill = peakBrush,
                 Opacity = 0.55,
             };
-            Avalonia.Controls.Canvas.SetLeft(bar, i * barW);
-            Avalonia.Controls.Canvas.SetTop(bar, midY - h / 2);
+            Canvas.SetLeft(bar, i * barW);
+            Canvas.SetTop(bar, midY - h / 2);
             canvas.Children.Add(bar);
-        }
-
-        void Line(double seconds, Avalonia.Media.IBrush brush, double opacity)
-        {
-            double x = seconds / duration * width;
-            if (x < 0 || x > width) return;
-            canvas.Children.Add(new Avalonia.Controls.Shapes.Rectangle
-            {
-                Width = 1.6,
-                Height = canvas.Height,
-                Fill = brush,
-                Opacity = opacity,
-            });
-            var last = canvas.Children[^1];
-            Avalonia.Controls.Canvas.SetLeft(last, x);
-            Avalonia.Controls.Canvas.SetTop(last, 0);
-            ToolTip.SetTip(last, $"{seconds:0.000} s");
         }
 
         if (ViewModel.HasLoopRegion)
@@ -98,25 +76,9 @@ public partial class MainWindow : Window
                 Height = canvas.Height,
                 Fill = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromArgb(40, 255, 138, 108)),
             };
-            Avalonia.Controls.Canvas.SetLeft(region, x0);
-            Avalonia.Controls.Canvas.SetTop(region, 0);
+            Canvas.SetLeft(region, x0);
+            Canvas.SetTop(region, 0);
             canvas.Children.Add(region);
-        }
-
-        var brushes = new Avalonia.Media.IBrush[]
-        {
-            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.Gold),          // trackid
-            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.MediumSpringGreen), // beat
-            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.OrangeRed),     // intro/outro
-            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.MediumPurple),  // dj
-            new Avalonia.Media.SolidColorBrush(Avalonia.Media.Colors.Gray),          // other
-        };
-        var markers = ViewModel.MarkerSeconds;
-        var kinds = ViewModel.MarkerKinds;
-        for (int i = 0; i < markers.Length && i < kinds.Length; i++)
-        {
-            int kind = (int)Math.Clamp(kinds[i], 0, brushes.Length - 1);
-            Line(markers[i], brushes[kind], kind == 1 ? 0.5 : 0.9);
         }
     }
 
@@ -148,7 +110,7 @@ public partial class MainWindow : Window
 
     private async void OnScanFolderClick(object? sender, RoutedEventArgs e)
     {
-        string? folder = await StorageDialogService.PickFolderAsync(this, "Scan folder for RPF9 / AWC");
+        string? folder = await StorageDialogService.PickFolderAsync(this, $"Open folder ({ViewModel.PrimarySourceLabel})");
         if (!string.IsNullOrEmpty(folder))
         {
             await ViewModel.ScanPathsAsync([folder]);
@@ -157,12 +119,35 @@ public partial class MainWindow : Window
 
     private async void OnOpenFilesClick(object? sender, RoutedEventArgs e)
     {
-        var files = await StorageDialogService.PickFilesAsync(this, "Open RPF9 / AWC files", true,
-            ("RPF9 / AWC", ["*.rpf", "*.awc"]), ("All files", ["*"]));
+        var exts = GameRegistry.GetCombinedFileExtensions().Select(ext => "*" + ext).ToArray();
+        var patterns = exts.Length > 0 ? exts : ["*"];
+        var files = await StorageDialogService.PickFilesAsync(this, "Open game audio files", true,
+            ("Supported game files", patterns), ("All files", ["*"]));
         if (files.Count > 0)
         {
             await ViewModel.ScanPathsAsync(files);
         }
+    }
+
+    private async void OnNameImportActionClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: NameImportAction action }) return;
+        string? picked = null;
+        if (action.IsFolderPicker)
+        {
+            picked = await StorageDialogService.PickFolderAsync(this, action.Label);
+            if (string.IsNullOrEmpty(picked)) return;
+        }
+        else if (action.FileExtensions is { Count: > 0 })
+        {
+            var globs = action.FileExtensions.Select(ext => "*" + ext).ToArray();
+            var files = await StorageDialogService.PickFilesAsync(this, action.Label, false,
+                (action.Label, globs), ("All files", ["*"]));
+            if (files.Count == 0) return;
+            picked = files[0];
+        }
+
+        await ViewModel.ExecuteNameImportActionAsync(action, picked);
     }
 
     private async void OnPickOutputFolderClick(object? sender, RoutedEventArgs e)
@@ -174,38 +159,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnImportNamesClick(object? sender, RoutedEventArgs e)
-    {
-        var files = await StorageDialogService.PickFilesAsync(this, "Import track names", false,
-            ("Name lists", ["*.csv", "*.tsv", "*.txt", "*.json"]), ("All files", ["*"]));
-        if (files.Count > 0)
-        {
-            await ViewModel.ImportNamesFromFileAsync(files[0]);
-        }
-    }
-
-    private async void OnImportCreditsClick(object? sender, RoutedEventArgs e)
-    {
-        if (await ViewModel.TryDownloadAndImportCreditsAsync())
-        {
-            return;
-        }
-        var files = await StorageDialogService.PickFilesAsync(this, "Select saved credits HTML page", false,
-            ("HTML", ["*.html", "*.htm"]), ("All files", ["*"]));
-        if (files.Count > 0)
-        {
-            await ViewModel.ImportCreditsHtmlAsync(files[0]);
-        }
-    }
-
-    private async void OnExtractSelectedClick(object? sender, RoutedEventArgs e) =>
-        await ViewModel.ExtractSelectedAsync();
-
-    private async void OnExtractWavClick(object? sender, RoutedEventArgs e) =>
-        await ViewModel.ExtractSelectedAsync(ExportFormat.Wav);
-
-    private async void OnExtractFlacClick(object? sender, RoutedEventArgs e) =>
-        await ViewModel.ExtractSelectedAsync(ExportFormat.Flac);
+    private async void OnExtractSelectedClick(object? sender, RoutedEventArgs e) => await ViewModel.ExtractSelectedAsync();
+    private async void OnExtractWavClick(object? sender, RoutedEventArgs e) => await ViewModel.ExtractSelectedAsync(ExportFormat.Wav);
+    private async void OnExtractFlacClick(object? sender, RoutedEventArgs e) => await ViewModel.ExtractSelectedAsync(ExportFormat.Flac);
 
     private void OnStreamDoubleTapped(object? sender, TappedEventArgs e)
     {
@@ -215,24 +171,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnScoreDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnSeekPointerPressed(object? sender, PointerPressedEventArgs e) => ViewModel.IsDraggingSeek = true;
+
+    private void OnSeekPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (ViewModel.SelectedScorePiece is not null)
+        if (!ViewModel.IsDraggingSeek) return;
+        Dispatcher.UIThread.Post(() =>
         {
-            ViewModel.PlaySelectedScorePieceCommand.Execute(null);
-        }
+            ViewModel.IsDraggingSeek = false;
+            ViewModel.SeekTo(SeekSlider.Value);
+        });
     }
 
-    private void OnScoreStemDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnSeekCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        if (ViewModel.SelectedScoreStem is not null)
+        if (!ViewModel.IsDraggingSeek) return;
+        Dispatcher.UIThread.Post(() =>
         {
-            ViewModel.PlaySelectedScoreStemCommand.Execute(null);
-        }
+            ViewModel.IsDraggingSeek = false;
+            ViewModel.SeekTo(SeekSlider.Value);
+        });
     }
-
-    private void OnSeekPointerPressed(object? sender, PointerPressedEventArgs e) =>
-        ViewModel.IsDraggingSeek = true;
 
     private void BuildEqSliders()
     {
@@ -255,7 +214,6 @@ public partial class MainWindow : Window
                 Minimum = -12,
                 Maximum = 12,
                 Value = ViewModel.GetEqBand(i),
-                Tag = index,
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
             };
             slider.PropertyChanged += (_, args) =>
@@ -270,246 +228,92 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSeekPointerReleased(object? sender, PointerReleasedEventArgs e)
+    private async void OnPickScoreArchiveClick(object? sender, RoutedEventArgs e)
     {
-        if (!ViewModel.IsDraggingSeek) return;
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            ViewModel.IsDraggingSeek = false;
-            ViewModel.SeekTo(SeekSlider.Value);
-        });
-    }
-
-    private void OnSeekCaptureLost(object? sender, PointerCaptureLostEventArgs e)
-    {
-        if (!ViewModel.IsDraggingSeek) return;
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            ViewModel.IsDraggingSeek = false;
-            ViewModel.SeekTo(SeekSlider.Value);
-        });
-    }
-
-    private async void OnExportStreamNamesClick(object? sender, RoutedEventArgs e)
-    {
-        string? path = await StorageDialogService.PickSaveFileAsync(this, "Export stream names CSV", "stream_names.csv", "csv",
-            ("CSV", ["*.csv"]));
-        if (!string.IsNullOrEmpty(path))
-        {
-            ViewModel.ExportStreamNameTemplate(path);
-        }
+        var exts = ViewModel.ActivePlugin?.FileExtensions.Select(ext => "*" + ext).ToArray() ?? ["*"];
+        var files = await StorageDialogService.PickFilesAsync(this, $"Select {ViewModel.PrimarySourceLabel}", false,
+            (ViewModel.PrimarySourceLabel, exts), ("All files", ["*"]));
+        if (files.Count > 0) ViewModel.Score.ArchivePath = files[0];
     }
 
     private async void OnExportScoreNamesClick(object? sender, RoutedEventArgs e)
     {
-        string? path = await StorageDialogService.PickSaveFileAsync(this, "Export score names CSV", "score_names.csv", "csv",
-            ("CSV", ["*.csv"]));
-        if (!string.IsNullOrEmpty(path))
-        {
-            ViewModel.ExportScoreNamesCsv(path);
-        }
-    }
-
-    private async void OnPickScriptsFolderClick(object? sender, RoutedEventArgs e)
-    {
-        string? folder = await StorageDialogService.PickFolderAsync(this, "Select decompiled scripts folder");
-        if (!string.IsNullOrEmpty(folder))
-        {
-            ViewModel.ScriptsFolder = folder;
-        }
-    }
-
-    private async void OnPickExtraNamesClick(object? sender, RoutedEventArgs e)
-    {
-        var files = await StorageDialogService.PickFilesAsync(this, "Select extra names file", false,
-            ("Name lists", ["*.txt", "*.tsv", "*.csv"]), ("All files", ["*"]));
-        if (files.Count > 0)
-        {
-            ViewModel.ExtraNamesPath = files[0];
-        }
-    }
-
-    private async void OnPickExtraNamesFolderClick(object? sender, RoutedEventArgs e)
-    {
-        string? folder = await StorageDialogService.PickFolderAsync(this, "Select extra names folder");
-        if (!string.IsNullOrEmpty(folder))
-        {
-            ViewModel.ExtraNamesPath = folder;
-        }
-    }
-
-    private async void OnExportMissionMarkdownClick(object? sender, RoutedEventArgs e)
-    {
-        string? path = await StorageDialogService.PickSaveFileAsync(this, "Export Mission Mixes Markdown", "mission_mixes.md", "md",
-            ("Markdown", ["*.md"]));
-        if (!string.IsNullOrEmpty(path))
-        {
-            ViewModel.ExportMissionMarkdown(path);
-        }
-    }
-
-    private async void OnPickRpfClick(object? sender, RoutedEventArgs e)
-    {
-        var files = await StorageDialogService.PickFilesAsync(this, "Select RPF9 archive", false,
-            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
-        if (files.Count > 0)
-        {
-            ViewModel.RpfArchivePath = files[0];
-        }
-    }
-
-    private async void OnPickScoreArchiveClick(object? sender, RoutedEventArgs e)
-    {
-        var files = await StorageDialogService.PickFilesAsync(this, "Select audio.rpf", false,
-            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
-        if (files.Count > 0)
-        {
-            ViewModel.ScoreArchivePath = files[0];
-        }
-    }
-
-    private async void OnExportScorePacksClick(object? sender, RoutedEventArgs e)
-    {
-        string? folder = await StorageDialogService.PickFolderAsync(this, "Select folder for Android .scorepak files");
-        if (!string.IsNullOrEmpty(folder))
-        {
-            await ViewModel.ExportScorePacksAsync(folder);
-        }
-    }
-
-    private async void OnImportOpenViNamesClick(object? sender, RoutedEventArgs e)
-    {
-        string? folder = await StorageDialogService.PickFolderAsync(this,
-            "Pick the OpenVI-CE GTA6-StringsDatabase folder (it contains GTA6/ArchiveItems/audio.txt)");
-        if (!string.IsNullOrEmpty(folder))
-        {
-            await ViewModel.ImportOpenViNamesAsync(folder);
-        }
+        string? path = await StorageDialogService.PickSaveFileAsync(this, "Export score names CSV", "score_names.csv", "csv", ("CSV", ["*.csv"]));
+        if (!string.IsNullOrEmpty(path)) ViewModel.Score.ExportNamesCsv(path);
     }
 
     private async void OnOpenScoreLiveClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedScorePiece is not { } piece)
+        if (ViewModel.Score.SelectedPiece is not { } piece)
         {
             ViewModel.StatusText = "Select a score piece first.";
             return;
         }
 
-        string archive = ViewModel.ScoreArchivePath;
+        string archive = ViewModel.Score.ArchivePath;
         if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
         {
-            ViewModel.StatusText = "Audio archive (audio.rpf) not found.";
+            ViewModel.StatusText = $"Archive ({ViewModel.PrimarySourceLabel}) not found.";
             return;
         }
 
-        // Play the piece's own chain (the same order the score branch shows); the score-wide
-        // section list is not the mission order and must not drive the pads.
-        var window = new ScoreLiveWindow(piece, archive, ViewModel.ScoreFlatHeadroom);
+        var window = new ScoreLiveWindow(piece, archive, ViewModel.Score.FlatHeadroom, scoreAudio: ViewModel.Score.AudioProvider);
         await window.ShowDialog(this);
     }
 
     private async void OnOpenScoreMissionFlowClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedScorePiece is not { } piece)
+        if (ViewModel.Score.SelectedPiece is not { } piece)
         {
             ViewModel.StatusText = "Select a score piece first.";
             return;
         }
 
-        string archive = ViewModel.ScoreArchivePath;
-        if (string.IsNullOrWhiteSpace(archive) || !File.Exists(archive))
-        {
-            ViewModel.StatusText = "Audio archive (audio.rpf) not found.";
-            return;
-        }
-
-        var music = ViewModel.ScoreMusic;
+        var music = ViewModel.Score.Cache.Music;
         if (music.Scores.Count == 0)
         {
-            ViewModel.StatusText = "Re-scan audio.rpf to load score sections for Mission Flow.";
+            ViewModel.StatusText = "Scan the score archive first to load sections.";
             return;
         }
 
-        // Match the piece to its parent MusicScoreDef by name/subgroup, falling back to the first score.
-        var score = music.Scores.FirstOrDefault(s =>
-                        !string.IsNullOrWhiteSpace(piece.Subgroup) &&
-                        s.Name.Contains(piece.Subgroup, StringComparison.OrdinalIgnoreCase))
-                    ?? music.Scores.FirstOrDefault(s =>
-                        !string.IsNullOrWhiteSpace(piece.Name) &&
-                        s.Sections.Any(sec => sec.Title.Equals(piece.Name, StringComparison.OrdinalIgnoreCase)
-                                           || sec.Name.Equals(piece.Name, StringComparison.OrdinalIgnoreCase)))
+        var score = music.Scores.FirstOrDefault(s => !string.IsNullOrWhiteSpace(piece.Subgroup) && s.Name.Contains(piece.Subgroup, StringComparison.OrdinalIgnoreCase))
                     ?? music.Scores[0];
-
-        var window = new ScoreLiveWindow(music, score, archive, ViewModel.ScoreFlatHeadroom,
+        var window = new ScoreLiveWindow(music, score, ViewModel.Score.ArchivePath, ViewModel.Score.FlatHeadroom,
             displayName: piece.Title, startTitle: piece.Title);
         await window.ShowDialog(this);
     }
 
-    private async void OnContextSetTitleArtistClick(object? sender, RoutedEventArgs e)
+    private async void OnPickScriptsFolderClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedStream is not { } stream) return;
-        var res = await ShowTwoFieldPromptAsync("Set title / artist", "Title:", stream.Title, "Artist:", stream.Artist);
-        if (res is { } vals)
-        {
-            ViewModel.RenameStream(stream, vals.First, vals.Second);
-        }
+        string? folder = await StorageDialogService.PickFolderAsync(this, "Select scripts folder");
+        if (!string.IsNullOrEmpty(folder)) ViewModel.Mission.ScriptsFolder = folder;
     }
 
-    private void OnContextRemoveNameClick(object? sender, RoutedEventArgs e)
+    private async void OnExportMissionMarkdownClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedStream is { } stream)
-        {
-            ViewModel.RemoveStreamName(stream);
-        }
+        string? path = await StorageDialogService.PickSaveFileAsync(this, "Export mission report", "mission_mixes.md", "md", ("Markdown", ["*.md"]));
+        if (!string.IsNullOrEmpty(path)) ViewModel.Mission.ExportMarkdown(path);
     }
 
-    private async void OnContextRenameGroupClick(object? sender, RoutedEventArgs e)
+    private async void OnPickRawArchiveClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedStreamNode is not StreamGroupNode grp) return;
-        var res = await ShowTwoFieldPromptAsync("Rename group", "Group / Station name:", grp.Name, null, null);
-        if (res is { } vals && !string.IsNullOrWhiteSpace(vals.First))
-        {
-            ViewModel.RenameGroup(grp, vals.First);
-        }
+        var exts = ViewModel.RawArchive.Provider?.FileExtensions.Select(ext => "*" + ext).ToArray() ?? ["*"];
+        var files = await StorageDialogService.PickFilesAsync(this, "Select archive", false,
+            (ViewModel.RawArchive.SourceLabel, exts), ("All files", ["*"]));
+        if (files.Count > 0) ViewModel.RawArchive.ArchivePath = files[0];
     }
 
-    private async Task<(string First, string Second)?> ShowTwoFieldPromptAsync(
-        string title, string label1, string val1, string? label2, string? val2)
+    private async void OnExtractSelectedRawEntryClick(object? sender, RoutedEventArgs e)
     {
-        var tb1 = new TextBox { Text = val1, Margin = new Avalonia.Thickness(0, 4, 0, 10) };
-        var tb2 = label2 is not null ? new TextBox { Text = val2 ?? string.Empty, Margin = new Avalonia.Thickness(0, 4, 0, 10) } : null;
-        bool ok = false;
+        if (ViewModel.RawArchive.SelectedEntry is not { } entry) return;
+        string suggested = string.IsNullOrEmpty(entry.IdHex) ? $"entry_{entry.Offset:X}.{entry.DetectedType}" : $"{entry.IdHex}.{entry.DetectedType}";
+        string? dst = await StorageDialogService.PickSaveFileAsync(this, "Extract archive entry", suggested, entry.DetectedType, ("Entry", ["*"]));
+        if (!string.IsNullOrEmpty(dst)) await ViewModel.RawArchive.ExtractSelectedAsync(dst);
+    }
 
-        var panel = new StackPanel { Margin = new Avalonia.Thickness(16), Spacing = 4 };
-        panel.Children.Add(new TextBlock { Text = label1 });
-        panel.Children.Add(tb1);
-        if (label2 is not null && tb2 is not null)
-        {
-            panel.Children.Add(new TextBlock { Text = label2 });
-            panel.Children.Add(tb2);
-        }
-
-        var dlg = new Window
-        {
-            Title = title,
-            Width = 420,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
-            Content = panel,
-        };
-
-        var btnOk = new Button { Content = "OK", IsDefault = true, Width = 86 };
-        var btnCancel = new Button { Content = "Cancel", IsCancel = true, Width = 86 };
-        btnOk.Click += (_, _) => { ok = true; dlg.Close(); };
-        btnCancel.Click += (_, _) => dlg.Close();
-
-        var btnRow = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
-        btnRow.Children.Add(btnCancel);
-        btnRow.Children.Add(btnOk);
-        panel.Children.Add(btnRow);
-
-        await dlg.ShowDialog(this);
-        return ok ? (tb1.Text ?? string.Empty, tb2?.Text ?? string.Empty) : null;
+    private async void OnExtractAllRawEntriesClick(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await StorageDialogService.PickFolderAsync(this, "Select extraction folder");
+        if (!string.IsNullOrEmpty(folder)) await ViewModel.RawArchive.ExtractAllAsync(folder);
     }
 }

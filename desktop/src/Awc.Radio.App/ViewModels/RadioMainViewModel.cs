@@ -3,20 +3,16 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Awc.Audio;
-using Awc.Plugin.Rage.Containers;
 using Awc.Core.Games;
-using Awc.Plugin.Rage.GameData;
 using Awc.Core.Localization;
-using Awc.Core.Storage;
 using Awc.Core.Packs;
-using Awc.Plugin.Rage.Radio;
+using Awc.Core.Storage;
 using Awc.Radio.Engine.Music;
 using Awc.Radio.Engine.Podcasts;
 using Awc.Radio.Engine.Radio;
 using Awc.UI.Common.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Awc.Plugin.Rage.Audio;
 
 namespace Awc.Radio.App.ViewModels;
 
@@ -175,6 +171,21 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private PodcastDefinition? _selectedPodcast;
     [ObservableProperty] private TrackRowItem? _selectedPodcastEpisode;
     [ObservableProperty] private string _podcastShowSummary = string.Empty;
+    public bool HasLogoExtraction => ActivePlugin.HasCapability(GameCapabilities.LogoExtraction) && ActivePlugin is ILogoProvider;
+    public bool HasPackExport => ActivePlugin.HasCapability(GameCapabilities.PackExport) && ActivePlugin is IPackExportProvider;
+    public bool HasAuxResourceFile => ActivePlugin.HasCapability(GameCapabilities.AuxResourceFile) && RadioProvider?.AuxResourceLabel is not null;
+    public string PrimarySourceLabel => ActivePlugin?.SourceLabel ?? "Game Archive";
+    public string AuxResourceLabel => RadioProvider?.AuxResourceLabel ?? "Auxiliary Resource";
+    public string SetupPromptText => $"Select {PrimarySourceLabel} to build the live radio station index.";
+    public string SetupButtonText => $"Select {PrimarySourceLabel}…";
+    public IReadOnlyList<IGamePlugin> RadioPlugins => GameRegistry.FindWithCapability(GameCapabilities.LiveRadio);
+    public IGamePlugin? ActivePlugin { get; private set; }
+    private IRadioContentProvider? RadioProvider => ActivePlugin as IRadioContentProvider;
+    private IRadioAudioProvider? RadioAudio => ActivePlugin as IRadioAudioProvider;
+    private ILogoProvider? LogoProvider => ActivePlugin as ILogoProvider;
+    private IPackExportProvider? PackProvider => ActivePlugin as IPackExportProvider;
+    private IInteractiveScoreProvider? ScoreProvider => ActivePlugin as IInteractiveScoreProvider;
+
     public bool NeedsSetup => Stations.Count == 0;
 
     // Android Pack Exporter
@@ -222,6 +233,8 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         LegacyDataMigrator.RunIfNeeded(_paths);
 
         _settings = NextJson.LoadOrDefault(_paths.RadioSettingsFile, () => new RadioSettingsDto());
+        ActivePlugin = GameRegistry.FindByGameId(_settings.LastGameId)
+                       ?? GameRegistry.FindWithCapability(GameCapabilities.LiveRadio).FirstOrDefault();
         _podcastStore = new PodcastPositionStore(_settings.PodcastPositions, _settings.PodcastHeard, _settings.PodcastLastEpisode);
 
         _rpfPath = _settings.RpfPath;
@@ -632,19 +645,22 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task ExtractMissingLogosAsync()
     {
+        if (LogoProvider is not { } logos)
+        {
+            return;
+        }
         if (string.IsNullOrWhiteSpace(TtpfPath) || !File.Exists(TtpfPath))
         {
-            StatusText = "Select ttdb_ui.ttpf first.";
+            StatusText = $"Select {AuxResourceLabel} first.";
             return;
         }
         IsBusy = true;
-        StatusText = "Extracting station logos from ttdb_ui.ttpf…";
+        StatusText = $"Extracting logos from {Path.GetFileName(TtpfPath)}…";
         try
         {
-            int count = await Task.Run(() => Awc.Plugin.Rage.Textures.StationLogoCatalog.ExtractMissingLogos(
-                TtpfPath, _paths, p => Dispatcher.UIThread.Post(() => ProgressValue = p)));
+            int count = await Task.Run(() => logos.ExtractMissingLogos(TtpfPath, _paths));
             ApplyRadioIndex(_radioIndex);
-            StatusText = count > 0 ? $"Extracted {count} station logo(s)." : "All station logos are already extracted.";
+            StatusText = count > 0 ? $"Extracted {count} logo(s)." : "All logos are already extracted.";
         }
         catch (Exception ex)
         {
@@ -866,8 +882,9 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private void RefreshAvailablePacks()
     {
         AvailablePacks.Clear();
-        var scoreCache = Awc.Plugin.Rage.Score.ScoreEngine.LoadCache(_paths);
-        foreach (var desc in AndroidPackExporter.InspectPacks(_radioIndex, scoreCache, PackOutputFolder))
+        if (PackProvider is not { } packs) return;
+        var scoreCache = ScoreProvider?.LoadCached(_paths);
+        foreach (var desc in packs.InspectPacks(_radioIndex, scoreCache, PackOutputFolder, RpfPath))
         {
             AvailablePacks.Add(new SelectablePackItem(desc, !desc.Status.Equals("up to date", StringComparison.OrdinalIgnoreCase)));
         }
@@ -876,7 +893,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task ExportAndroidPacksAsync()
     {
-        if (IsBusy || string.IsNullOrWhiteSpace(PackOutputFolder))
+        if (IsBusy || string.IsNullOrWhiteSpace(PackOutputFolder) || PackProvider is not { } packs)
         {
             return;
         }
@@ -895,28 +912,26 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         var ct = _workCts.Token;
         IsBusy = true;
         ProgressValue = 0;
-        StatusText = "Exporting Android AWCPACK1 packs…";
+        StatusText = "Exporting portable AWCPACK1 packs…";
 
         try
         {
-            var scoreCache = Awc.Plugin.Rage.Score.ScoreEngine.LoadCache(_paths);
-            int written = await Task.Run(() =>
-                AndroidPackExporter.ExportAll(
-                    RpfPath,
-                    _radioIndex,
-                    scoreCache,
-                    PackOutputFolder,
-                    _paths,
-                    (p, msg) => Dispatcher.UIThread.Post(() =>
-                    {
-                        ProgressValue = p;
-                        StatusText = msg;
-                    }),
-                    ct,
-                    selectedIds), ct);
+            var scoreCache = ScoreProvider?.LoadCached(_paths);
+            int written = await packs.ExportPacksAsync(
+                RpfPath,
+                _radioIndex,
+                scoreCache,
+                PackOutputFolder,
+                selectedIds,
+                (p, msg) => Dispatcher.UIThread.Post(() =>
+                {
+                    ProgressValue = p;
+                    StatusText = msg;
+                }),
+                ct);
 
             RefreshAvailablePacks();
-            StatusText = $"Exported {written} Android pack(s) to {PackOutputFolder}.";
+            StatusText = $"Exported {written} pack(s) to {PackOutputFolder}.";
             CrashLogger.LogInfo(StatusText);
         }
         catch (OperationCanceledException)
@@ -966,23 +981,18 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         if (!playAudio)
         {
-            if (item.Track.Headroom == 0 && !string.IsNullOrWhiteSpace(RpfPath) && File.Exists(RpfPath))
+            if (item.Track.Headroom == 0 && RadioAudio is { } audio && !string.IsNullOrWhiteSpace(RpfPath) && File.Exists(RpfPath))
             {
                 string rpf = RpfPath;
                 _ = Task.Run(() =>
                 {
                     try
                     {
-                        long? len = item.Track.Length > 0 ? item.Track.Length : null;
-                        var awc = new AwcFile(rpf, item.Track.BaseOffset, len);
-                        if (item.Track.StreamIndex < awc.Streams.Count)
+                        short hr = audio.ReadTrackHeadroom(rpf, item.Track);
+                        if (hr != 0)
                         {
-                            short hr = awc.Streams[item.Track.StreamIndex].Headroom;
-                            if (hr != 0)
-                            {
-                                item.Track.Headroom = hr;
-                                Dispatcher.UIThread.Post(() => UpdateMetadataDrawer(item, voices, talkOver, bedTrack));
-                            }
+                            item.Track.Headroom = hr;
+                            Dispatcher.UIThread.Post(() => UpdateMetadataDrawer(item, voices, talkOver, bedTrack));
                         }
                     }
                     catch { /* ignore preview header read error */ }
@@ -1076,9 +1086,9 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         List<(double StartSeconds, double EndSeconds)> talkOver,
         bool queueOntoExistingDualDeck)
     {
-        if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath))
+        if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath) || RadioAudio is not { } audio)
         {
-            StatusText = "Configure audio.rpf in Settings to play audio from the archive.";
+            StatusText = $"Configure {PrimarySourceLabel} in Settings to play audio from the archive.";
             return;
         }
 
@@ -1088,17 +1098,14 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         {
             var (mixed, realHeadroom) = await Task.Run(() =>
             {
-                var (opus, hr) = CreateTrackAudioProvider(rpf, item.Track, useHeadroom);
+                var (opus, hr) = audio.CreateTrackProvider(rpf, item.Track, useHeadroom);
 
-                AwcOpusDataProvider? bedProvider = null;
+                SoundFlow.Interfaces.ISoundDataProvider? bedProvider = null;
                 if (bedTrack is not null)
                 {
                     try
                     {
-                        long? bedLen = bedTrack.Length > 0 ? bedTrack.Length : null;
-                        var bedAwc = new AwcFile(rpf, bedTrack.BaseOffset, bedLen);
-                        var bedPkt = new MusicOpusPacketSource(bedAwc, bedTrack.StreamIndex, applyHeadroom: useHeadroom);
-                        bedProvider = new AwcOpusDataProvider(bedPkt, ownsSource: true);
+                        bedProvider = audio.CreateBedProvider(rpf, bedTrack, useHeadroom);
                     }
                     catch { /* ignore unreadable bed */ }
                 }
@@ -1108,9 +1115,10 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
                 {
                     try
                     {
-                        var spPkt = new SpeechClipOpusPacketSource(rpf, sv.Clip.BankOffset, sv.Clip.StreamIndex, applyHeadroom: useHeadroom);
-                        var spProv = new AwcOpusDataProvider(spPkt, ownsSource: true);
-                        overlays.Add(new VoiceOverlay(sv.StartInItemSeconds, spProv, ownsProvider: true));
+                        if (audio.CreateSpeechProvider(rpf, sv.Clip, useHeadroom) is { } spProv)
+                        {
+                            overlays.Add(new VoiceOverlay(sv.StartInItemSeconds, spProv, ownsProvider: true));
+                        }
                     }
                     catch { /* ignore unreadable speech clip */ }
                 }
@@ -1163,50 +1171,11 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private void PlayTrackDirectly(RadioTrackEntry track, double startSeconds, bool isSpeech, FadeSpec? fadeIn, FadeSpec? fadeOut) =>
         _ = PlayTrackDirectlyAsync(track, startSeconds, isSpeech, fadeIn, fadeOut);
 
-    private static (SoundFlow.Interfaces.ISoundDataProvider Provider, short Headroom) CreateTrackAudioProvider(
-        string rpfPath,
-        RadioTrackEntry track,
-        bool useHeadroom)
-    {
-        if (track.Parts.Count > 1)
-        {
-            var segs = new List<BranchSegment>(track.Parts.Count);
-            short firstHr = 0;
-            for (int i = 0; i < track.Parts.Count; i++)
-            {
-                var pt = track.Parts[i];
-                var awc = new AwcFile(rpfPath, pt.BaseOffset, null);
-                if (i == 0 && pt.StreamIndex < awc.Streams.Count) firstHr = awc.Streams[pt.StreamIndex].Headroom;
-                var pkt = new MusicOpusPacketSource(awc, pt.StreamIndex, applyHeadroom: useHeadroom);
-                segs.Add(new BranchSegment($"Part {i + 1}", new AwcOpusDataProvider(pkt, ownsSource: true), ownsProvider: true));
-            }
-            return (new SequentialBranchDataProvider(segs), firstHr);
-        }
-
-        long? sliceLen = track.Length > 0 ? track.Length : null;
-        var mainAwc = new AwcFile(rpfPath, track.BaseOffset, sliceLen);
-        short hr = track.StreamIndex < mainAwc.Streams.Count ? mainAwc.Streams[track.StreamIndex].Headroom : (short)0;
-
-        if (track.Stems.Count > 1)
-        {
-            var stemChannels = new List<StemChannel>(track.Stems.Count);
-            for (int idx = 0; idx < track.Stems.Count; idx++)
-            {
-                var pkt = new MusicOpusPacketSource(mainAwc, track.Stems[idx], applyHeadroom: useHeadroom);
-                stemChannels.Add(new StemChannel($"Layer {idx + 1}", new AwcOpusDataProvider(pkt, ownsSource: true)));
-            }
-            return (new MultiStemDataProvider(stemChannels), hr);
-        }
-
-        var mainPkt = new MusicOpusPacketSource(mainAwc, track.StreamIndex, applyHeadroom: useHeadroom);
-        return (new AwcOpusDataProvider(mainPkt, ownsSource: true), hr);
-    }
-
     private async Task PlayTrackDirectlyAsync(RadioTrackEntry track, double startSeconds, bool isSpeech, FadeSpec? fadeIn, FadeSpec? fadeOut)
     {
-        if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath))
+        if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath) || RadioAudio is not { } audio)
         {
-            StatusText = "Configure audio.rpf in Settings to play audio from the archive.";
+            StatusText = $"Configure {PrimarySourceLabel} in Settings to play audio from the archive.";
             return;
         }
 
@@ -1219,7 +1188,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         {
             var (mixed, realHeadroom) = await Task.Run(() =>
             {
-                var (primary, hr) = CreateTrackAudioProvider(rpf, track, useHeadroom);
+                var (primary, hr) = audio.CreateTrackProvider(rpf, track, useHeadroom);
                 var prov = new RadioItemMixProvider(primary, isSpeech: isSpeech, fadeIn: fadeIn, fadeOut: fadeOut, ownsPrimary: true);
                 return (prov, hr);
             });
@@ -1518,7 +1487,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         foreach (var d in _radioIndex.Stations)
         {
             string iconPath = string.IsNullOrWhiteSpace(d.LogoPath) || !File.Exists(d.LogoPath)
-                ? Awc.Plugin.Rage.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
+                ? LogoProvider?.ResolveLogoPath(d.Name, _paths) ?? string.Empty
                 : d.LogoPath;
             d.LogoPath = iconPath;
             var bmp = LogoBitmapHelper.LoadFromFile(iconPath);
@@ -1532,7 +1501,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             Podcasts.Add(pod);
         }
 
-        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes);
+        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes, _radioIndex.AlbumName);
         foreach (var pl in catalog.Playlists)
         {
             OnDemandPlaylists.Add(pl);
@@ -1551,19 +1520,18 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         {
             RpfPath = rpf;
             _settings.RpfPath = rpf;
-            // Auto-detect ttdb_ui.ttpf next to audio.rpf if not yet set
-            if (string.IsNullOrWhiteSpace(TtpfPath))
+            var matched = GameRegistry.FindForPath(rpf);
+            if (matched is not null && matched.HasCapability(GameCapabilities.LiveRadio))
             {
-                string? dir = Path.GetDirectoryName(rpf);
-                if (!string.IsNullOrEmpty(dir))
-                {
-                    string autoTtpf = Path.Combine(dir, "data", "ttdb", "ui", "ttdb_ui.ttpf");
-                    if (File.Exists(autoTtpf))
-                    {
-                        TtpfPath = autoTtpf;
-                        _settings.TtpfPath = autoTtpf;
-                    }
-                }
+                ActivePlugin = matched;
+                _settings.LastGameId = matched.GameId;
+                OnPropertyChanged(nameof(HasLogoExtraction));
+                OnPropertyChanged(nameof(HasPackExport));
+                OnPropertyChanged(nameof(HasAuxResourceFile));
+                OnPropertyChanged(nameof(PrimarySourceLabel));
+                OnPropertyChanged(nameof(AuxResourceLabel));
+                OnPropertyChanged(nameof(SetupPromptText));
+                OnPropertyChanged(nameof(SetupButtonText));
             }
         }
         if (!string.IsNullOrWhiteSpace(ttpf))
@@ -1579,7 +1547,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         }
         else
         {
-            StatusText = "Select audio.rpf to load stations.";
+            StatusText = $"Select {PrimarySourceLabel} to load stations.";
         }
     }
 
@@ -1589,9 +1557,14 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
     private async Task LoadOrBuildIndexInternalAsync(bool forceRebuild)
     {
         if (IsBusy) return;
-        if (string.IsNullOrWhiteSpace(RpfPath) || !File.Exists(RpfPath))
+        if (RadioProvider is not { } radioProvider)
         {
-            StatusText = "Please select a valid audio.rpf file first.";
+            StatusText = "No radio-capable game plugin is registered.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(RpfPath) || (!File.Exists(RpfPath) && !Directory.Exists(RpfPath)))
+        {
+            StatusText = $"Please select a valid {PrimarySourceLabel} first.";
             return;
         }
 
@@ -1604,7 +1577,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var doc = await Task.Run(() => RadioIndexBuilder.LoadOrBuild(
+            var doc = await Task.Run(() => radioProvider.LoadOrBuildIndex(
                 RpfPath,
                 TtpfPath,
                 _paths,
@@ -1646,7 +1619,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
         foreach (var d in _radioIndex.Stations)
         {
             string iconPath = string.IsNullOrWhiteSpace(d.LogoPath) || !File.Exists(d.LogoPath)
-                ? Awc.Plugin.Rage.Textures.StationLogoCatalog.ResolveIconPath(d.Name, _paths)
+                ? LogoProvider?.ResolveLogoPath(d.Name, _paths) ?? string.Empty
                 : d.LogoPath;
             d.LogoPath = iconPath;
             var bmp = LogoBitmapHelper.LoadFromFile(iconPath);
@@ -1660,7 +1633,7 @@ public sealed partial class RadioMainViewModel : ObservableObject, IDisposable
             Podcasts.Add(pod);
         }
 
-        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes);
+        var catalog = OnDemandCatalog.Build(_radioIndex.Stations, _radioIndex.Album, _radioIndex.Jukeboxes, _radioIndex.AlbumName);
         foreach (var pl in catalog.Playlists)
         {
             OnDemandPlaylists.Add(pl);
@@ -1707,7 +1680,7 @@ public sealed partial class SelectablePackItem : ObservableObject
 
     [ObservableProperty] private bool _isSelected;
 
-    public SelectablePackItem(PackDescriptor d, bool selected)
+    public SelectablePackItem(PackSummary d, bool selected)
     {
         Id = d.Id;
         Name = d.Name;

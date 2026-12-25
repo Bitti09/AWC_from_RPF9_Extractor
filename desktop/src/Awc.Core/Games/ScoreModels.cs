@@ -168,3 +168,15 @@ public sealed class ScoreCacheDocument
     public List<ScorePiece> Pieces { get; set; } = [];
     public MusicModel Music { get; set; } = new();
 }
+
+public sealed record ScoreStoryItem(uint Key, IReadOnlyList<uint> Stages, IReadOnlyList<uint> SectionKeys, object NativeEvent);
+
+public sealed record ScoreStoryOutcome(uint SectionKey, IReadOnlyList<string> Why, int SyncCycle, int SyncAt);
+
+/// <summary>Optional story-event loader for the interactive live score window.</summary>
+public interface IScoreStoryProvider
+{
+    IReadOnlyList<ScoreStoryItem> LoadStory(string path, MusicModel model, Action<string>? status = null);
+    IReadOnlyList<ScoreStoryOutcome> EvaluateOutcomes(ScoreStoryItem item, Func<uint, bool> hasPlayed, uint lastSectionKey);
+    List<ScorePart> PartsOf(MusicScoreDef score, IReadOnlyList<ScoreSectionDef>? sections = null);
+}

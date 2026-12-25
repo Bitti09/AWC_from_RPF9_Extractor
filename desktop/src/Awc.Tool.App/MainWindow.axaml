@@ -1,11 +1,10 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Awc.Tool.App.ViewModels"
-        xmlns:ctrl="using:Awc.Tool.App.Controls"
-        xmlns:score="using:Awc.Core.Score"
+        xmlns:games="using:Awc.Core.Games"
         x:Class="Awc.Tool.App.MainWindow"
         x:DataType="vm:ToolMainViewModel"
-        Title="{Binding Loc[app_tool_title]}"
+        Title="{Binding WindowTitle}"
         Icon="avares://Awc.UI.Common/Assets/app-icon.png"
         Width="1360"
         Height="860"
@@ -13,36 +12,39 @@
         MinHeight="680">
 
   <DockPanel Margin="16,14">
-    <!-- Modern Sleek Top Header Card -->
+    <!-- Top Header Card -->
     <Border DockPanel.Dock="Top" Classes="card" Padding="14,10" Margin="0,0,0,12">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <TextBlock Text="AWC-TOOL" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" Margin="0,0,16,0" />
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+        <TextBlock Text="GAME AUDIO TOOL" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" Margin="0,0,14,0" />
 
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Classes="accent" Content="{Binding Loc[btn_scan_folder]}" Click="OnScanFolderClick" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,14,0">
+          <TextBlock Text="{Binding Loc[lbl_game]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" FontSize="12" />
+          <ComboBox ItemsSource="{Binding GameOptions}" SelectedItem="{Binding SelectedGameOption}" MinWidth="190" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="accent" Content="{Binding Loc[btn_open_folder]}" Click="OnScanFolderClick" />
           <Button Content="{Binding Loc[btn_open_files]}" Click="OnOpenFilesClick" />
           <Button Content="{Binding Loc[btn_clear]}" Command="{Binding ClearListCommand}" />
-          <Button Content="{Binding Loc[btn_logos]}" Command="{Binding ExtractStationLogosCommand}" />
-          <Button Content="{Binding Loc[btn_names_menu]}">
+          <Button Content="{Binding Loc[btn_logos]}" Command="{Binding ExtractLogosCommand}" IsVisible="{Binding HasLogoExtraction}" />
+          <Button Content="{Binding Loc[btn_names_menu]}" IsVisible="{Binding HasNameImport}">
             <Button.Flyout>
               <Flyout Placement="BottomEdgeAlignedLeft">
-                <StackPanel Spacing="6" Width="240" Margin="4">
-                  <Button Content="{Binding Loc[btn_names_game]}" Command="{Binding ReadNamesFromGameFilesCommand}" HorizontalAlignment="Stretch" />
-                  <Button Content="OpenVI-CE names…" Click="OnImportOpenViNamesClick" HorizontalAlignment="Stretch"
-                          ToolTip.Tip="Rename streams from your local copy of OpenVI-CE/GTA6-StringsDatabase (GTA6/ArchiveItems/audio.txt). Data stays in your AppData; credit: OpenVI-CE." />
-                  <Button Content="{Binding Loc[btn_names_credits]}" Click="OnImportCreditsClick" HorizontalAlignment="Stretch" />
-                  <Button Content="{Binding Loc[btn_names_import]}" Click="OnImportNamesClick" HorizontalAlignment="Stretch" />
-                  <Button Content="{Binding Loc[btn_names_export]}" Click="OnExportStreamNamesClick" HorizontalAlignment="Stretch" />
-                  <Separator />
-                  <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" HorizontalAlignment="Stretch" />
-                  <Button Content="{Binding Loc[btn_clear_names]}" Command="{Binding ClearAllNamesCommand}" HorizontalAlignment="Stretch" />
-                </StackPanel>
+                <ItemsControl ItemsSource="{Binding NameImportActions}" Width="260" Margin="4">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="games:NameImportAction">
+                      <Button Content="{Binding Label}" ToolTip.Tip="{Binding ToolTip}"
+                              Click="OnNameImportActionClick" Tag="{Binding}"
+                              HorizontalAlignment="Stretch" Margin="0,0,0,4" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </Flyout>
             </Button.Flyout>
           </Button>
         </StackPanel>
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Content="{Binding Loc[btn_settings]}" Click="OnOpenSettingsClick" />
         </StackPanel>
       </Grid>
@@ -51,98 +53,61 @@
     <!-- Bottom Export & Player Card -->
     <Border DockPanel.Dock="Bottom" Classes="card" Padding="14,10" Margin="0,12,0,0">
       <StackPanel Spacing="8">
-        <!-- Now Playing + Live Multi-Stem Mixer Row (visible when playing / multi-stem active) -->
         <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasNowPlaying}">
           <TextBlock Text="{Binding Loc[lbl_now_playing]}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
           <TextBlock Grid.Column="1" Text="{Binding NowPlayingText}" FontSize="13" FontWeight="SemiBold"
                      Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         </Grid>
 
-        <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1"
-                CornerRadius="8" Padding="10,6" IsVisible="{Binding HasActiveStems}">
-          <DockPanel>
-            <TextBlock DockPanel.Dock="Left" Text="LIVE STEMS:" FontSize="11" FontWeight="Bold"
-                       Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
-            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-              <ItemsControl ItemsSource="{Binding ActiveStems}">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="12" />
-                  </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                      <CheckBox Content="{Binding Name}" IsChecked="{Binding IsEnabled}" FontSize="12" VerticalAlignment="Center" />
-                      <Slider Width="96" Minimum="0" Maximum="2" Value="{Binding Volume, Mode=TwoWay}" VerticalAlignment="Center"
-                              ToolTip.Tip="Stem level (0 = silent, 1 = as mixed, 2 = +6 dB)" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </ScrollViewer>
-          </DockPanel>
-        </Border>
-
-        <!-- Native SoundFlow Player Row -->
         <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,120">
           <Button Classes="accent" Content="{Binding PlayButtonText}" Command="{Binding TogglePlayPauseCommand}" Width="96" Margin="0,0,8,0" />
           <Button Grid.Column="1" Content="{Binding Loc[btn_stop]}" Command="{Binding StopPlaybackCommand}" Width="74" Margin="0,0,12,0" />
           <Button Grid.Column="2" Content="{Binding TimeDisplay}" Command="{Binding CycleTimeDisplayModeCommand}"
                   Background="Transparent" BorderThickness="0" Padding="8,4" Margin="0,0,10,0"
-                  FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}"
-                  ToolTip.Tip="Click to switch elapsed / remaining" VerticalAlignment="Center" />
-          <Slider x:Name="SeekSlider" Grid.Column="3" Minimum="0" Maximum="{Binding SeekMaximum}" Value="{Binding SeekPosition}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="4" Text="{Binding Loc[lbl_volume]}" VerticalAlignment="Center" Margin="12,0,8,0"
-                     Foreground="{DynamicResource VcMutedBrush}" />
+                  FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+          <Slider x:Name="SeekSlider" Grid.Column="3" Minimum="0" Maximum="{Binding SeekMaximum}" Value="{Binding SeekPosition}" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="4" Text="{Binding Loc[lbl_volume]}" VerticalAlignment="Center" Margin="12,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
           <Slider Grid.Column="5" Minimum="0" Maximum="1" Value="{Binding Volume}" VerticalAlignment="Center" />
         </Grid>
 
-        <!-- Playback features: a compact button with a flyout, not a floating expander -->
-        <Button Content="{Binding Loc[lbl_speed]}" HorizontalAlignment="Left" Padding="10,5"
-                ToolTip.Tip="Speed, balance, loop points, EQ, night mode and the spectrum">
+        <Button Content="{Binding Loc[lbl_speed]}" HorizontalAlignment="Left" Padding="10,5">
           <Button.Flyout>
             <Flyout Placement="TopEdgeAlignedLeft">
               <StackPanel Width="620" Spacing="8">
-
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
-              <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-              <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
-              <TextBlock Grid.Column="2" Text="{Binding PlaybackSpeed, StringFormat={}{0:F2}x}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
-              <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_balance]}" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
-              <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Pan}" VerticalAlignment="Center" Margin="0,0,8,0" />
-              <ToggleButton Grid.Column="5" Content="{Binding Loc[lbl_night_mode]}" IsChecked="{Binding NightModeCompressor}" Padding="8,4" Margin="4,0" />
-              <Button Grid.Column="6" Content="{Binding Loc[btn_loop_a]}" Command="{Binding SetLoopACommand}" Padding="8,4" Margin="4,0" />
-              <Button Grid.Column="7" Content="{Binding Loc[btn_loop_b]}" Command="{Binding SetLoopBCommand}" Padding="8,4" Margin="4,0" />
-              <Button Grid.Column="8" Content="{Binding Loc[btn_loop_clear]}" Command="{Binding ClearLoopCommand}" Padding="8,4" Margin="4,0" />
-              <TextBlock Grid.Column="9" Text="{Binding LoopLabel}" VerticalAlignment="Center" Margin="6,0" Foreground="{DynamicResource VcSunBrush}" FontSize="12" />
-              <TextBlock Grid.Column="10" Text="{Binding EqSummaryText}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" TextAlignment="Right" />
-            </Grid>
-            <StackPanel x:Name="EqSliderPanel" />
-            <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
-                       Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-          
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,*">
+                  <TextBlock Text="{Binding Loc[lbl_speed]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
+                  <Slider Grid.Column="1" Minimum="0.25" Maximum="2" Value="{Binding PlaybackSpeed}" VerticalAlignment="Center" Margin="8,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding PlaybackSpeed, StringFormat={}{0:F2}x}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+                  <TextBlock Grid.Column="3" Text="{Binding Loc[lbl_balance]}" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
+                  <Slider Grid.Column="4" Minimum="0" Maximum="1" Value="{Binding Pan}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                  <ToggleButton Grid.Column="5" Content="{Binding Loc[lbl_night_mode]}" IsChecked="{Binding NightModeCompressor}" Padding="8,4" Margin="4,0" />
+                  <Button Grid.Column="6" Content="{Binding Loc[btn_loop_a]}" Command="{Binding SetLoopACommand}" Padding="8,4" Margin="4,0" />
+                  <Button Grid.Column="7" Content="{Binding Loc[btn_loop_b]}" Command="{Binding SetLoopBCommand}" Padding="8,4" Margin="4,0" />
+                  <Button Grid.Column="8" Content="{Binding Loc[btn_loop_clear]}" Command="{Binding ClearLoopCommand}" Padding="8,4" Margin="4,0" />
+                  <TextBlock Grid.Column="9" Text="{Binding LoopLabel}" VerticalAlignment="Center" Margin="6,0" Foreground="{DynamicResource VcSunBrush}" FontSize="12" />
+                  <TextBlock Grid.Column="10" Text="{Binding EqSummaryText}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" TextAlignment="Right" />
+                </Grid>
+                <StackPanel x:Name="EqSliderPanel" />
+                <TextBlock Text="{Binding SpectrumText}" FontFamily="Consolas,Monospace" FontSize="12"
+                           Foreground="{DynamicResource VcSunBrush}" IsVisible="{Binding SpectrumText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
               </StackPanel>
             </Flyout>
           </Button.Flyout>
         </Button>
 
-        <!-- Export Controls Row -->
         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
           <TextBlock Text="{Binding Loc[lbl_outdir]}" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
           <TextBox Grid.Column="1" Text="{Binding OutputFolder}" Margin="0,0,6,0" />
           <Button Grid.Column="2" Content="…" Click="OnPickOutputFolderClick" Width="36" Margin="0,0,6,0" />
-          <Button Grid.Column="3" Content="{Binding Loc[btn_open]}" Command="{Binding OpenOutputFolderCommand}" Margin="0,0,10,0" ToolTip.Tip="Open output folder" />
-          <CheckBox Grid.Column="4" Content="M3U8" IsChecked="{Binding WriteM3u8}" VerticalAlignment="Center" Margin="0,0,10,0" ToolTip.Tip="Write playlist.m3u8 per folder" />
-          <ComboBox Grid.Column="5" ItemsSource="{Binding ExportFormats}" SelectedItem="{Binding SelectedExportFormat}" Width="185" Margin="0,0,8,0" />
-          <Button Grid.Column="6" Content="⚙" Width="34" Margin="0,0,6,0" ToolTip.Tip="Export options">
+          <Button Grid.Column="3" Content="{Binding Loc[btn_open]}" Command="{Binding OpenOutputFolderCommand}" Margin="0,0,10,0" />
+          <CheckBox Grid.Column="4" Content="M3U8" IsChecked="{Binding WriteM3u8}" VerticalAlignment="Center" Margin="0,0,10,0" />
+          <ComboBox Grid.Column="5" ItemsSource="{Binding ExportFormats}" SelectedItem="{Binding SelectedExportFormat}" Width="175" Margin="0,0,8,0" />
+          <Button Grid.Column="6" Content="⚙" Width="34" Margin="0,0,6,0">
             <Button.Flyout>
               <Flyout Placement="TopEdgeAlignedLeft">
                 <StackPanel Spacing="6" Width="260" Margin="4">
-                  <TextBlock Text="Exports always pass through full audio, headroom &amp; metadata." FontSize="11" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
                   <CheckBox Content="{Binding Loc[opt_sidecar]}" IsChecked="{Binding ExportJsonSidecar}" />
-                  <CheckBox Content="{Binding Loc[opt_headroom]}" IsChecked="{Binding ApplyHeadroom}" ToolTip.Tip="Applies to in-tool playback; exports always pass through container headroom." />
+                  <CheckBox Content="Apply container headroom" IsChecked="{Binding ApplyHeadroom}" />
                   <Separator />
                   <TextBlock Text="{Binding FfmpegStatusText}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -151,7 +116,7 @@
           </Button>
           <Button Grid.Column="7" Content="{Binding Loc[btn_extract_sel]}" Click="OnExtractSelectedClick" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
           <Button Grid.Column="8" Content="{Binding Loc[btn_extract_all]}" Command="{Binding ExtractAllFilteredStreamsCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
-          <Button Grid.Column="9" Content="WAV / FLAC ▾" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="Quick export selected stream as WAV or FLAC">
+          <Button Grid.Column="9" Content="WAV / FLAC ▾" IsEnabled="{Binding !IsBusy}">
             <Button.Flyout>
               <MenuFlyout Placement="TopEdgeAlignedRight">
                 <MenuItem Header="{Binding Loc[btn_sel_wav]}" Click="OnExtractWavClick" />
@@ -161,7 +126,6 @@
           </Button>
         </Grid>
 
-        <!-- Progress & Status Row -->
         <Grid ColumnDefinitions="*,Auto,Auto">
           <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" />
           <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding ProgressValue}" Width="220" Height="6"
@@ -171,17 +135,16 @@
       </StackPanel>
     </Border>
 
-    <!-- Main 4-Tab Workspace -->
+    <!-- Main Workspace (Capability-gated optional tabs) -->
     <TabControl SelectedIndex="{Binding SelectedTabIndex}">
-      <!-- Tab 1: Archives & Streams -->
+      <!-- Tab 1: Generic Audio Browser (always visible) -->
       <TabItem Header="{Binding Loc[tab_streams]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
-              <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" Margin="0,0,14,0" />
-              <CheckBox Content="Group by container" IsChecked="{Binding GroupByContainer}" Margin="0,0,14,0" ToolTip.Tip="Group streams by their AWC container (offset &amp; name)" />
+              <TextBlock Text="Group:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource VcMutedBrush}" />
+              <ComboBox ItemsSource="{Binding GroupingModes}" SelectedItem="{Binding SelectedGroupingMode}" Width="125" Margin="0,0,14,0" />
               <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" Margin="0,0,14,0" />
-              <CheckBox Content="{Binding Loc[chk_split_mixes]}" IsChecked="{Binding SplitMixesAtMarkers}" Margin="0,0,14,0" />
               <TextBlock Text="{Binding Loc[lbl_min_dur]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource VcMutedBrush}" />
               <NumericUpDown Value="{Binding MinDurationSeconds}" Minimum="0" Maximum="3600" Increment="10" Width="110" Margin="0,0,14,0" />
               <TextBlock Text="{Binding Loc[lbl_codec_filter]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource VcMutedBrush}" />
@@ -193,25 +156,20 @@
               <TextBlock Text="{Binding StreamSummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
             </WrapPanel>
 
-            <!-- Column header bar for the hierarchical stream tree -->
             <Border DockPanel.Dock="Top" Background="{DynamicResource VcElevatedBrush}" CornerRadius="8,8,0,0" Padding="34,7,14,7" Margin="0,0,0,2">
-              <Grid ColumnDefinitions="2.2*,1.3*,94,64,62,74,82,Auto">
-                <TextBlock Text="Station / Title" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Text="Artist" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="2" Text="Stream ID" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="3" Text="Codec" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="4" Text="Ch" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="5" Text="Length" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="6" Text="Size" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                <Button Grid.Column="7" Content="{Binding Loc[tool_info_drawer]}" Command="{Binding ToggleInfoDrawerCommand}"
-                        Padding="8,2" FontSize="11.5" Margin="8,0,0,0"
-                        IsVisible="{Binding !IsInfoDrawerOpen}"
-                        ToolTip.Tip="Open Stream info panel" />
+              <Grid ColumnDefinitions="2.2*,1.3*,94,82,62,74,82">
+                <TextBlock Text="Group / Title" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="1" Text="Artist / Meta" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="2" Text="ID" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="3" Text="Codec" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="4" Text="Ch" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="5" Text="Length" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Grid.Column="6" Text="Size" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
               </Grid>
             </Border>
 
-            <!-- Stream info: a right drawer, not an expander over the list -->
-            <Border DockPanel.Dock="Right" Width="380" Margin="12,0,0,0" Padding="10"
+            <!-- Dynamic Info Drawer -->
+            <Border DockPanel.Dock="Right" Width="360" Margin="12,0,0,0" Padding="10"
                     Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}"
                     BorderThickness="1" CornerRadius="10" IsVisible="{Binding IsInfoDrawerOpen}">
               <DockPanel>
@@ -222,77 +180,63 @@
                 </Grid>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                   <StackPanel Spacing="10">
-                <Canvas x:Name="WaveformCanvas" Height="72" Background="{DynamicResource VcNightBrush}"
-                        IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                <Grid ColumnDefinitions="Auto,Auto,Auto" HorizontalAlignment="Left"
-                      IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}">
-                  <StackPanel>
-                    <TextBlock Text="{Binding Loc[info_kind]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.KindText}" FontSize="12.5" />
-                    <TextBlock Text="{Binding Loc[lbl_format]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.CodecText}" FontSize="12.5" />
-                    <TextBlock Text="{Binding Loc[info_channels]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.ChannelsText}" FontSize="12.5" />
-                    <TextBlock Text="{Binding Loc[info_rate]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.RateText}" FontSize="12.5" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="1" Margin="24,0,0,0">
-                    <TextBlock Text="{Binding Loc[info_samples]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.SamplesText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                    <TextBlock Text="{Binding Loc[info_duration]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.DurationText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                    <TextBlock Text="{Binding Loc[info_headroom]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.HeadroomText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="2" Margin="24,0,0,0">
-                    <TextBlock Text="{Binding Loc[info_peak]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.PeakText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                    <TextBlock Text="{Binding Loc[info_loop]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.LoopText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                    <TextBlock Text="{Binding Loc[info_play_range]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding SelectedStreamInfo.PlayText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
-                  </StackPanel>
-                </Grid>
+                    <Canvas x:Name="WaveformCanvas" Height="72" Background="{DynamicResource VcNightBrush}"
+                            IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto"
+                          IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}">
+                      <StackPanel Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Loc[info_kind]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.KindText}" FontSize="12.5" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Loc[lbl_format]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.CodecText}" FontSize="12.5" />
+                      </StackPanel>
+                      <StackPanel Grid.Row="1" Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Loc[info_channels]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.ChannelsText}" FontSize="12.5" />
+                      </StackPanel>
+                      <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,6">
+                        <TextBlock Text="{Binding Loc[info_rate]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.RateText}" FontSize="12.5" />
+                      </StackPanel>
+                      <StackPanel Grid.Row="2">
+                        <TextBlock Text="{Binding Loc[info_samples]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.SamplesText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
+                      </StackPanel>
+                      <StackPanel Grid.Row="2" Grid.Column="1">
+                        <TextBlock Text="{Binding Loc[info_duration]}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                        <TextBlock Text="{Binding SelectedStreamInfo.DurationText}" FontSize="12.5" FontFamily="Consolas,Monospace" />
+                      </StackPanel>
+                    </Grid>
 
-                <StackPanel Spacing="10">
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding Loc[info_markers]}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" Margin="0,0,0,4" />
-                    <ListBox ItemsSource="{Binding SelectedStreamInfo.Markers}" MaxHeight="140" DoubleTapped="OnMarkerDoubleTapped">
-                      <ListBox.ItemTemplate>
-                        <DataTemplate>
-                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
-                            <TextBlock Text="{Binding Name}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="{Binding Value}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
-                            <TextBlock Grid.Column="2" Text="{Binding Seconds}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
+                    <!-- Plugin-supplied metadata rows -->
+                    <ItemsControl ItemsSource="{Binding SelectedStreamInfo.PluginRows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="games:AudioInfoRow">
+                          <Grid ColumnDefinitions="110,*" Margin="0,2">
+                            <TextBlock Text="{Binding Label}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
+                            <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace" TextWrapping="Wrap" />
                           </Grid>
                         </DataTemplate>
-                      </ListBox.ItemTemplate>
-                    </ListBox>
-                  </DockPanel>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding Loc[info_chunks]}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" Margin="0,0,0,4" />
-                    <ScrollViewer MaxHeight="180" HorizontalScrollBarVisibility="Auto">
-                      <StackPanel Spacing="2">
-                        <ItemsControl ItemsSource="{Binding SelectedStreamInfo.Chunks}">
-                          <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                              <TextBlock Text="{Binding Display}" FontFamily="Consolas,Monospace" FontSize="11.5" TextWrapping="Wrap" />
-                            </DataTemplate>
-                          </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <ItemsControl ItemsSource="{Binding SelectedStreamInfo.RawChunks}" Margin="0,4,0,0">
-                          <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                              <TextBlock Text="{Binding Display}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
-                            </DataTemplate>
-                          </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                      </StackPanel>
-                    </ScrollViewer>
-                  </DockPanel>
-                </StackPanel>
-              
+                    <!-- Markers -->
+                    <DockPanel IsVisible="{Binding SelectedStreamInfo, Converter={x:Static ObjectConverters.IsNotNull}}">
+                      <TextBlock DockPanel.Dock="Top" Text="{Binding Loc[info_markers]}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" Margin="0,0,0,4" />
+                      <ListBox ItemsSource="{Binding SelectedStreamInfo.Markers}" MaxHeight="140" DoubleTapped="OnMarkerDoubleTapped">
+                        <ListBox.ItemTemplate>
+                          <DataTemplate>
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                              <TextBlock Text="{Binding Name}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Grid.Column="1" Text="{Binding Value}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
+                              <TextBlock Grid.Column="2" Text="{Binding Seconds}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource VcMutedBrush}" />
+                            </Grid>
+                          </DataTemplate>
+                        </ListBox.ItemTemplate>
+                      </ListBox>
+                    </DockPanel>
                   </StackPanel>
                 </ScrollViewer>
               </DockPanel>
@@ -301,14 +245,6 @@
             <TreeView ItemsSource="{Binding StreamTreeNodes}"
                       SelectedItem="{Binding SelectedStreamNode}"
                       DoubleTapped="OnStreamDoubleTapped">
-              <TreeView.ContextMenu>
-                <ContextMenu>
-                  <MenuItem Header="{Binding Loc[ctx_set_title_artist]}" Click="OnContextSetTitleArtistClick" />
-                  <MenuItem Header="{Binding Loc[ctx_remove_name]}" Click="OnContextRemoveNameClick" />
-                  <Separator />
-                  <MenuItem Header="{Binding Loc[ctx_rename_group]}" Click="OnContextRenameGroupClick" />
-                </ContextMenu>
-              </TreeView.ContextMenu>
               <TreeView.Styles>
                 <Style Selector="TreeViewItem" x:CompileBindings="False">
                   <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay, FallbackValue=False}" />
@@ -324,10 +260,10 @@
                   </StackPanel>
                 </TreeDataTemplate>
                 <DataTemplate DataType="vm:StreamRowItem">
-                  <Grid ColumnDefinitions="2.2*,1.3*,94,64,62,74,82" Margin="0,1">
+                  <Grid ColumnDefinitions="2.2*,1.3*,94,82,62,74,82" Margin="0,1">
                     <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Text="{Binding Artist}" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Text="{Binding StreamIdHex}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="{Binding IdHex}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="3" Text="{Binding CodecBadge}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="4" Text="{Binding ChannelsLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Consolas,Monospace" FontSize="12" VerticalAlignment="Center" />
@@ -336,373 +272,120 @@
                 </DataTemplate>
               </TreeView.DataTemplates>
             </TreeView>
-
-
           </DockPanel>
         </Border>
       </TabItem>
 
-      <!-- Tab 2: Interactive Score & Branches (1:1 vertical split like Python awc_score_ui.py) -->
-      <TabItem Header="{Binding Loc[score_title]}">
+      <!-- Tab 2: Interactive Score (Capability-gated) -->
+      <TabItem Header="{Binding Loc[score_title]}" IsVisible="{Binding HasInteractiveScore}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
               <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
-                <TextBlock Text="audio.rpf:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
-                <TextBox Grid.Column="1" Text="{Binding ScoreArchivePath}" Margin="0,0,6,0" />
+                <TextBlock Text="{Binding PrimarySourceLabel}" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBox Grid.Column="1" Text="{Binding Score.ArchivePath}" Margin="0,0,6,0" />
                 <Button Grid.Column="2" Content="…" Click="OnPickScoreArchiveClick" Width="36" Margin="0,0,6,0" />
-                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[score_read]}" Command="{Binding ScanScoreArchiveCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
-                <Button Grid.Column="4" Content="{Binding Loc[score_packs]}" Click="OnExportScorePacksClick" IsEnabled="{Binding !IsBusy}" />
+                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[score_read]}" Command="{Binding Score.ScanArchiveCommand}" IsEnabled="{Binding !IsBusy}" Margin="0,0,6,0" />
+                <Button Grid.Column="4" Content="Interactive player…" Click="OnOpenScoreLiveClick" />
               </Grid>
               <WrapPanel Orientation="Horizontal">
-                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding ScoreSearch}" Width="220" Margin="0,0,8,0" />
-                <Button Content="Filter ⚙" Padding="9,5" Margin="0,0,8,0" ToolTip.Tip="Score filters, headroom, names export &amp; tree controls">
-                  <Button.Flyout>
-                    <Flyout Placement="BottomEdgeAlignedLeft">
-                      <StackPanel Spacing="8" Width="260" Margin="4">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                          <TextBlock Text="Min sec:" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-                          <NumericUpDown Value="{Binding ScoreMinSeconds}" Minimum="0" Maximum="600" Increment="10" Width="110" />
-                        </StackPanel>
-                        <CheckBox Content="{Binding Loc[score_chk_stems]}" IsChecked="{Binding ScoreStemsOnly}" IsEnabled="{Binding CanToggleScoreStems}" />
-                        <CheckBox Content="Flat −6 dB headroom" IsChecked="{Binding ScoreFlatHeadroom}"
-                                  ToolTip.Tip="Play the stems at SparkIV's flat -6 dB instead of their own mix levels from the music chunk. The clip's AWC headroom stays applied either way." />
-                        <Separator />
-                        <Button Content="{Binding Loc[score_btn_export_names]}" Click="OnExportScoreNamesClick" HorizontalAlignment="Stretch" />
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                          <Button Content="Expand all" Command="{Binding ExpandAllScoreCommand}" Padding="9,5" />
-                          <Button Content="Collapse all" Command="{Binding CollapseAllScoreCommand}" Padding="9,5" />
-                        </StackPanel>
-                      </StackPanel>
-                    </Flyout>
-                  </Button.Flyout>
-                </Button>
-                <Button Content="Interactive player…" Click="OnOpenScoreLiveClick" Margin="0,0,6,0"
-                        ToolTip.Tip="Play the selected piece live: sections as pads, switching on the next bar or beat, follow on/off, stem mixer." />
-                <Button Content="Mission flow…" Click="OnOpenScoreMissionFlowClick" Margin="0,0,12,0"
-                        ToolTip.Tip="Open the score's full section list and story Mission Flow events." />
-                <TextBlock Text="{Binding Loc[score_lbl_branch]}" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource VcMutedBrush}" />
-                <ComboBox ItemsSource="{Binding ActiveBranches}" SelectedItem="{Binding SelectedBranch}" Width="195" Margin="0,0,6,0">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                      <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <Button Classes="accent" Content="{Binding Loc[score_btn_play_branch]}" Command="{Binding PlayBranchSequenceCommand}" Padding="9,5" Margin="0,0,5,0" />
-                <Button Content="{Binding Loc[score_btn_branch_mix]}" Command="{Binding ExportBranchMixCommand}" Padding="9,5" Margin="0,0,10,0" />
-                <TextBlock Text="{Binding ScoreCountText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBox PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding Score.Search}" Width="220" Margin="0,0,8,0" />
+                <NumericUpDown Value="{Binding Score.MinSeconds}" Minimum="0" Maximum="600" Increment="10" Width="110" Margin="0,0,8,0" />
+                <CheckBox Content="{Binding Loc[score_chk_stems]}" IsChecked="{Binding Score.StemsOnly}" Margin="0,0,8,0" />
+                <CheckBox Content="Flat −6 dB headroom" IsChecked="{Binding Score.FlatHeadroom}" Margin="0,0,8,0" />
+                <Button Content="{Binding Loc[score_btn_export_names]}" Click="OnExportScoreNamesClick" Margin="0,0,8,0" />
+                <Button Content="Mission flow…" Click="OnOpenScoreMissionFlowClick" Margin="0,0,8,0" />
+                <TextBlock Text="{Binding Score.SummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
               </WrapPanel>
             </StackPanel>
 
-            <!-- 3-Way Split: Top-Left = 6 Score Categories, Top-Right = Selected Category Subgroups/Pieces, Bottom Full-Width = Stems -->
-            <Grid RowDefinitions="3*,8,1.5*">
-              <Grid Grid.Row="0" ColumnDefinitions="235,12,*">
-                <!-- Top-Left Rail: Exact 6 Score Categories -->
-                <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="6">
-                  <ListBox ItemsSource="{Binding ScoreTreeNodes}" SelectedItem="{Binding SelectedScoreCategory}">
-                    <ListBox.ItemTemplate>
-                      <DataTemplate DataType="vm:ScoreGroupNode">
-                        <StackPanel Spacing="2" Margin="4,4">
-                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
-                          <StackPanel Orientation="Horizontal" Spacing="6">
-                            <TextBlock Text="{Binding PiecesCountText}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
-                            <TextBlock Text="•" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" />
-                            <TextBlock Text="{Binding DurationText}" FontSize="11" FontFamily="Consolas,Monospace" Foreground="{DynamicResource VcMutedBrush}" />
-                          </StackPanel>
-                        </StackPanel>
-                      </DataTemplate>
-                    </ListBox.ItemTemplate>
-                  </ListBox>
-                </Border>
-
-                <!-- Top-Right Pane: Subgroups & Pieces of Selected Category -->
-                <DockPanel Grid.Column="2">
-                  <Border DockPanel.Dock="Top" Background="{DynamicResource VcElevatedBrush}" CornerRadius="8,8,0,0" Padding="34,7,14,7" Margin="0,0,0,2">
-                    <Grid ColumnDefinitions="2.0*,78,56,88,1.3*,1.2*">
-                      <TextBlock Text="Title" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                      <TextBlock Grid.Column="1" Text="Length" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                      <TextBlock Grid.Column="2" Text="BPM" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                      <TextBlock Grid.Column="3" Text="Parts" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                      <TextBlock Grid.Column="4" Text="Original Name" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                      <TextBlock Grid.Column="5" Text="Imported Name" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                    </Grid>
-                  </Border>
-
-                  <TreeView ItemsSource="{Binding SelectedScoreCategory.Children}"
-                            SelectedItem="{Binding SelectedScoreNode}"
-                            DoubleTapped="OnScoreDoubleTapped">
-                    <TreeView.Styles>
-                      <Style Selector="TreeViewItem" x:CompileBindings="False">
-                        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay, FallbackValue=False}" />
-                      </Style>
-                    </TreeView.Styles>
-                    <TreeView.DataTemplates>
-                      <TreeDataTemplate DataType="vm:ScoreGroupNode" ItemsSource="{Binding Children}">
-                        <Grid ColumnDefinitions="2.0*,78,56,88,1.3*,1.2*" Margin="0,1">
-                          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource VcSunBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="1" Text="{Binding DurationText}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="3" Text="{Binding PiecesCountText}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="4" Text="{Binding BranchSummary}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="5" Text="{Binding ScriptName}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        </Grid>
-                      </TreeDataTemplate>
-                      <DataTemplate DataType="vm:ScorePieceTreeRow">
-                        <Grid ColumnDefinitions="2.0*,78,56,88,1.3*,1.2*" Margin="0,1">
-                          <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="1" Text="{Binding DurationText}" FontFamily="Consolas,Monospace" FontSize="12" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="2" Text="{Binding BpmText}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="3" Text="{Binding PartsText}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="4" Text="{Binding InternalName}" Foreground="{DynamicResource VcMutedBrush}" FontFamily="Consolas,Monospace" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="5" Text="{Binding ImportedName}" Foreground="{DynamicResource VcMutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        </Grid>
-                      </DataTemplate>
-                    </TreeView.DataTemplates>
-                  </TreeView>
-                </DockPanel>
-              </Grid>
-
+            <Grid RowDefinitions="2*,8,*">
+              <DataGrid ItemsSource="{Binding Score.FilteredPieces}" SelectedItem="{Binding Score.SelectedPiece}"
+                        IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Group" Binding="{Binding Group}" Width="Auto" MinWidth="100" />
+                  <DataGridTextColumn Header="Subgroup" Binding="{Binding Subgroup}" Width="1*" MinWidth="120" />
+                  <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="2*" MinWidth="180" />
+                  <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" Width="Auto" MinWidth="80" />
+                  <DataGridTextColumn Header="BPM" Binding="{Binding Bpm}" Width="Auto" MinWidth="65" />
+                  <DataGridTextColumn Header="Parts" Binding="{Binding PartCount}" Width="Auto" MinWidth="60" />
+                </DataGrid.Columns>
+              </DataGrid>
               <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" ResizeDirection="Rows" Background="Transparent" />
-
-              <!-- Bottom Pane: Selected Piece Streams / Stems Details (matching Python awc_score_ui.py) -->
-              <Border Grid.Row="2" Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10">
-                <DockPanel>
-                  <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,8">
-                    <TextBlock Text="{Binding ScoreDetailsHeader}" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource VcSunBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <Button Grid.Column="1" Content="Play stem" Command="{Binding PlaySelectedScoreStemCommand}" Padding="10,4" Margin="8,0,6,0" />
-                    <Button Grid.Column="2" Content="Save stem" Command="{Binding SaveSelectedScoreStemCommand}" Padding="10,4" />
-                  </Grid>
-
-                  <DataGrid ItemsSource="{Binding SelectedPieceStems}"
-                            SelectedItem="{Binding SelectedScoreStem}"
-                            IsReadOnly="True"
-                            AutoGenerateColumns="False"
-                            GridLinesVisibility="Horizontal"
-                            DoubleTapped="OnScoreStemDoubleTapped">
-                    <DataGrid.Columns>
-                      <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="Auto" MinWidth="46" />
-                      <DataGridTextColumn Header="Stream ID" Binding="{Binding StreamIdHex}" Width="Auto" MinWidth="95" />
-                      <DataGridTextColumn Header="Stem Name" Binding="{Binding StemName}" Width="2*" MinWidth="180" />
-                      <DataGridTextColumn Header="Ch" Binding="{Binding ChannelsLabel}" Width="Auto" MinWidth="65" />
-                      <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" SortMemberPath="DurationSeconds" Width="Auto" MinWidth="74" />
-                      <DataGridTextColumn Header="Bank" Binding="{Binding BankName}" Width="1.4*" MinWidth="140" />
-                    </DataGrid.Columns>
-                  </DataGrid>
-                </DockPanel>
-              </Border>
+              <DataGrid Grid.Row="2" ItemsSource="{Binding Score.SelectedPieceStems}" SelectedItem="{Binding Score.SelectedStem}"
+                        IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="Auto" MinWidth="46" />
+                  <DataGridTextColumn Header="ID" Binding="{Binding StreamIdHex}" Width="Auto" MinWidth="95" />
+                  <DataGridTextColumn Header="Stem Name" Binding="{Binding StemName}" Width="2*" MinWidth="180" />
+                  <DataGridTextColumn Header="Ch" Binding="{Binding ChannelsLabel}" Width="Auto" MinWidth="65" />
+                  <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" Width="Auto" MinWidth="74" />
+                  <DataGridTextColumn Header="Bank" Binding="{Binding BankName}" Width="1.4*" MinWidth="140" />
+                </DataGrid.Columns>
+              </DataGrid>
             </Grid>
           </DockPanel>
         </Border>
       </TabItem>
 
-      <!-- Tab 3: Mission Mixes & Branch Builder -->
-      <TabItem Header="{Binding Loc[mm_title]}">
+      <!-- Tab 3: Mission Flow (Capability-gated) -->
+      <TabItem Header="{Binding Loc[mm_title]}" IsVisible="{Binding HasMissionFlow}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
-            <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" Margin="0,0,0,8">
-              <Button Content="Sources ⚙" Padding="10,5" Margin="0,0,6,0" ToolTip.Tip="Configure scripts folder &amp; optional extra names">
-                <Button.Flyout>
-                  <Flyout Placement="BottomEdgeAlignedLeft">
-                    <StackPanel Spacing="8" Width="460" Margin="4">
-                      <Grid ColumnDefinitions="110,*,Auto">
-                        <TextBlock Text="{Binding Loc[mm_scripts_dir]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-                        <TextBox Grid.Column="1" Text="{Binding ScriptsFolder}" Margin="0,0,6,0" />
-                        <Button Grid.Column="2" Content="…" Click="OnPickScriptsFolderClick" Width="36" />
-                      </Grid>
-                      <Grid ColumnDefinitions="110,*,Auto,Auto">
-                        <TextBlock Text="{Binding Loc[mm_names_file]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-                        <TextBox Grid.Column="1" Text="{Binding ExtraNamesPath}" Margin="0,0,6,0" />
-                        <Button Grid.Column="2" Content="…" Click="OnPickExtraNamesClick" Width="36" Margin="0,0,6,0" ToolTip.Tip="Pick name file" />
-                        <Button Grid.Column="3" Content="Folder…" Click="OnPickExtraNamesFolderClick" ToolTip.Tip="Pick folder of name lists" />
-                      </Grid>
-                    </StackPanel>
-                  </Flyout>
-                </Button.Flyout>
-              </Button>
-              <Button Grid.Column="1" Classes="accent" Content="{Binding Loc[mm_scan]}" Command="{Binding ScanMissionScriptsCommand}" Margin="0,0,6,0" />
-              <Button Grid.Column="2" Content="{Binding Loc[mm_export_md]}" Click="OnExportMissionMarkdownClick" IsEnabled="{Binding HasMissionScan}" Margin="0,0,10,0" />
-              <TextBox Grid.Column="4" PlaceholderText="{Binding Loc[lbl_search]}" Text="{Binding MissionSearch}" Width="200" Margin="0,0,10,0" />
-              <CheckBox Grid.Column="5" Content="{Binding Loc[mm_only_matched]}" IsChecked="{Binding OnlyMatchedMissions}" VerticalAlignment="Center" />
+            <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="0,0,0,8">
+              <TextBlock Text="Scripts:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
+              <TextBox Grid.Column="1" Text="{Binding Mission.ScriptsFolder}" Margin="0,0,6,0" />
+              <Button Grid.Column="2" Content="…" Click="OnPickScriptsFolderClick" Width="36" Margin="0,0,6,0" />
+              <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[mm_scan]}" Command="{Binding Mission.ScanScriptsCommand}" Margin="0,0,6,0" />
+              <Button Grid.Column="4" Content="{Binding Loc[mm_export_md]}" Click="OnExportMissionMarkdownClick" IsEnabled="{Binding Mission.HasScan}" Margin="0,0,10,0" />
+              <CheckBox Grid.Column="5" Content="{Binding Loc[mm_only_matched]}" IsChecked="{Binding Mission.OnlyMatched}" VerticalAlignment="Center" />
             </Grid>
-
-            <Grid ColumnDefinitions="*,8,1.15*">
-              <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
-                <DockPanel>
-                  <TextBlock DockPanel.Dock="Top" Text="MISSIONS &amp; SCORE SUBGROUPS" FontSize="11" FontWeight="Bold"
-                             Foreground="{DynamicResource VcSunBrush}" Margin="4,2,0,8" />
-                  <DataGrid ItemsSource="{Binding MissionEntries}"
-                            SelectedItem="{Binding SelectedMission}"
-                            IsReadOnly="True"
-                            AutoGenerateColumns="False"
-                            GridLinesVisibility="Horizontal">
-                    <DataGrid.Columns>
-                      <DataGridTextColumn Header="Script / Mission" Binding="{Binding Name}" Width="1.5*" MinWidth="150" />
-                      <DataGridTextColumn Header="Subgroup" Binding="{Binding ScoreSubgroup}" Width="1*" MinWidth="110" />
-                      <DataGridTextColumn Header="Events" Binding="{Binding MatchedEvents.Count}" Width="Auto" MinWidth="65" />
-                      <DataGridTextColumn Header="Format" Binding="{Binding Format}" Width="Auto" MinWidth="75" />
-                    </DataGrid.Columns>
-                  </DataGrid>
-                </DockPanel>
-              </Border>
-
-              <GridSplitter Grid.Column="1" Width="6" VerticalAlignment="Stretch" ResizeDirection="Columns" Background="Transparent" />
-
-              <Grid Grid.Column="2" RowDefinitions="*,8,1.25*">
-                <!-- Top-Right Card: Mission Flow Tree & Ordered Script Calls -->
-                <Border Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="8">
-                  <TabControl>
-                    <TabItem Header="Flow Graph">
-                      <DockPanel Margin="0,6,0,0">
-                        <TextBlock DockPanel.Dock="Bottom"
-                                   Text="Left-click node: play section · Right-click: toggle in branch mix · Drag: pan · Wheel: zoom"
-                                   FontSize="10.5" Foreground="{DynamicResource VcMutedBrush}" Margin="2,4,0,0" />
-                        <ctrl:MissionFlowGraphControl x:Name="FlowGraphControl"
-                                                      GraphData="{Binding MissionFlowGraph}"
-                                                      HighlightVersion="{Binding FlowGraphHighlightVersion}" />
-                      </DockPanel>
-                    </TabItem>
-                    <TabItem Header="Mission Flow">
-                      <TreeView ItemsSource="{Binding MissionFlowPhases}" Margin="0,6,0,0">
-                        <TreeView.Styles>
-                          <Style Selector="TreeViewItem">
-                            <Setter Property="IsExpanded" Value="True" />
-                          </Style>
-                        </TreeView.Styles>
-                        <TreeView.DataTemplates>
-                          <TreeDataTemplate DataType="vm:MissionFlowPhaseNode" ItemsSource="{Binding Items}">
-                            <TextBlock Text="{Binding Header}" FontWeight="SemiBold" FontSize="12.5"
-                                       Foreground="{DynamicResource VcSunBrush}" Padding="2,2" />
-                          </TreeDataTemplate>
-                          <DataTemplate DataType="vm:MissionFlowItemNode">
-                            <CheckBox IsChecked="{Binding IsChecked}" Margin="0,1">
-                              <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBlock Text="{Binding Title}" FontSize="12.5" VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding Meta}" FontFamily="Consolas,Monospace" FontSize="11.5"
-                                           Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                              </StackPanel>
-                            </CheckBox>
-                          </DataTemplate>
-                        </TreeView.DataTemplates>
-                      </TreeView>
-                    </TabItem>
-                    <TabItem Header="{Binding ScriptCallsHeader}">
-                      <DataGrid ItemsSource="{Binding SelectedMissionCalls}"
-                                IsReadOnly="True"
-                                AutoGenerateColumns="False"
-                                GridLinesVisibility="Horizontal"
-                                Margin="0,6,0,0">
-                        <DataGrid.Columns>
-                          <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="Auto" MinWidth="70" />
-                          <DataGridTextColumn Header="Offset" Binding="{Binding Offset}" Width="Auto" MinWidth="70" />
-                          <DataGridTextColumn Header="Hash" Binding="{Binding HashHex}" Width="Auto" MinWidth="95" />
-                          <DataGridTextColumn Header="Event Name" Binding="{Binding EventName}" Width="1.8*" MinWidth="160" />
-                        </DataGrid.Columns>
-                      </DataGrid>
-                    </TabItem>
-                  </TabControl>
-                </Border>
-
-                <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" ResizeDirection="Rows" Background="Transparent" />
-
-                <!-- Bottom-Right Card: Branch Sequence Builder -->
-                <Border Grid.Row="2" Background="{DynamicResource VcNightBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10">
-                  <DockPanel>
-                    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,8">
-                      <TextBlock Text="{Binding Loc[mm_branch_preset]}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                 FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
-                      <ComboBox Grid.Column="1" ItemsSource="{Binding ActiveBranches}" SelectedItem="{Binding SelectedBranch}"
-                                HorizontalAlignment="Stretch" MinWidth="120">
-                        <ComboBox.ItemTemplate>
-                          <DataTemplate>
-                            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                          </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                      </ComboBox>
-                      <ComboBox Grid.Column="2" ItemsSource="{Binding BranchTransitionOptions}"
-                                SelectedItem="{Binding SelectedBranchTransitionOption}"
-                                Width="148" Margin="6,0,0,0"
-                                ToolTip.Tip="Transition between consecutive branch parts (Auto = 1-bar beat-synced crossfade on matching BPM, else 1.5 s equal-power crossfade)." />
-                      <Border Grid.Column="3" Background="{DynamicResource VcElevatedBrush}" CornerRadius="8" Padding="8,4" Margin="6,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding BranchTotalDuration}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="{DynamicResource VcSunBrush}" />
-                      </Border>
-                    </Grid>
-
-                    <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-                      <Button Classes="accent" Content="{Binding Loc[score_btn_play_branch]}" Command="{Binding PlayBranchSequenceCommand}" Margin="0,0,6,4" />
-                      <Button Content="{Binding Loc[mm_btn_export_mix]}" Command="{Binding ExportBranchMixCommand}" Margin="0,0,10,4" />
-                      <Button Content="{Binding Loc[mm_btn_up]}" Command="{Binding MoveSequenceUpCommand}" Margin="0,0,6,4" />
-                      <Button Content="{Binding Loc[mm_btn_down]}" Command="{Binding MoveSequenceDownCommand}" Margin="0,0,6,4" />
-                      <Button Content="{Binding Loc[mm_btn_pause]}" Command="{Binding AddSilencePauseCommand}" Margin="0,0,6,4" />
-                      <Button Content="{Binding Loc[mm_btn_remove]}" Command="{Binding RemoveSequenceItemCommand}" Margin="0,0,0,4" />
-                    </WrapPanel>
-
-                    <Border Background="{DynamicResource VcElevatedBrush}" BorderBrush="{DynamicResource VcBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
-                      <ListBox ItemsSource="{Binding BranchSequenceItems}" SelectedIndex="{Binding SelectedSequenceIndex}">
-                        <ListBox.Styles>
-                          <Style Selector="Border.playing">
-                            <Setter Property="Background" Value="#33FF8A6C" />
-                          </Style>
-                          <Style Selector="Border.playing TextBlock">
-                            <Setter Property="Foreground" Value="{DynamicResource VcSunBrush}" />
-                            <Setter Property="FontWeight" Value="Bold" />
-                          </Style>
-                        </ListBox.Styles>
-                        <ListBox.ItemTemplate>
-                          <DataTemplate DataType="vm:BranchSequenceRow">
-                            <Border Classes.playing="{Binding IsPlaying}" CornerRadius="6" Padding="6,4">
-                              <Grid ColumnDefinitions="20,*">
-                                <TextBlock Text="{Binding PlayingGlyph}" Foreground="{DynamicResource VcSunBrush}" FontWeight="Bold" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="1" Text="{Binding DisplayText}" FontFamily="Consolas,Monospace" FontSize="12.5"
-                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                              </Grid>
-                            </Border>
-                          </DataTemplate>
-                        </ListBox.ItemTemplate>
-                      </ListBox>
-                    </Border>
-                  </DockPanel>
-                </Border>
-              </Grid>
-            </Grid>
+            <DataGrid ItemsSource="{Binding Mission.FilteredMissions}" SelectedItem="{Binding Mission.SelectedMission}"
+                      IsReadOnly="True" AutoGenerateColumns="False" GridLinesVisibility="Horizontal">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Script / Mission" Binding="{Binding Name}" Width="1.5*" MinWidth="150" />
+                <DataGridTextColumn Header="Subgroup" Binding="{Binding ScoreSubgroup}" Width="1*" MinWidth="110" />
+                <DataGridTextColumn Header="Events" Binding="{Binding MatchedEvents.Count}" Width="Auto" MinWidth="65" />
+                <DataGridTextColumn Header="Format" Binding="{Binding Format}" Width="Auto" MinWidth="75" />
+              </DataGrid.Columns>
+            </DataGrid>
           </DockPanel>
         </Border>
       </TabItem>
 
-      <!-- Tab 4: RPF9 Archive Contents -->
-      <TabItem Header="{Binding Loc[rpf_title]}">
+      <!-- Tab 4: Raw Archive Browser (Capability-gated) -->
+      <TabItem Header="{Binding Loc[rpf_title]}" IsVisible="{Binding HasRawArchiveBrowser}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
               <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
-                <TextBlock Text="RPF9:" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
-                <TextBox Grid.Column="1" Text="{Binding RpfArchivePath}" Margin="0,0,6,0" />
-                <Button Grid.Column="2" Content="…" Click="OnPickRpfClick" Width="36" Margin="0,0,6,0" />
-                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[rpf_read]}" Command="{Binding ScanRpfArchiveCommand}" Margin="0,0,6,0" />
-                <Button Grid.Column="4" Content="{Binding Loc[rpf_extract_sel]}" Command="{Binding ExtractSelectedRpfEntryCommand}" Margin="0,0,6,0" />
-                <Button Grid.Column="5" Content="{Binding Loc[rpf_save_all]}" Command="{Binding ExtractAllRpfEntriesCommand}" />
+                <TextBlock Text="{Binding RawArchive.SourceLabel}" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBox Grid.Column="1" Text="{Binding RawArchive.ArchivePath}" Margin="0,0,6,0" />
+                <Button Grid.Column="2" Content="…" Click="OnPickRawArchiveClick" Width="36" Margin="0,0,6,0" />
+                <Button Grid.Column="3" Classes="accent" Content="{Binding Loc[rpf_read]}" Command="{Binding RawArchive.ScanArchiveCommand}" Margin="0,0,6,0" />
+                <Button Grid.Column="4" Content="{Binding Loc[rpf_extract_sel]}" Click="OnExtractSelectedRawEntryClick" Margin="0,0,6,0" />
+                <Button Grid.Column="5" Content="{Binding Loc[rpf_save_all]}" Click="OnExtractAllRawEntriesClick" />
               </Grid>
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <TextBlock Text="Type:" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
-                <ComboBox ItemsSource="{Binding RpfTypeOptions}" SelectedItem="{Binding SelectedRpfType}" Width="200" />
-                <TextBlock Text="{Binding RpfSummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <ComboBox ItemsSource="{Binding RawArchive.TypeOptions}" SelectedItem="{Binding RawArchive.SelectedType}" Width="200" />
+                <TextBlock Text="{Binding RawArchive.SummaryText}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
               </StackPanel>
             </StackPanel>
 
-            <DataGrid ItemsSource="{Binding RpfEntries}"
-                      SelectedItem="{Binding SelectedRpfEntry}"
+            <DataGrid ItemsSource="{Binding RawArchive.Entries}"
+                      SelectedItem="{Binding RawArchive.SelectedEntry}"
                       IsReadOnly="True"
                       AutoGenerateColumns="False"
                       GridLinesVisibility="Horizontal">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="Archive #" Binding="{Binding ArchiveIndex}" Width="Auto" MinWidth="90" />
+                <DataGridTextColumn Header="Archive #" Binding="{Binding ArchiveLabel}" Width="Auto" MinWidth="90" />
                 <DataGridTextColumn Header="Type" Binding="{Binding DetectedType}" Width="Auto" MinWidth="80" />
-                <DataGridTextColumn Header="Path hash" Binding="{Binding PathHashText}" Width="1*" MinWidth="140" />
-                <DataGridTextColumn Header="Traits" Binding="{Binding TraitsText}" Width="Auto" MinWidth="80" />
-                <DataGridTextColumn Header="Parts" Binding="{Binding Parts}" Width="Auto" MinWidth="70" />
-                <DataGridTextColumn Header="Offset" Binding="{Binding Offset, StringFormat=0x{0:X}}" Width="1*" MinWidth="120" />
-                <DataGridTextColumn Header="Stored" Binding="{Binding Stored}" Width="1*" MinWidth="100" />
-                <DataGridTextColumn Header="Size" Binding="{Binding Size}" Width="1*" MinWidth="100" />
+                <DataGridTextColumn Header="ID / Hash" Binding="{Binding IdHex}" Width="1*" MinWidth="140" />
+                <DataGridTextColumn Header="Offset" Binding="{Binding Offset, StringFormat=0x{0:X}}" Width="Auto" MinWidth="110" />
+                <DataGridTextColumn Header="Stored" Binding="{Binding StoredSize}" Width="Auto" MinWidth="100" />
+                <DataGridTextColumn Header="Size" Binding="{Binding Size}" Width="Auto" MinWidth="100" />
+                <DataGridTextColumn Header="Traits" Binding="{Binding Traits}" Width="1*" MinWidth="120" />
               </DataGrid.Columns>
             </DataGrid>
           </DockPanel>

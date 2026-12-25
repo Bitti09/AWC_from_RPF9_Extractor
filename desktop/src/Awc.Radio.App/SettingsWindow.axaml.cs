@@ -36,8 +36,9 @@ public partial class SettingsWindow : Window
     private async void OnPickRpfClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var files = await StorageDialogService.PickFilesAsync(this, "Select audio.rpf", false,
-            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
+        var exts = _vm.ActivePlugin?.FileExtensions.Select(ext => "*" + ext).ToArray() ?? ["*"];
+        var files = await StorageDialogService.PickFilesAsync(this, $"Select {_vm.PrimarySourceLabel}", false,
+            (_vm.PrimarySourceLabel, exts), ("All files", ["*"]));
         if (files.Count > 0)
         {
             _vm.UpdateArchivePaths(files[0], null);
@@ -47,8 +48,8 @@ public partial class SettingsWindow : Window
     private async void OnPickTtpfClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var files = await StorageDialogService.PickFilesAsync(this, "Select ttdb_ui.ttpf", false,
-            ("Texture pool", ["*.ttpf"]), ("All files", ["*"]));
+        var files = await StorageDialogService.PickFilesAsync(this, $"Select {_vm.AuxResourceLabel}", false,
+            (_vm.AuxResourceLabel, ["*"]), ("All files", ["*"]));
         if (files.Count > 0)
         {
             _vm.UpdateArchivePaths(null, files[0]);

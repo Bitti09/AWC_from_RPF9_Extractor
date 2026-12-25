@@ -1,5 +1,8 @@
+using Awc.Audio;
 using Awc.Core.Games;
 using Awc.Core.Storage;
+using SoundFlow.Interfaces;
+using Awc.Plugin.Rage.Audio;
 using Awc.Plugin.Rage.Config;
 using Awc.Plugin.Rage.Containers;
 using Awc.Plugin.Rage.GameData;
@@ -200,4 +203,144 @@ public sealed partial class RagePlugin
             }
         }, cancellationToken);
     }
+
+    (ISoundDataProvider Provider, short Headroom) IRadioAudioProvider.CreateTrackProvider(
+        string sourcePath,
+        RadioTrackEntry track,
+        bool applyHeadroom)
+    {
+        if (track.Parts.Count > 1)
+        {
+            var segs = new List<BranchSegment>(track.Parts.Count);
+            short firstHr = 0;
+            for (int i = 0; i < track.Parts.Count; i++)
+            {
+                var pt = track.Parts[i];
+                var awc = new AwcFile(sourcePath, pt.BaseOffset, null);
+                if (i == 0 && pt.StreamIndex < awc.Streams.Count) firstHr = awc.Streams[pt.StreamIndex].Headroom;
+                var pkt = new MusicOpusPacketSource(awc, pt.StreamIndex, applyHeadroom: applyHeadroom);
+                segs.Add(new BranchSegment($"Part {i + 1}", new AwcOpusDataProvider(pkt, ownsSource: true), ownsProvider: true));
+            }
+
+            return (new SequentialBranchDataProvider(segs), firstHr);
+        }
+
+        long? sliceLen = track.Length > 0 ? track.Length : null;
+        var mainAwc = new AwcFile(sourcePath, track.BaseOffset, sliceLen);
+        short hr = track.StreamIndex < mainAwc.Streams.Count ? mainAwc.Streams[track.StreamIndex].Headroom : (short)0;
+
+        if (track.Stems.Count > 1)
+        {
+            var stemChannels = new List<StemChannel>(track.Stems.Count);
+            for (int idx = 0; idx < track.Stems.Count; idx++)
+            {
+                var pkt = new MusicOpusPacketSource(mainAwc, track.Stems[idx], applyHeadroom: applyHeadroom);
+                stemChannels.Add(new StemChannel($"Layer {idx + 1}", new AwcOpusDataProvider(pkt, ownsSource: true)));
+            }
+
+            return (new MultiStemDataProvider(stemChannels), hr);
+        }
+
+        var mainPkt = new MusicOpusPacketSource(mainAwc, track.StreamIndex, applyHeadroom: applyHeadroom);
+        return (new AwcOpusDataProvider(mainPkt, ownsSource: true), hr);
+    }
+
+    short IRadioAudioProvider.ReadTrackHeadroom(string sourcePath, RadioTrackEntry track)
+    {
+        long? len = track.Length > 0 ? track.Length : null;
+        var awc = new AwcFile(sourcePath, track.BaseOffset, len);
+        return track.StreamIndex < awc.Streams.Count ? awc.Streams[track.StreamIndex].Headroom : (short)0;
+    }
+
+    ISoundDataProvider? IRadioAudioProvider.CreateBedProvider(string sourcePath, RadioTrackEntry bed, bool applyHeadroom)
+    {
+        long? bedLen = bed.Length > 0 ? bed.Length : null;
+        var bedAwc = new AwcFile(sourcePath, bed.BaseOffset, bedLen);
+        var bedPkt = new MusicOpusPacketSource(bedAwc, bed.StreamIndex, applyHeadroom: applyHeadroom);
+        return new AwcOpusDataProvider(bedPkt, ownsSource: true);
+    }
+
+    ISoundDataProvider? IRadioAudioProvider.CreateSpeechProvider(string sourcePath, DjSpeechClip clip, bool applyHeadroom)
+    {
+        var spPkt = new SpeechClipOpusPacketSource(sourcePath, clip.BankOffset, clip.StreamIndex, applyHeadroom: applyHeadroom);
+        return new AwcOpusDataProvider(spPkt, ownsSource: true);
+    }
+
+    private sealed record RageScoreAutomation(
+        IReadOnlyDictionary<uint, List<ScoreGainCurve>>? Curves,
+        IReadOnlyDictionary<uint, List<ScoreFilterMod>>? Filters);
+
+    object? IScoreLiveAudioProvider.LoadAutomation(string archivePath)
+    {
+        try
+        {
+            var cfg = new ScoreCatalogBuilder.Config(archivePath);
+            var curves = ScoreCatalogBuilder.LoadAllClipCurves(cfg, archivePath);
+            var filters = ScoreCatalogBuilder.LoadAllClipFilters(cfg);
+            return new RageScoreAutomation(curves, filters);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    IScoreLiveMixer IScoreLiveAudioProvider.CreateLiveMixer(
+        string archivePath,
+        ScorePiece piece,
+        bool flatHeadroom,
+        int channels,
+        bool sequentialParts,
+        object? automation)
+    {
+        var auto = automation as RageScoreAutomation;
+        return new ScoreLiveMixer(
+            archivePath,
+            piece,
+            flatHeadroom,
+            channels,
+            sequentialParts: sequentialParts,
+            clipCurves: auto?.Curves,
+            clipFilters: auto?.Filters);
+    }
+
+    ISoundDataProvider IScoreLiveAudioProvider.CreateTimelineProvider(
+        string archivePath,
+        ScorePiece piece,
+        bool flatHeadroom,
+        object? automation,
+        CancellationToken cancellationToken)
+    {
+        var auto = automation as RageScoreAutomation;
+        return new ScoreTimelineDataProvider(
+            archivePath,
+            piece,
+            cancellationToken,
+            flatHeadroom,
+            auto?.Curves,
+            auto?.Filters);
+    }
+
+    IReadOnlyList<ScoreStoryItem> IScoreStoryProvider.LoadStory(string path, MusicModel model, Action<string>? status)
+    {
+        var story = ScoreStoryLoader.Load(path, model, status);
+        if (story is null) return [];
+        return story.Events
+            .Select(ev => new ScoreStoryItem(ev.Key, ev.Stages, ev.SectionKeys, ev))
+            .ToList();
+    }
+
+    IReadOnlyList<ScoreStoryOutcome> IScoreStoryProvider.EvaluateOutcomes(
+        ScoreStoryItem item,
+        Func<uint, bool> hasPlayed,
+        uint lastSectionKey)
+    {
+        if (item.NativeEvent is not StoryEvent ev) return [];
+        return MusicStory.Outcomes(ev, hasPlayed, lastSectionKey)
+            .Select(o => new ScoreStoryOutcome(o.SectionKey, o.Why, o.Action?.SyncCycle ?? 0, o.Action?.SyncAt ?? 0))
+            .ToList();
+    }
+
+    List<ScorePart> IScoreStoryProvider.PartsOf(MusicScoreDef score, IReadOnlyList<ScoreSectionDef>? sections) =>
+        ScoreEngine.PartsOf(score, sections);
 }

@@ -3,7 +3,7 @@
         xmlns:vm="using:Awc.Radio.App.ViewModels"
         x:Class="Awc.Radio.App.SettingsWindow"
         x:DataType="vm:RadioMainViewModel"
-        Title="AWC-Radio — Settings"
+        Title="Game Audio Radio — Settings"
         Icon="avares://Awc.UI.Common/Assets/app-icon.png"
         Width="720"
         Height="680"
@@ -28,21 +28,21 @@
               <StackPanel Spacing="10">
                 <TextBlock Text="GAME FILES &amp; CACHE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
 
-                <Grid ColumnDefinitions="105,*,Auto">
-                  <TextBlock Text="audio.rpf" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Text="{Binding PrimarySourceLabel}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
                   <TextBox Grid.Column="1" Text="{Binding RpfPath}" Margin="0,0,8,0" />
                   <Button Grid.Column="2" Content="…" Click="OnPickRpfClick" Width="38" />
                 </Grid>
 
-                <Grid ColumnDefinitions="105,*,Auto">
-                  <TextBlock Text="ttdb_ui.ttpf" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
+                <Grid ColumnDefinitions="130,*,Auto" IsVisible="{Binding HasAuxResourceFile}">
+                  <TextBlock Text="{Binding AuxResourceLabel}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />
                   <TextBox Grid.Column="1" Text="{Binding TtpfPath}" Margin="0,0,8,0" />
                   <Button Grid.Column="2" Content="…" Click="OnPickTtpfClick" Width="38" />
                 </Grid>
 
                 <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                   <Button Classes="accent" Content="Load / Rebuild Index" Command="{Binding LoadOrBuildIndexCommand}" Margin="0,0,8,6" />
-                  <Button Content="Extract Missing Logos" Command="{Binding ExtractMissingLogosCommand}" Margin="0,0,8,6" />
+                  <Button Content="Extract Missing Logos" Command="{Binding ExtractMissingLogosCommand}" IsVisible="{Binding HasLogoExtraction}" Margin="0,0,8,6" />
                   <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
                   <Button Content="{Binding Loc[set_open_data]}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
                 </WrapPanel>
@@ -65,7 +65,7 @@
                 <Separator />
 
                 <CheckBox Content="{Binding Loc[radio_dj_over_songs]}" IsChecked="{Binding DjOverSongs}" />
-                <CheckBox Content="Apply AWC Headroom Loudness Normalization (OpusHead gain)" IsChecked="{Binding ApplyHeadroom}" />
+                <CheckBox Content="Apply Headroom Loudness Normalization (OpusHead gain)" IsChecked="{Binding ApplyHeadroom}" />
 
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock Text="{Binding Loc[radio_crossfade]}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" />

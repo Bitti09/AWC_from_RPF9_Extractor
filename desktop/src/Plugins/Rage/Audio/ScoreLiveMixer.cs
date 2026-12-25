@@ -7,83 +7,6 @@ using Awc.Audio;
 
 namespace Awc.Plugin.Rage.Audio;
 
-/// <summary>How a section change asked for by hand is timed (SparkIV: MusicSwitchTiming).</summary>
-public enum ScoreSwitchTiming
-{
-    NextBar,
-    NextBeat,
-    Now,
-}
-
-/// <summary>A stem's live controls in a <see cref="ScoreLiveMixer"/>.</summary>
-public sealed class LiveStem
-{
-    private float _gain = 1.0f;
-    private float _pan;
-    private float _depth;
-    private int _muted;
-    private int _soloed;
-
-    public string Name { get; }
-    /// <summary>The instrument group (the stem's parent bus), for the mixer's strips.</summary>
-    public string Group { get; set; } = string.Empty;
-    public LiveStem(string name) => Name = name;
-
-    /// <summary>The fader on top of the mix the catalog describes (linear, 1 = as mixed).</summary>
-    public float Gain
-    {
-        get => Volatile.Read(ref _gain);
-        set => Volatile.Write(ref _gain, Math.Clamp(value, 0.0f, 4.0f));
-    }
-
-    /// <summary>-1 left .. 0 centre .. 1 right (a balance: a stereo stem keeps its width).</summary>
-    public float Pan
-    {
-        get => Volatile.Read(ref _pan);
-        set => Volatile.Write(ref _pan, Math.Clamp(value, -1.0f, 1.0f));
-    }
-
-    /// <summary>0 front .. 1 back (5.1 / 7.1 output only).</summary>
-    public float Depth
-    {
-        get => Volatile.Read(ref _depth);
-        set => Volatile.Write(ref _depth, Math.Clamp(value, 0.0f, 1.0f));
-    }
-
-    public bool Muted
-    {
-        get => Volatile.Read(ref _muted) != 0;
-        set => Volatile.Write(ref _muted, value ? 1 : 0);
-    }
-
-    public bool Soloed
-    {
-        get => Volatile.Read(ref _soloed) != 0;
-        set => Volatile.Write(ref _soloed, value ? 1 : 0);
-    }
-
-    public override string ToString() => Name;
-}
-
-/// <summary>One clip that is sounding at a moment, for the player's view.</summary>
-public sealed record LiveVoice(string Stem, long PosFrames, long LengthFrames, bool Loops, bool Fading);
-
-/// <summary>What plays at one moment (the section, its position, its voices and the stems' peak levels).</summary>
-public sealed class LiveMoment
-{
-    public int PartIndex { get; init; } = -1;
-    public double Seconds { get; init; }
-    public double PartSeconds { get; init; }
-    public IReadOnlyList<LiveVoice> Voices { get; init; } = [];
-    /// <summary>Peak per stem name (linear 0..1 of full scale, after its gain).</summary>
-    public IReadOnlyDictionary<string, float> Peaks { get; init; } = new Dictionary<string, float>();
-    public float MasterPeak { get; init; }
-    public float PeakLeft { get; init; }
-    public float PeakRight { get; init; }
-    /// <summary>Peak per output channel (after the master and the limit).</summary>
-    public float[] ChannelPeaks { get; init; } = [];
-}
-
 /// <summary>
 /// A live player for the sections of one score piece, following SparkIV's <c>MusicMixer</c>: a section starts its
 /// layers together, a clip loops at its AWC loop point (or plays once), a hand-picked change waits for the next bar
@@ -91,7 +14,7 @@ public sealed class LiveMoment
 /// next section keeps (same stem and track) goes on instead of restarting. Output is stereo; each stem has a live
 /// gain, mute and solo, and its peak is measured for the view.
 /// </summary>
-public sealed class ScoreLiveMixer : ISoundDataProvider
+public sealed class ScoreLiveMixer : IScoreLiveMixer
 {
     public const int Rate = AudioPipelineConfig.DefaultSampleRate;
     private const int FadeFrames = 480;         // 10 ms de-click for Jump() and loop crossfades

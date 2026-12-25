@@ -8,9 +8,12 @@ public sealed partial class RagePlugin :
     IGamePlugin,
     IGameAudioPlugin,
     IRadioContentProvider,
+    IRadioAudioProvider,
     IPackExportProvider,
     ILogoProvider,
     IInteractiveScoreProvider,
+    IScoreLiveAudioProvider,
+    IScoreStoryProvider,
     IMissionFlowProvider,
     IRawArchiveBrowser,
     INameImportProvider

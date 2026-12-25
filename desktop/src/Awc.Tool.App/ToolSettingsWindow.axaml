@@ -3,7 +3,7 @@
         xmlns:vm="using:Awc.Tool.App.ViewModels"
         x:Class="Awc.Tool.App.ToolSettingsWindow"
         x:DataType="vm:ToolMainViewModel"
-        Title="AWC-Tool — Settings"
+        Title="Game Audio Tool — Settings"
         Icon="avares://Awc.UI.Common/Assets/app-icon.png"
         Width="740"
         Height="680"
@@ -12,14 +12,12 @@
         WindowStartupLocation="CenterOwner">
 
   <DockPanel Margin="18">
-    <!-- Clean Footer -->
     <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,14,0,0">
       <TextBlock Text="{Binding AppVersionLabel}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
       <Button Grid.Column="1" Classes="accent" Content="{Binding Loc[btn_close]}" Click="OnCloseClick" Width="96" />
     </Grid>
 
     <TabControl>
-      <!-- Tab 1: General -->
       <TabItem Header="{Binding Loc[set_tab_general]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
@@ -27,14 +25,35 @@
               <StackPanel Spacing="10">
                 <TextBlock Text="SCANNING &amp; EXPORT" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <CheckBox Content="{Binding Loc[chk_use_cache]}" IsChecked="{Binding UseScanCache}" />
-                <CheckBox Content="{Binding Loc[chk_group_by_station]}" IsChecked="{Binding GroupByStation}" />
                 <CheckBox Content="{Binding Loc[set_verbose]}" IsChecked="{Binding VerboseLogging}" />
-
                 <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
-                  <Button Content="{Binding Loc[st_reimport_legacy]}" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
+                  <Button Content="Migrate previous AppData…" Command="{Binding ReimportLegacyDataCommand}" Margin="0,0,8,6" />
                   <Button Content="{Binding Loc[set_open_data]}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,0,6" />
                 </WrapPanel>
-                <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+                <TextBlock Text="{Binding FfmpegStatusText}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!-- Dynamic Plugin Settings Card (e.g., Oodle library path, resurrect deleted entries) -->
+            <Border Classes="card" IsVisible="{Binding HasPluginSettings}">
+              <StackPanel Spacing="10">
+                <TextBlock Text="PLUGIN SETTINGS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
+                <ItemsControl ItemsSource="{Binding PluginSettingsRows}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="vm:PluginSettingRow">
+                      <StackPanel Spacing="4" Margin="0,0,0,8">
+                        <CheckBox Content="{Binding Label}" IsChecked="{Binding BoolValue}" IsVisible="{Binding IsBool}" ToolTip.Tip="{Binding Description}" />
+                        <Grid ColumnDefinitions="180,*,Auto" IsVisible="{Binding !IsBool}">
+                          <TextBlock Text="{Binding Label}" VerticalAlignment="Center" Foreground="{DynamicResource VcMutedBrush}" ToolTip.Tip="{Binding Description}" />
+                          <TextBox Grid.Column="1" Text="{Binding TextValue}" Margin="0,0,6,0" />
+                          <Button Grid.Column="2" Content="…" Click="OnPickPluginSettingPathClick" Tag="{Binding}" Width="36" />
+                        </Grid>
+                        <TextBlock Text="{Binding Description}" FontSize="11" Foreground="{DynamicResource VcMutedBrush}" TextWrapping="Wrap"
+                                   IsVisible="{Binding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
             </Border>
 
@@ -62,7 +81,6 @@
         </ScrollViewer>
       </TabItem>
 
-      <!-- Tab 2: Live Diagnostic Log -->
       <TabItem Header="{Binding Loc[set_tab_log]}">
         <Border Classes="card" Margin="0,10,0,0">
           <DockPanel>
@@ -78,7 +96,6 @@
         </Border>
       </TabItem>
 
-      <!-- Tab 3: Audio Debug -->
       <TabItem Header="{Binding Loc[set_tab_audio_debug]}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
@@ -87,17 +104,13 @@
                 <TextBlock Text="LIVE OUTPUT METERS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <Grid ColumnDefinitions="24,*,170">
                   <TextBlock Text="L" FontWeight="Bold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakLeft}" Height="10"
-                               Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
-                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterLeftText}" FontFamily="Consolas,Monospace" FontSize="11"
-                             HorizontalAlignment="Right" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakLeft}" Height="10" Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterLeftText}" FontFamily="Consolas,Monospace" FontSize="11" HorizontalAlignment="Right" />
                 </Grid>
                 <Grid ColumnDefinitions="24,*,170">
                   <TextBlock Text="R" FontWeight="Bold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakRight}" Height="10"
-                               Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
-                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterRightText}" FontFamily="Consolas,Monospace" FontSize="11"
-                             HorizontalAlignment="Right" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding DebugPeakRight}" Height="10" Foreground="{DynamicResource VcSunBrush}" Margin="6,0,10,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding DebugMeterRightText}" FontFamily="Consolas,Monospace" FontSize="11" HorizontalAlignment="Right" />
                 </Grid>
               </StackPanel>
             </Border>
@@ -107,63 +120,36 @@
                 <TextBlock Text="CURRENT RENDER PIPELINE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
                 <ItemsControl ItemsSource="{Binding DebugPipelineRows}">
                   <ItemsControl.ItemTemplate>
-                    <DataTemplate>
+                    <DataTemplate DataType="vm:ToolDebugRow">
                       <Grid ColumnDefinitions="155,*" Margin="0,0,0,5">
                         <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource VcMutedBrush}" VerticalAlignment="Center" />
-                        <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace"
-                                             Foreground="{DynamicResource VcTextBrush}" HorizontalAlignment="Right" TextWrapping="Wrap" Margin="8,0,4,0" />
+                        <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontFamily="Consolas,Monospace" HorizontalAlignment="Right" TextWrapping="Wrap" />
                       </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </StackPanel>
             </Border>
-
-            <Border Classes="card">
-              <StackPanel Spacing="8">
-                <TextBlock Text="ACTIVE AUDIO DEVICE CAPABILITIES" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
-                <TextBlock Text="{Binding DebugDeviceHeader}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource VcTextBrush}" />
-                <DataGrid ItemsSource="{Binding DebugSupportedFormats}" IsReadOnly="True" AutoGenerateColumns="False"
-                          GridLinesVisibility="Horizontal" Height="150">
-                  <DataGrid.Columns>
-                    <DataGridTextColumn Header="Sample Format" Binding="{Binding Format}" Width="1.2*" MinWidth="100" />
-                    <DataGridTextColumn Header="Channels" Binding="{Binding Channels}" Width="Auto" MinWidth="85" />
-                    <DataGridTextColumn Header="Sample Rate (Hz)" Binding="{Binding SampleRate}" Width="1.2*" MinWidth="120" />
-                    <DataGridTextColumn Header="Flags" Binding="{Binding Flags, StringFormat=0x{0:X}}" Width="Auto" MinWidth="75" />
-                  </DataGrid.Columns>
-                </DataGrid>
-              </StackPanel>
-            </Border>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
-      <!-- Tab 4: Version & Credits -->
       <TabItem Header="Version">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0" Padding="0,0,14,0">
           <StackPanel Spacing="14">
             <Border Classes="card">
-              <Grid ColumnDefinitions="76,*">
-                <Border Width="64" Height="64" CornerRadius="14" ClipToBounds="True" Background="{DynamicResource VcNightBrush}" VerticalAlignment="Center">
-                  <Image Source="avares://Awc.UI.Common/Assets/app-icon.png" Stretch="UniformToFill" />
-                </Border>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4" Margin="8,0,0,0">
-                  <TextBlock Text="AWC-Tool — Cross-Platform .NET Suite" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource VcTextBrush}" />
-                  <TextBlock Text="{Binding AppVersionLabel}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
-                  <TextBlock Text="{Binding RuntimeInfoLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
-                </StackPanel>
-              </Grid>
+              <StackPanel Spacing="4">
+                <TextBlock Text="Game Audio Tool — Cross-Platform .NET Suite" FontSize="17" FontWeight="Bold" />
+                <TextBlock Text="{Binding AppVersionLabel}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource VcSunBrush}" />
+                <TextBlock Text="{Binding RuntimeInfoLabel}" FontSize="12" Foreground="{DynamicResource VcMutedBrush}" />
+              </StackPanel>
             </Border>
 
             <Border Classes="card">
               <StackPanel Spacing="10">
-                <TextBlock Text="UPSTREAM ACKNOWLEDGMENT &amp; CREDITS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
-                <TextBlock Text="Built on top of and inspired by the upstream open-source project Albotterin/AWC_from_RPF9_Extractor, with research notes from the Leonida project (ItsNotRexed) and SixFM (jaylikesbunda)."
-                           TextWrapping="Wrap" Foreground="{DynamicResource VcTextBrush}" />
-                <WrapPanel Orientation="Horizontal">
-                  <Button Classes="accent" Content="Open CREDITS.md" Command="{Binding OpenCreditsFileCommand}" Margin="0,0,8,6" />
-                  <Button Content="Open Upstream Repository" Command="{Binding OpenUpstreamRepoCommand}" Margin="0,0,0,6" />
-                </WrapPanel>
+                <TextBlock Text="PLUGIN CREDITS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource VcSunBrush}" />
+                <TextBlock Text="{Binding MergedCreditsText}" TextWrapping="Wrap" />
+                <Button Classes="accent" Content="Open CREDITS.md" Command="{Binding OpenCreditsFileCommand}" />
               </StackPanel>
             </Border>
           </StackPanel>

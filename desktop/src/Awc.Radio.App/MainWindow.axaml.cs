@@ -125,8 +125,9 @@ public partial class MainWindow : Window
 
     private async void OnQuickPickRpfClick(object? sender, RoutedEventArgs e)
     {
-        var files = await StorageDialogService.PickFilesAsync(this, "Select audio.rpf", false,
-            ("RPF9 archive", ["*.rpf"]), ("All files", ["*"]));
+        var exts = ViewModel.ActivePlugin?.FileExtensions.Select(ext => "*" + ext).ToArray() ?? ["*"];
+        var files = await StorageDialogService.PickFilesAsync(this, ViewModel.SetupButtonText, false,
+            (ViewModel.PrimarySourceLabel, exts), ("All files", ["*"]));
         if (files.Count > 0)
         {
             ViewModel.UpdateArchivePaths(files[0], null);
