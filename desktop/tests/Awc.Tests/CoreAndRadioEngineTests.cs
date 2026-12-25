@@ -10,7 +10,7 @@ using Awc.Plugin.Rage.Mission;
 using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
 using Awc.Radio.Engine.Music;
-using Awc.Radio.Engine.Packs;
+using Awc.Core.Packs;
 using Awc.Radio.Engine.Podcasts;
 using Awc.Radio.Engine.Radio;
 using Xunit;

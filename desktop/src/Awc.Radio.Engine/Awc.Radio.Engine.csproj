@@ -6,6 +6,5 @@
   <ItemGroup>
     <ProjectReference Include="..\Awc.Core\Awc.Core.csproj" />
     <ProjectReference Include="..\Awc.Audio\Awc.Audio.csproj" />
-    <ProjectReference Include="..\Plugins\Rage\Awc.Plugin.Rage.csproj" />
   </ItemGroup>
 </Project>

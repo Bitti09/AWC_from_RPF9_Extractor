@@ -4,7 +4,16 @@ using Awc.Core.Games;
 namespace Awc.Plugin.Rage;
 
 /// <summary>Build-time plugin for the RAGE ADAT audio containers (GTA V / GTA VI archives).</summary>
-public sealed class RagePlugin : IGamePlugin, IGameAudioPlugin
+public sealed partial class RagePlugin :
+    IGamePlugin,
+    IGameAudioPlugin,
+    IRadioContentProvider,
+    IPackExportProvider,
+    ILogoProvider,
+    IInteractiveScoreProvider,
+    IMissionFlowProvider,
+    IRawArchiveBrowser,
+    INameImportProvider
 {
     public const string Id = "rage";
 

@@ -1,4 +1,4 @@
-namespace Awc.Radio.Engine;
+namespace Awc.Core.Packs;
 
 public static class AwcPackFormat
 {

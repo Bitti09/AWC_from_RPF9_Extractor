@@ -4,16 +4,16 @@ using System.Text;
 using Awc.Audio;
 using Awc.Plugin.Rage.Containers;
 using Awc.Core.Games;
-using Awc.Plugin.Rage.GameData;
 using Awc.Core.Json;
 using Awc.Plugin.Rage.Mission;
 using Awc.Plugin.Rage.Score;
 using Awc.Core.Storage;
 using Awc.Plugin.Rage.Textures;
+using Awc.Core.Packs;
 using Awc.Core.Audio;
 using Awc.Plugin.Rage.Audio;
 
-namespace Awc.Radio.Engine.Packs;
+namespace Awc.Plugin.Rage.Radio;
 
 /// <summary>
 /// One pack the exporter would write, with its Python-compatible signature state

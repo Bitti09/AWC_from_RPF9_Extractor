@@ -23,7 +23,7 @@ public static class CrashLogger
     {
         var dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "AWC-Tool-next",
+            Awc.Core.Storage.AppPaths.DefaultFolderName,
             "logs");
         Directory.CreateDirectory(dir);
         _logPath = Path.Combine(dir, $"{appName}.log");

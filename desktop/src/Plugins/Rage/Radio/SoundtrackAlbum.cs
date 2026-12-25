@@ -6,7 +6,7 @@ using Awc.Plugin.Rage.Containers;
 using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 
-namespace Awc.Radio.Engine.Music;
+namespace Awc.Plugin.Rage.Radio;
 
 /// <summary>
 /// Full 1:1 port of <c>radio/awc_album.py</c>: 57-track deluxe soundtrack album matching

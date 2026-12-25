@@ -5,8 +5,9 @@ using Awc.Plugin.Rage.Hashing;
 using Awc.Plugin.Rage.Metadata;
 using Awc.Plugin.Rage.Mission;
 using Awc.Plugin.Rage.Score;
+using Awc.Core.Packs;
+using Awc.Plugin.Rage.Radio;
 using Awc.Radio.Engine.Music;
-using Awc.Radio.Engine.Packs;
 using Awc.Radio.Engine.Podcasts;
 using Awc.Radio.Engine.Radio;
 using Xunit;
@@ -292,8 +293,8 @@ public sealed class ParityVerificationTests
 
         // Silent mono PCM at 8000 Hz should have quiet floor <= -40 dB (BedQuietFloorDb)
         var silent = new short[8000 * 2];
-        double floor = Awc.Radio.Engine.Dj.DjMetadataReader.ComputeQuietFloorDb(silent, 8000);
-        Assert.True(floor <= Awc.Radio.Engine.Dj.DjMetadataReader.BedQuietFloorDb);
+        double floor = DjMetadataReader.ComputeQuietFloorDb(silent, 8000);
+        Assert.True(floor <= DjMetadataReader.BedQuietFloorDb);
     }
 
     [Fact]

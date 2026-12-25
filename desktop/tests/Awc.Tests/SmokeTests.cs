@@ -1,4 +1,5 @@
 using Awc.Core;
+using Awc.Core.Packs;
 using Awc.Radio.Engine;
 using Xunit;
 using Awc.Plugin.Rage;

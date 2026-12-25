@@ -4,7 +4,7 @@ using Awc.Core.Json;
 using System.Text;
 using System.Text.Json;
 
-namespace Awc.Radio.Engine.Packs;
+namespace Awc.Core.Packs;
 
 public sealed record PackEntryInfo(string Name, long Offset, long Length);
 

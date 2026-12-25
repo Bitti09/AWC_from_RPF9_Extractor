@@ -3,17 +3,17 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
-using Awc.Plugin.Rage.Textures;
+using Awc.Core.Games;
 
 namespace Awc.UI.Common.Services;
 
 /// <summary>
-/// Converts decoded TTPF station logos (<see cref="DecodedLogo"/>) or cached PNG files into Avalonia
+/// Converts decoded RGBA8888 images (<see cref="DecodedImage"/>) or cached PNG files into Avalonia
 /// <see cref="Bitmap"/> instances and extracts a dominant banner accent color.
 /// </summary>
 public static class LogoBitmapHelper
 {
-    public static Bitmap? FromDecodedLogo(DecodedLogo? logo)
+    public static Bitmap? FromDecodedImage(DecodedImage? logo)
     {
         if (logo is null || logo.Width <= 0 || logo.Height <= 0 || logo.RgbaPixels.Length < logo.Width * logo.Height * 4)
         {
@@ -49,7 +49,7 @@ public static class LogoBitmapHelper
         }
     }
 
-    public static Color ExtractDominantColor(DecodedLogo? logo, Color fallback)
+    public static Color ExtractDominantColor(DecodedImage? logo, Color fallback)
     {
         if (logo is null || logo.RgbaPixels.Length < 4)
         {

@@ -6,7 +6,7 @@ using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Hashing;
 using Awc.Plugin.Rage;
 
-namespace Awc.Radio.Engine.Dj;
+namespace Awc.Plugin.Rage.Radio;
 
 /// <summary>
 /// Port of <c>radio/awc_dj.py</c>: extracts <c>0xBD</c> marker events directly from AWC containers inside

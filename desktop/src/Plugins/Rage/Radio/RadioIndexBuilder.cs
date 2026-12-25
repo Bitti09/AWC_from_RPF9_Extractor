@@ -8,11 +8,9 @@ using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Metadata;
 using Awc.Core.Storage;
 using Awc.Plugin.Rage.Textures;
-using Awc.Radio.Engine.Dj;
-using Awc.Radio.Engine.Music;
 using Awc.Plugin.Rage;
 
-namespace Awc.Radio.Engine.Radio;
+namespace Awc.Plugin.Rage.Radio;
 
 /// <summary>
 /// Builds a full <see cref="RadioIndexDocument"/> directly from <c>audio.rpf</c> (and optional <c>ttdb_ui.ttpf</c> / <c>data.rpf</c>),
@@ -27,7 +25,8 @@ public static class RadioIndexBuilder
         AppPaths? paths = null,
         Action<double, string>? onProgress = null,
         CancellationToken cancellationToken = default,
-        bool forceRebuild = false)
+        bool forceRebuild = false,
+        Func<AppPaths, RadioIndexDocument>? loadExisting = null)
     {
         paths ??= AppPaths.Default;
         paths.EnsureDirectories();
@@ -44,7 +43,7 @@ public static class RadioIndexBuilder
 
         if (!forceRebuild)
         {
-            var existing = RadioIndexLoader.Load(paths);
+            var existing = loadExisting is not null ? loadExisting(paths) : new RadioIndexDocument();
             if (existing.Stations.Count > 0)
             {
                 foreach (var st in existing.Stations)
@@ -65,7 +64,7 @@ public static class RadioIndexBuilder
             {
                 onProgress?.Invoke(0.2, "Importing station index from Python AWC-Tool…");
                 File.Copy(legacyIndex, paths.RadioIndexCacheFile, overwrite: true);
-                var migrated = RadioIndexLoader.Load(paths);
+                var migrated = loadExisting is not null ? loadExisting(paths) : new RadioIndexDocument();
                 if (migrated.Stations.Count > 0)
                 {
                     NextJson.Save(paths.RadioIndexCacheFile, migrated);
@@ -256,6 +255,7 @@ public static class RadioIndexBuilder
         // 5. Name known unnamed recordings & build 57-track deluxe Soundtrack Album
         SoundtrackAlbum.NameKnown(doc.Stations);
         doc.Album = SoundtrackAlbum.FindAlbumTracks(scan.Items, doc.Stations);
+        doc.AlbumName = AndroidPackExporter.AlbumDisplayName;
 
         // 6. Read 0xBD cue-in points, DJ windows, and speech containers
         onProgress?.Invoke(0.90, "Reading 0xBD cues, DJ talk windows & speech lines…");

@@ -1,5 +1,4 @@
 using Awc.Core.Games;
-using Awc.Plugin.Rage.GameData;
 
 namespace Awc.Radio.Engine.Music;
 
@@ -40,18 +39,21 @@ public sealed class OnDemandCatalog
     public static OnDemandCatalog Build(
         IEnumerable<RadioStationDefinition> stations,
         IReadOnlyList<RadioTrackEntry>? soundtrackAlbum = null,
-        IReadOnlyList<RadioTrackEntry>? rustyAnchorJukebox = null) =>
+        IReadOnlyList<RadioTrackEntry>? jukeboxTracks = null,
+        string? albumName = null) =>
         Build(
             stations,
             soundtrackAlbum,
-            rustyAnchorJukebox is { Count: > 0 }
-                ? new Dictionary<string, List<RadioTrackEntry>> { ["Rusty Anchor Jukebox"] = [.. rustyAnchorJukebox] }
-                : null);
+            jukeboxTracks is { Count: > 0 }
+                ? new Dictionary<string, List<RadioTrackEntry>> { ["Jukebox"] = [.. jukeboxTracks] }
+                : null,
+            albumName);
 
     public static OnDemandCatalog Build(
         IEnumerable<RadioStationDefinition> stations,
         IReadOnlyList<RadioTrackEntry>? soundtrackAlbum,
-        IReadOnlyDictionary<string, List<RadioTrackEntry>>? jukeboxes)
+        IReadOnlyDictionary<string, List<RadioTrackEntry>>? jukeboxes,
+        string? albumName = null)
     {
         var catalog = new OnDemandCatalog();
         var seen = new HashSet<(string Title, string Artist)>();
@@ -98,7 +100,7 @@ public sealed class OnDemandCatalog
             catalog.Playlists.Add(new OnDemandPlaylist
             {
                 Id = "album",
-                Name = "Grand Theft Auto VI: The Album",
+                Name = string.IsNullOrWhiteSpace(albumName) ? "Soundtrack Album" : albumName,
                 IsSingleStation = false,
                 Tracks = [.. soundtrackAlbum],
             });
