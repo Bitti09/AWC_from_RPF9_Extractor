@@ -90,11 +90,25 @@ public sealed class BranchTransitionTests
         using var seq = new SequentialBranchDataProvider([a, b], BranchTransitionMode.Crossfade1500ms);
         Assert.Equal(6.5, seq.Length / (2.0 * rate), 3);
 
-        // Midpoint of the 1.5s overlap (at 3.25s): cos(pi/4) + sin(pi/4) = sqrt(2) ≈ 1.4142
+        // Midpoint of the 1.5s overlap (at 3.25s): raw sum is sqrt(2) ≈ 1.4142, cleanly limited into (0.95, 1.0].
         seq.Seek((int)(3.25 * rate) * 2);
         var buf = new float[2];
         int got = seq.ReadBytes(buf);
         Assert.Equal(2, got);
-        Assert.InRange(buf[0], 1.38f, 1.45f);
+        Assert.InRange(buf[0], 0.95f, 1.0f);
+        Assert.Equal(buf[0], buf[1], 5);
+    }
+
+    [Fact]
+    public void AudioLimiter_IsBitExactBelowCeilingAndStereoLinkedAbove()
+    {
+        float[] below = [0.25f, -0.75f, 0.95f, -0.95f];
+        AudioLimiter.ApplyStereoLinkedCeiling(below);
+        Assert.Equal([0.25f, -0.75f, 0.95f, -0.95f], below);
+
+        float[] above = [1.4f, 0.7f]; // exact 2:1 L/R ratio
+        AudioLimiter.ApplyStereoLinkedCeiling(above);
+        Assert.InRange(above[0], 0.95f, 1.0f);
+        Assert.Equal(2.0f, above[0] / above[1], 4); // stereo ratio preserved exactly
     }
 }

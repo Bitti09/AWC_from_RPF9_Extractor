@@ -389,21 +389,9 @@ public sealed class ScoreTimelineDataProvider : ISoundDataProvider
                 }
             }
 
-            // The stems' levels are in the lanes; only the 0.95 (-0.45 dBFS) safety ceiling keeps a dense sum
-            // from clipping.
-            for (int i = 0; i < avail; i++)
-            {
-                float v = buffer[i];
-                if (v > CeilingLimit)
-                {
-                    v = CeilingLimit + (1.0f - CeilingLimit) * MathF.Tanh((v - CeilingLimit) / (1.0f - CeilingLimit));
-                }
-                else if (v < -CeilingLimit)
-                {
-                    v = -CeilingLimit - (1.0f - CeilingLimit) * MathF.Tanh((-v - CeilingLimit) / (1.0f - CeilingLimit));
-                }
-                buffer[i] = v;
-            }
+            // The stems' levels are in the lanes; stereo-linked 0.95 (-0.45 dBFS) safety ceiling keeps a dense sum
+            // from clipping without shifting the stereo image.
+            AudioLimiter.ApplyStereoLinkedCeiling(buffer[..avail], CeilingLimit);
 
             _positionSamples += avail;
             PositionChanged?.Invoke(this, new PositionChangedEventArgs(_positionSamples));

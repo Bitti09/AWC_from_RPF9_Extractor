@@ -127,14 +127,7 @@ public sealed class MultiStemDataProvider : ISoundDataProvider
 
             if (ApplySoftLimiter && maxRead > 0)
             {
-                for (int i = 0; i < maxRead; i++)
-                {
-                    float x = buffer[i];
-                    if (x > 1.0f || x < -1.0f)
-                    {
-                        buffer[i] = MathF.Tanh(x);
-                    }
-                }
+                AudioLimiter.ApplyStereoLinkedCeiling(buffer[..maxRead]);
             }
 
             _positionSamples += maxRead;

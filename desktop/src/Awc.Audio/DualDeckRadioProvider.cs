@@ -130,14 +130,7 @@ public sealed class DualDeckRadioProvider : ISoundDataProvider
                 }
             }
 
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float x = buffer[i];
-                if (x > 1.0f || x < -1.0f)
-                {
-                    buffer[i] = MathF.Tanh(x);
-                }
-            }
+            AudioLimiter.ApplyStereoLinkedCeiling(buffer);
 
             _positionSamples += buffer.Length;
         }

@@ -236,20 +236,8 @@ public sealed class RadioItemMixProvider : ISoundDataProvider
                         }
                     }
 
-                    // 4. Safety ceiling limiter at 0.89 (-1.0 dBFS, matching radio/awc_dj.py alimiter=limit=0.89)
-                    const float limit = 0.89f;
-                    for (int i = 0; i < written; i++)
-                    {
-                        float x = target[i];
-                        if (x > limit)
-                        {
-                            target[i] = limit + (1.0f - limit) * MathF.Tanh((x - limit) / (1.0f - limit));
-                        }
-                        else if (x < -limit)
-                        {
-                            target[i] = -limit - (1.0f - limit) * MathF.Tanh((-x - limit) / (1.0f - limit));
-                        }
-                    }
+                    // 4. Stereo-linked safety ceiling limiter at 0.89 (-1.0 dBFS).
+                    AudioLimiter.ApplyStereoLinkedCeiling(target[..written], 0.89f);
 
                     _positionSamples += written;
                 }

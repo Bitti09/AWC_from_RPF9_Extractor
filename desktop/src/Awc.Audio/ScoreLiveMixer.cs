@@ -110,11 +110,18 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
         public bool IsHit;
         public long FadeIn;
         public long FadeInTotal = FadeFrames;
+        public List<ScoreGainCurve>? Curves;
+        public List<StereoBiquadFilter>? Filters;
+        public StereoBiquadFilter? DynamicLpf;
+        public StereoBiquadFilter? DynamicHpf;
+        public long ElapsedFrames;
     }
 
     private readonly object _gate = new();
     private readonly string _archivePath;
     private readonly bool _flatHeadroom;
+    private readonly IReadOnlyDictionary<uint, List<ScoreGainCurve>>? _clipCurves;
+    private readonly IReadOnlyDictionary<uint, List<ScoreFilterMod>>? _clipFilters;
     private readonly List<ScorePart> _parts;
     private readonly List<Voice> _voices = [];
     private readonly List<(long Frame, int Part)> _partQueue = [];
@@ -136,10 +143,19 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     private float _masterL;
     private float _masterR;
 
-    public ScoreLiveMixer(string archivePath, ScorePiece piece, bool flatHeadroom = false, int outputChannels = 2, bool sequentialParts = false)
+    public ScoreLiveMixer(
+        string archivePath,
+        ScorePiece piece,
+        bool flatHeadroom = false,
+        int outputChannels = 2,
+        bool sequentialParts = false,
+        IReadOnlyDictionary<uint, List<ScoreGainCurve>>? clipCurves = null,
+        IReadOnlyDictionary<uint, List<ScoreFilterMod>>? clipFilters = null)
     {
         _archivePath = archivePath;
         _flatHeadroom = flatHeadroom;
+        _clipCurves = clipCurves;
+        _clipFilters = clipFilters;
         _channels = outputChannels is 6 or 8 ? outputChannels : 2;
         _channelPeaks = new float[_channels];
         _gl = new float[_channels];
@@ -265,6 +281,28 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
     }
 
     /// <summary>Plays a clip once on top at the next beat (SparkIV's hit button).</summary>
+    private void AttachAutomation(Voice v)
+    {
+        if (_clipCurves is not null && v.Clip.Handle != 0
+            && _clipCurves.TryGetValue(v.Clip.Handle, out var rawCurves) && rawCurves.Count > 0)
+        {
+            v.Curves = rawCurves;
+            for (int i = 0; i < rawCurves.Count; i++)
+            {
+                if (rawCurves[i].IsLpfCutoff && v.DynamicLpf is null)
+                    v.DynamicLpf = new StereoBiquadFilter(0, Rate * 0.45f, 0.71f, Rate);
+                if (rawCurves[i].IsHpfCutoff && v.DynamicHpf is null)
+                    v.DynamicHpf = new StereoBiquadFilter(1, 20f, 0.71f, Rate);
+            }
+        }
+
+        if (_clipFilters is not null && v.Clip.ClipHash != 0
+            && _clipFilters.TryGetValue(v.Clip.ClipHash, out var rawFilters))
+        {
+            v.Filters = ScoreClipDsp.CreateFilters(rawFilters, Rate);
+        }
+    }
+
     public void Hit(ScoreClip clip)
     {
         var audio = ScoreClipAudioCache.Get(_archivePath, clip);
@@ -283,10 +321,12 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 at = _partStart + (_now - _partStart + step - 1) / step * step;
             }
 
-            _voices.Add(new Voice
+            var hv = new Voice
             {
                 Clip = clip, Audio = audio, Start = at, LoopStart = -1, IsHit = true,
-            });
+            };
+            AttachAutomation(hv);
+            _voices.Add(hv);
         }
     }
 
@@ -369,19 +409,37 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 }
             }
 
-            // master + soft limit, with a peak per output channel
+            // master + stereo-linked soft limit (for stereo output), with a peak per output channel
             float peak = 0;
             Array.Clear(_channelPeaks);
-            for (int i = 0; i < frames * channels; i++)
+            int totalSamples = frames * channels;
+            for (int i = 0; i < totalSamples; i++)
+                buffer[i] *= _master;
+
+            if (channels == 2)
             {
-                float v = buffer[i] * _master;
-                if (v > 0.95f) v = 0.95f + 0.05f * MathF.Tanh((v - 0.95f) / 0.05f);
-                else if (v < -0.95f) v = -0.95f - 0.05f * MathF.Tanh((-v - 0.95f) / 0.05f);
-                buffer[i] = v;
-                float a = Math.Abs(v);
-                if (a > peak) peak = a;
-                int c = i % channels;
-                if (a > _channelPeaks[c]) _channelPeaks[c] = a;
+                AudioLimiter.ApplyStereoLinkedCeiling(buffer[..totalSamples]);
+                for (int i = 0; i < totalSamples; i++)
+                {
+                    float a = MathF.Abs(buffer[i]);
+                    if (a > peak) peak = a;
+                    int c = i & 1;
+                    if (a > _channelPeaks[c]) _channelPeaks[c] = a;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < totalSamples; i++)
+                {
+                    float v = buffer[i];
+                    if (v > 0.95f) v = 0.95f + 0.05f * MathF.Tanh((v - 0.95f) / 0.05f);
+                    else if (v < -0.95f) v = -0.95f - 0.05f * MathF.Tanh((-v - 0.95f) / 0.05f);
+                    buffer[i] = v;
+                    float a = MathF.Abs(v);
+                    if (a > peak) peak = a;
+                    int c = i % channels;
+                    if (a > _channelPeaks[c]) _channelPeaks[c] = a;
+                }
             }
 
             _masterL = _channelPeaks[0];
@@ -473,7 +531,9 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                     LoopStart = loopStart,
                     FadeIn = fadeIn,
                     FadeInTotal = fadeIn > 0 ? fadeIn : FadeFrames,
+                    ElapsedFrames = pos,
                 };
+                AttachAutomation(fresh);
                 (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, loopStart);
                 if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
                 _voices.Add(fresh);
@@ -587,6 +647,7 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                 FadeIn = metaFadeIn,
                 FadeInTotal = metaFadeIn > 0 ? metaFadeIn : FadeFrames,
             };
+            AttachAutomation(fresh);
             (fresh.FadeTarget, fresh.LinearTarget) = FadeTargetOf(clip, audio, fresh.LoopStart);
             if (clip.Handle != 0) _playedHandles.Add(clip.Handle);
             _voices.Add(fresh);
@@ -783,6 +844,27 @@ public sealed class ScoreLiveMixer : ISoundDataProvider
                         r = r * keep + v.FadeTarget[j + 1] * take;
                     }
                 }
+
+                if (v.Filters is not null)
+                {
+                    for (int fi = 0; fi < v.Filters.Count; fi++)
+                        v.Filters[fi].Process(ref l, ref r);
+                }
+
+                if (v.Curves is not null)
+                {
+                    double elapsedSec = v.ElapsedFrames / (double)Rate;
+                    if ((v.DynamicLpf is not null || v.DynamicHpf is not null) && (v.ElapsedFrames & 31) == 0
+                        && ScoreClipDsp.EvaluateCutoffHz(v.Curves, elapsedSec, out var lpfHz, out var hpfHz))
+                    {
+                        if (v.DynamicLpf is not null && lpfHz is { } lp) v.DynamicLpf.SetCutoff(lp);
+                        if (v.DynamicHpf is not null && hpfHz is { } hp) v.DynamicHpf.SetCutoff(hp);
+                    }
+                    v.DynamicLpf?.Process(ref l, ref r);
+                    v.DynamicHpf?.Process(ref l, ref r);
+                    f *= ScoreClipDsp.EvaluateGainLinear(v.Curves, elapsedSec);
+                }
+                v.ElapsedFrames++;
 
                 l *= f;
                 r *= f;

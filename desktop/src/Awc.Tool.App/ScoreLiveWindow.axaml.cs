@@ -133,6 +133,8 @@ public partial class ScoreLiveWindow : Window
     private uint _lastSectionKey;
     private string _archivePath = string.Empty;
     private bool _flatHeadroom;
+    private Dictionary<uint, List<ScoreGainCurve>>? _clipCurves;
+    private Dictionary<uint, List<ScoreFilterMod>>? _clipFilters;
     private List<ScorePart> _partsForAudio = [];
     private int _outputChannels = 2;
     private bool _restarting;
@@ -169,7 +171,18 @@ public partial class ScoreLiveWindow : Window
         _flatHeadroom = flatHeadroom;
         _sequentialParts = sequentialParts;
         _partsForAudio = piece.Parts.ToList();
-        _mixer = new ScoreLiveMixer(archivePath, piece, flatHeadroom, sequentialParts: sequentialParts);
+        try
+        {
+            var cfg = new ScoreCatalogBuilder.Config(archivePath);
+            _clipCurves = ScoreCatalogBuilder.LoadAllClipCurves(cfg, archivePath);
+            _clipFilters = ScoreCatalogBuilder.LoadAllClipFilters(cfg);
+        }
+        catch
+        {
+            _clipCurves = null;
+            _clipFilters = null;
+        }
+        _mixer = new ScoreLiveMixer(archivePath, piece, flatHeadroom, sequentialParts: sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
         _host = new NativeAudioHost();
         _host.Play(_mixer, 0.0, ownsProvider: true);
         _host.Volume = 0.8f;
@@ -398,7 +411,7 @@ public partial class ScoreLiveWindow : Window
             _mixer.Dispose();
 
             var piece = new ScorePiece { Parts = _partsForAudio };
-            var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, channels, sequentialParts: _sequentialParts);
+            var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, channels, sequentialParts: _sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
             var host = new NativeAudioHost(new AudioPipelineConfig(Channels: channels));
             host.Play(mixer, 0.0, ownsProvider: true);
             host.Volume = 0.8f;
@@ -422,7 +435,7 @@ public partial class ScoreLiveWindow : Window
                 _host?.Dispose();
                 _mixer?.Dispose();
                 var piece = new ScorePiece { Parts = _partsForAudio };
-                var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, 2, sequentialParts: _sequentialParts);
+                var mixer = new ScoreLiveMixer(_archivePath, piece, _flatHeadroom, 2, sequentialParts: _sequentialParts, clipCurves: _clipCurves, clipFilters: _clipFilters);
                 var host = new NativeAudioHost();
                 host.Play(mixer, 0.0, ownsProvider: true);
                 host.Volume = 0.8f;

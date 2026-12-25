@@ -247,6 +247,8 @@ public sealed class SequentialBranchDataProvider : ISoundDataProvider
                 }
             }
 
+            AudioLimiter.ApplyStereoLinkedCeiling(outSlice);
+
             // Track currently playing segment index for UI highlight.
             for (int i = 0; i < _segments.Count; i++)
             {
