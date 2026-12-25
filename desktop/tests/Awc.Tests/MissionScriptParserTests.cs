@@ -1,3 +1,4 @@
+using Awc.Core.Games;
 using Awc.Plugin.Rage.Mission;
 using Xunit;
 

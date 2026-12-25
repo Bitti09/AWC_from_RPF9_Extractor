@@ -30,14 +30,45 @@ public static class I18n
         ("de", "Deutsch"),
     ];
 
-    public static string Tr(string key)
+    private static readonly Lock RegistrySync = new();
+
+    public static void Register(
+        string gameId,
+        IReadOnlyDictionary<string, string> enEntries,
+        IReadOnlyDictionary<string, string>? deEntries = null)
     {
-        if (_language == "de" && De.TryGetValue(key, out string? de))
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        ArgumentNullException.ThrowIfNull(enEntries);
+        lock (RegistrySync)
         {
-            return de;
+            foreach (var (k, v) in enEntries)
+            {
+                En[k] = v;
+            }
+
+            if (deEntries is not null)
+            {
+                foreach (var (k, v) in deEntries)
+                {
+                    De[k] = v;
+                }
+            }
         }
 
-        return En.TryGetValue(key, out string? en) ? en : key;
+        LanguageChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    public static string Tr(string key)
+    {
+        lock (RegistrySync)
+        {
+            if (_language == "de" && De.TryGetValue(key, out string? de))
+            {
+                return de;
+            }
+
+            return En.TryGetValue(key, out string? en) ? en : key;
+        }
     }
 
     public static string Tr(string key, params object[] args)
@@ -56,8 +87,12 @@ public static class I18n
     private static readonly Dictionary<string, string> En = new(StringComparer.Ordinal)
     {
         // Shared
-        ["app_tool_title"] = "AWC-Tool — RPF9 / AWC Audio Extractor",
-        ["app_radio_title"] = "AWC-Radio — Live Station Player",
+        ["app_tool_title"] = "Game Audio Tool",
+        ["app_radio_title"] = "Game Audio Radio",
+        ["lbl_game"] = "Game:",
+        ["game_auto"] = "Auto (all games)",
+        ["btn_open_folder"] = "Open Folder…",
+        ["chk_group_by_folder"] = "Group by folder",
         ["lang_label"] = "Language",
         ["theme_label"] = "Theme",
         ["theme_dark"] = "Dark",
@@ -188,7 +223,7 @@ public static class I18n
         ["btn_settings"] = "⚙ Settings",
         ["btn_names_menu"] = "Names & Credits",
         ["btn_clear_names"] = "Clear saved names",
-        ["tab_streams"] = "Streams & Stations",
+        ["tab_streams"] = "Audio Browser",
         ["btn_expand_all"] = "Expand all",
         ["btn_collapse_all"] = "Collapse all",
         ["lbl_now_playing"] = "Now Playing:",
@@ -228,8 +263,12 @@ public static class I18n
 
     private static readonly Dictionary<string, string> De = new(StringComparer.Ordinal)
     {
-        ["app_tool_title"] = "AWC-Tool — RPF9 / AWC Audio-Extraktor",
-        ["app_radio_title"] = "AWC-Radio — Live-Senderplayer",
+        ["app_tool_title"] = "Game Audio Tool",
+        ["app_radio_title"] = "Game Audio Radio",
+        ["lbl_game"] = "Spiel:",
+        ["game_auto"] = "Automatisch (alle Spiele)",
+        ["btn_open_folder"] = "Ordner öffnen…",
+        ["chk_group_by_folder"] = "Nach Ordner gruppieren",
         ["lang_label"] = "Sprache",
         ["theme_label"] = "Design",
         ["theme_dark"] = "Dunkel",
@@ -355,7 +394,7 @@ public static class I18n
         ["btn_settings"] = "⚙ Einstellungen",
         ["btn_names_menu"] = "Namen & Credits",
         ["btn_clear_names"] = "Gespeicherte Namen löschen",
-        ["tab_streams"] = "Streams & Sender",
+        ["tab_streams"] = "Audio-Browser",
         ["btn_expand_all"] = "Alle aufklappen",
         ["btn_collapse_all"] = "Alle zuklappen",
         ["lbl_now_playing"] = "Wiedergabe:",

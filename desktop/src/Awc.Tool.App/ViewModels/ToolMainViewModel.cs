@@ -2,6 +2,7 @@
 using Avalonia.Threading;
 using Awc.Audio;
 using Awc.Tool.App.Controls;
+using Awc.Core.Games;
 using Awc.Core;
 using Awc.Plugin.Rage.Config;
 using Awc.Plugin.Rage.Containers;
@@ -2430,7 +2431,7 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
         var ct = _workCts!.Token;
         try
         {
-            var emptyRadio = new Awc.Plugin.Rage.GameData.RadioIndexDocument();
+            var emptyRadio = new RadioIndexDocument();
             int written = await Task.Run(() => AndroidPackExporter.ExportAll(
                 archive,
                 emptyRadio,

@@ -1,5 +1,5 @@
-using Awc.Plugin.Rage.Containers;
 using Awc.Core.Games;
+using Awc.Plugin.Rage.Containers;
 
 namespace Awc.Plugin.Rage;
 
@@ -9,7 +9,7 @@ public sealed class RageArchive : IGameDataArchive
     private readonly string _path;
     private readonly List<RageContainer> _containers = [];
 
-    public string GameId => "rage";
+    public string GameId => RagePlugin.Id;
 
     public RageArchive(string path)
     {
@@ -63,10 +63,16 @@ public sealed class RageArchive : IGameDataArchive
         }
     }
 
-    public IEnumerable<IAudioEntryHandle> EnumerateAudio()
+    public IEnumerable<IAudioEntryHandle> EnumerateAudio(
+        Action<double, string>? progress = null,
+        CancellationToken cancellationToken = default)
     {
-        foreach (var container in _containers)
+        int total = _containers.Count;
+        for (int c = 0; c < total; c++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var container = _containers[c];
+            progress?.Invoke(total > 0 ? (c + 1) / (double)total : 1.0, Path.GetFileName(container.Awc?.FilePath ?? container.Bank!.FilePath));
             var streams = container.Awc?.Streams ?? container.Bank!.Streams;
             for (int i = 0; i < streams.Count; i++)
             {
@@ -83,6 +89,30 @@ public sealed class RageArchive : IGameDataArchive
         }
 
         return rage.OpenData();
+    }
+
+    public IReadOnlyList<AudioInfoRow> GetInfoRows(IAudioEntryHandle handle)
+    {
+        if (handle.Entry is not AwcStream stream)
+        {
+            return [];
+        }
+
+        var rows = new List<AudioInfoRow>
+        {
+            new("RAGE", "Stream ID", $"{stream.Id:X8}"),
+            new("RAGE", "Headroom", $"{-stream.Headroom / 100.0:0.00} dB"),
+            new("RAGE", "Peak", stream.Peak is { } pk ? $"0x{pk:X8}" : "—"),
+            new("RAGE", "Loop", stream.Loop.LoopEnd > stream.Loop.LoopBegin ? $"{stream.Loop.LoopBegin}..{stream.Loop.LoopEnd}" : "—"),
+            new("RAGE", "Play range", stream.Loop.PlayEnd > 0 ? $"{stream.Loop.PlayBegin}..{stream.Loop.PlayEnd}" : "—"),
+        };
+
+        if (stream.RawChunks.Count > 0)
+        {
+            rows.Add(new("RAGE", "Raw chunks", string.Join(", ", stream.RawChunks.Select(c => $"0x{c.Type:X2} ({c.Data.Length} B)"))));
+        }
+
+        return rows;
     }
 
     public void Dispose()
@@ -105,28 +135,89 @@ public sealed class RageArchive : IGameDataArchive
             if (container.Bank is { } bank)
             {
                 var (offset, size) = bank.Data[index];
-                return ReadSlice(Source, BaseOffset + offset, size);
+                return new BoundedReadStream(Source, BaseOffset + offset, size);
             }
 
             var awc = container.Awc!;
-            return ReadSlice(Source, awc.BaseOffset + awc.DataOffset, awc.DataSize);
+            return new BoundedReadStream(Source, awc.BaseOffset + awc.DataOffset, awc.DataSize);
+        }
+    }
+
+    /// <summary>Seekable read-only window over a file slice without buffering the whole payload in RAM.</summary>
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly FileStream _inner;
+        private readonly long _start;
+        private readonly long _length;
+        private long _position;
+
+        public BoundedReadStream(string path, long offset, long length)
+        {
+            _inner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _start = Math.Max(0, offset);
+            long available = Math.Max(0, _inner.Length - _start);
+            _length = Math.Clamp(length, 0, available);
+            _inner.Seek(_start, SeekOrigin.Begin);
         }
 
-        private static Stream ReadSlice(string path, long offset, long size)
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _length;
+
+        public override long Position
         {
-            int len = checked((int)Math.Min(size, int.MaxValue));
-            var buf = new byte[len];
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            fs.Seek(offset, SeekOrigin.Begin);
-            int read = 0;
-            while (read < len)
+            get => _position;
+            set => Seek(value, SeekOrigin.Begin);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            long remaining = _length - _position;
+            if (remaining <= 0 || count <= 0) return 0;
+            int toRead = (int)Math.Min(count, remaining);
+            int read = _inner.Read(buffer, offset, toRead);
+            _position += read;
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            long remaining = _length - _position;
+            if (remaining <= 0 || buffer.IsEmpty) return 0;
+            int toRead = (int)Math.Min(buffer.Length, remaining);
+            int read = _inner.Read(buffer[..toRead]);
+            _position += read;
+            return read;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            long target = origin switch
             {
-                int n = fs.Read(buf, read, len - read);
-                if (n == 0) break;
-                read += n;
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => _position + offset,
+                SeekOrigin.End => _length + offset,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+            };
+            target = Math.Clamp(target, 0, _length);
+            _position = target;
+            _inner.Seek(_start + _position, SeekOrigin.Begin);
+            return _position;
+        }
+
+        public override void Flush() { }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
             }
 
-            return new MemoryStream(buf, 0, read, writable: false);
+            base.Dispose(disposing);
         }
     }
 }

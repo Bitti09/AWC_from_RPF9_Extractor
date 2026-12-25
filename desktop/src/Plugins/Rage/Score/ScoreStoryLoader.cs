@@ -1,4 +1,5 @@
 using Awc.Plugin.Rage.GameData;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.Rpf;
 
 namespace Awc.Plugin.Rage.Score;

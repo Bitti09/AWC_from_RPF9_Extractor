@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Awc.Audio;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Core.Storage;
 using Awc.Radio.Engine.Radio;

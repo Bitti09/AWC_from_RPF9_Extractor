@@ -3,9 +3,10 @@ using System.Text.Json;
 namespace Awc.Core.Storage;
 
 /// <summary>
-/// Non-destructive first-run migrator that reads legacy Python settings, names, caches, and logos
-/// from &lt;AppData&gt;/AWC-Tool (read-only) and converts them into the versioned .NET schema
-/// under &lt;AppData&gt;/AWC-Tool-next.
+/// Non-destructive first-run migrator. Copies data from the previous .NET folder
+/// (&lt;AppData&gt;/AWC-Tool-next) when present, otherwise converts legacy Python settings, names,
+/// caches, and logos from &lt;AppData&gt;/AWC-Tool into &lt;AppData&gt;/GameAudioSuite.
+/// Never deletes source folders.
 /// </summary>
 public static class LegacyDataMigrator
 {
@@ -19,6 +20,28 @@ public static class LegacyDataMigrator
             return null;
         }
 
+        // 1. Prefer copying existing .NET data from AWC-Tool-next -> GameAudioSuite.
+        bool hasPreviousNext = !string.IsNullOrWhiteSpace(paths.PreviousNextRoot)
+                               && Directory.Exists(paths.PreviousNextRoot)
+                               && !string.Equals(
+                                   Path.GetFullPath(paths.PreviousNextRoot).TrimEnd(Path.DirectorySeparatorChar),
+                                   Path.GetFullPath(paths.NextRoot).TrimEnd(Path.DirectorySeparatorChar),
+                                   StringComparison.OrdinalIgnoreCase);
+
+        if (hasPreviousNext)
+        {
+            var migratedFromNext = new List<string>();
+            CopyDirectoryRecursive(paths.PreviousNextRoot, paths.NextRoot, skipFiles: ["migration.json"], migratedFromNext);
+            var recordFromNext = new MigrationRecordDto
+            {
+                SourceDirectory = paths.PreviousNextRoot,
+                MigratedItems = migratedFromNext,
+            };
+            NextJson.Save(paths.MigrationMarkerFile, recordFromNext);
+            return recordFromNext;
+        }
+
+        // 2. Fallback: migrate legacy Python AWC-Tool data.
         if (!Directory.Exists(paths.LegacyRoot))
         {
             var emptyRecord = new MigrationRecordDto
@@ -337,6 +360,47 @@ public static class LegacyDataMigrator
         if (count > 0)
         {
             migrated.Add($"icons/*.png ({count} logos)");
+        }
+    }
+
+    private static void CopyDirectoryRecursive(
+        string sourceDir,
+        string destDir,
+        IReadOnlyCollection<string> skipFiles,
+        List<string> migrated)
+    {
+        int fileCount = 0;
+        foreach (string srcFile in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(sourceDir, srcFile);
+            string fileName = Path.GetFileName(srcFile);
+            if (skipFiles.Any(s => string.Equals(s, fileName, StringComparison.OrdinalIgnoreCase))
+                && string.Equals(Path.GetDirectoryName(relative), string.Empty, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string dstFile = Path.Combine(destDir, relative);
+            try
+            {
+                if (File.Exists(dstFile))
+                {
+                    continue;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
+                File.Copy(srcFile, dstFile, overwrite: false);
+                fileCount++;
+            }
+            catch
+            {
+                // Ignore locked or unreadable files
+            }
+        }
+
+        if (fileCount > 0)
+        {
+            migrated.Add($"previous AppData ({fileCount} files)");
         }
     }
 }

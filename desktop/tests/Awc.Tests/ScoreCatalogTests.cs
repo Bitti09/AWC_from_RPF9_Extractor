@@ -1,4 +1,5 @@
 using Awc.Audio;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Hashing;
 using Awc.Core.Json;

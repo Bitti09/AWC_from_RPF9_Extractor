@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Awc.Audio;
 using Awc.Plugin.Rage.Containers;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Core.Json;
 using Awc.Plugin.Rage.Mission;

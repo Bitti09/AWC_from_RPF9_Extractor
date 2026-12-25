@@ -39,9 +39,9 @@ public readonly record struct AudioRegion(uint StartSample, uint EndSample);
 
 /// <summary>
 /// The game-neutral facts the shared metadata layer (tags, ReplayGain, WAV <c>smpl</c> chunks)
-/// reads from one audio entry. Numbers keep the container's own units: samples at the entry's
-/// rate, headroom in signed centibels (gain = -headroom/100 dB), peak as the raw u32 bit pattern
-/// read as an IEEE float amplitude.
+/// and base UI read from one audio entry. Numbers keep the container's own units: samples at the
+/// entry's rate, headroom in signed centibels (gain = -headroom/100 dB), peak as the raw u32 bit
+/// pattern read as an IEEE float amplitude.
 /// </summary>
 public interface IAudioEntry
 {
@@ -80,6 +80,21 @@ public interface IAudioEntry
 
     /// <summary>Loop and play region, all zeroes when the entry has no loop.</summary>
     AudioLoopInfo Loop { get; }
+
+    /// <summary>Neutral grouping path (RAGE station/container, Warframe TOC folder).</summary>
+    string GroupPath => string.Empty;
+
+    /// <summary>Optional display title (null when unknown).</summary>
+    string? Title => null;
+
+    /// <summary>Optional display artist (null when unknown).</summary>
+    string? Artist => null;
+
+    /// <summary>Optional album/collection name (null when unknown).</summary>
+    string? Album => null;
+
+    /// <summary>Optional layout metadata required for wrapping PCM/MS-ADPCM/xWMA payloads.</summary>
+    AudioStreamFormat StreamFormat => default;
 }
 
 /// <summary>
@@ -107,22 +122,27 @@ public interface IAudioEntryHandle
 
 /// <summary>
 /// The multi-game facade: enumerate the audio of one opened game data source and open its raw
-/// audio data, so UI and export code never sees game container types. The RAGE implementation is
-/// <c>Awc.Plugin.Rage.RageArchive</c>; a Warframe adapter over lotus cache pairs implements the
-/// same surface later. Station, score, RPF9 cipher and pack export code stays RAGE-only and never
-/// goes through this facade.
+/// audio data, so UI and export code never sees game container types.
 /// </summary>
 public interface IGameDataArchive : IDisposable
 {
-    /// <summary>Game key: "rage" | "warframe".</summary>
+    /// <summary>Game key: "rage" | "warframe" | …</summary>
     string GameId { get; }
 
     /// <summary>Every audio entry of the source; containers are probed, unusable ones are skipped.</summary>
-    IEnumerable<IAudioEntryHandle> EnumerateAudio();
+    IEnumerable<IAudioEntryHandle> EnumerateAudio(
+        Action<double, string>? progress = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Raw audio data of one entry as a seekable read stream (PCM samples, or the codec's framed
-    /// payload as stored). The caller disposes the stream.
+    /// payload as stored). Callers dispose the stream. Prefer sliced/bounded streams for large files.
     /// </summary>
     Stream OpenAudio(IAudioEntryHandle handle);
+
+    /// <summary>Optional game-specific rows rendered in the neutral info drawer.</summary>
+    IReadOnlyList<AudioInfoRow> GetInfoRows(IAudioEntryHandle handle) => [];
+
+    /// <summary>Optional markers rendered on the waveform timeline.</summary>
+    IReadOnlyList<AudioMarker> GetMarkers(IAudioEntryHandle handle) => [];
 }

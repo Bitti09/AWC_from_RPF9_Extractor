@@ -4,6 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Awc.Audio;
 using Awc.Plugin.Rage.Containers;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Core.Localization;
 using Awc.Core.Storage;

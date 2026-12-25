@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Awc.Core;
 using Awc.Plugin.Rage.Containers;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Hashing;
 using Awc.Plugin.Rage;

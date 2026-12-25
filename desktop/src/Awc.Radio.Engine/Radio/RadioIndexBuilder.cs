@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Awc.Plugin.Rage.Config;
 using Awc.Plugin.Rage.Containers;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Metadata;
 using Awc.Core.Storage;

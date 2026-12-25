@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using Awc.Core;
 using Awc.Plugin.Rage.Config;
+using Awc.Core.Games;
 using Awc.Plugin.Rage.GameData;
 using Awc.Plugin.Rage.Hashing;
 using Awc.Core.Localization;

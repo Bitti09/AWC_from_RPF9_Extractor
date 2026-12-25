@@ -4,12 +4,21 @@ using System.Text.Json.Serialization;
 namespace Awc.Core.Storage;
 
 /// <summary>
-/// Cross-platform paths for the new .NET suite (&lt;AppData&gt;/AWC-Tool-next) and the legacy Python folder (&lt;AppData&gt;/AWC-Tool).
+/// Cross-platform paths for the suite (&lt;AppData&gt;/GameAudioSuite), the previous .NET folder
+/// (&lt;AppData&gt;/AWC-Tool-next), and the legacy Python folder (&lt;AppData&gt;/AWC-Tool).
 /// </summary>
 public sealed class AppPaths
 {
+    public const string DefaultFolderName = "GameAudioSuite";
+    public const string PreviousNextFolderName = "AWC-Tool-next";
+    public const string LegacyFolderName = "AWC-Tool";
+
     public string NextRoot { get; }
+    public string PreviousNextRoot { get; }
     public string LegacyRoot { get; }
+
+    public string PluginsDir => Path.Combine(NextRoot, "plugins");
+    public string ForPlugin(string gameId) => Path.Combine(PluginsDir, SanitizePluginKey(gameId));
 
     public string ToolSettingsFile => Path.Combine(NextRoot, "tool-settings.json");
     public string RadioSettingsFile => Path.Combine(NextRoot, "radio-settings.json");
@@ -35,10 +44,11 @@ public sealed class AppPaths
 
     public static AppPaths Default { get; } = CreateDefault();
 
-    public AppPaths(string nextRoot, string legacyRoot)
+    public AppPaths(string nextRoot, string legacyRoot, string? previousNextRoot = null)
     {
         NextRoot = nextRoot;
         LegacyRoot = legacyRoot;
+        PreviousNextRoot = previousNextRoot ?? string.Empty;
     }
 
     public static AppPaths CreateDefault()
@@ -50,19 +60,31 @@ public sealed class AppPaths
         }
 
         return new AppPaths(
-            Path.Combine(appData, "AWC-Tool-next"),
-            Path.Combine(appData, "AWC-Tool"));
+            Path.Combine(appData, DefaultFolderName),
+            Path.Combine(appData, LegacyFolderName),
+            Path.Combine(appData, PreviousNextFolderName));
     }
 
     public void EnsureDirectories()
     {
         Directory.CreateDirectory(NextRoot);
+        Directory.CreateDirectory(PluginsDir);
         Directory.CreateDirectory(NamesDir);
         Directory.CreateDirectory(CacheDir);
         Directory.CreateDirectory(ScansCacheDir);
         Directory.CreateDirectory(RpfCacheDir);
         Directory.CreateDirectory(IconsDir);
         Directory.CreateDirectory(LogsDir);
+    }
+
+    private static string SanitizePluginKey(string gameId)
+    {
+        if (string.IsNullOrWhiteSpace(gameId)) return "default";
+        var chars = gameId.Trim().ToLowerInvariant()
+            .Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_')
+            .ToArray();
+        string cleaned = new string(chars).Trim('_');
+        return string.IsNullOrEmpty(cleaned) ? "default" : cleaned;
     }
 }
 
@@ -109,6 +131,7 @@ public static class NextJson
 public sealed class ToolSettingsDto
 {
     public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public string LastGameId { get; set; } = string.Empty;
     public string Language { get; set; } = "en";
     public string Theme { get; set; } = "Dark";
     public bool UseScanCache { get; set; } = true;
@@ -171,6 +194,7 @@ public sealed class ToolSettingsDto
 public sealed class RadioSettingsDto
 {
     public int SchemaVersion { get; set; } = NextJson.CurrentSchemaVersion;
+    public string LastGameId { get; set; } = string.Empty;
     public string Language { get; set; } = "en";
     public string Theme { get; set; } = "Dark";
     public string RpfPath { get; set; } = string.Empty;
