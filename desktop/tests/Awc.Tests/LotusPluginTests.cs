@@ -99,6 +99,15 @@ public sealed class LotusPluginTests
             tocResurrect.Read(includeDeleted: true);
             Assert.Equal(2, tocResurrect.Files.Count);
             Assert.NotNull(tocResurrect.GetFileNode("/Lotus/Old.deleted.wav"));
+
+            var stats = tocDefault.GetStatistics();
+            Assert.Equal(2, stats.DirectoryCount); // root + Lotus
+            Assert.Equal(1, stats.FileCount);
+            Assert.Equal(10, stats.TotalDecompressedSize);
+            Assert.Equal(1, stats.UncompressedCount);
+            Assert.Equal(1, stats.SizeDistribution.Under1Kb);
+            Assert.Equal("Sound.wav", tocDefault.GetLargestFile()?.Name);
+            Assert.Equal(3, tocDefault.TotalEntries());
         }
         finally
         {

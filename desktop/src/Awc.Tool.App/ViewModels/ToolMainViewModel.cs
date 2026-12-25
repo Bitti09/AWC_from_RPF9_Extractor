@@ -920,6 +920,17 @@ public sealed partial class ToolMainViewModel : ObservableObject, IDisposable
             string nativeExt = entry.Codec == AudioCodec.Xwma ? ".xwma" : ".wav";
             string wrappedPath = Path.Combine(folder, stem + nativeExt);
             AwcPcmExporter.WriteWrappedContainer(wrappedPath, entry.Codec, entry, raw);
+            bool needsTranscode = _ffmpegPath is not null
+                                  && (fmt is ExportFormat.Flac or ExportFormat.Mp3
+                                      || (fmt == ExportFormat.Wav && entry.Codec == AudioCodec.Xwma));
+            if (needsTranscode)
+            {
+                string dstExt = fmt switch { ExportFormat.Wav => ".wav", ExportFormat.Flac => ".flac", ExportFormat.Mp3 => ".mp3", _ => nativeExt };
+                string finalPath = Path.Combine(folder, stem + dstExt);
+                FfmpegLocator.ConvertWithFfmpegAsync(_ffmpegPath!, wrappedPath, finalPath, fmt, tags, cancellationToken: ct).GetAwaiter().GetResult();
+                TryDelete(wrappedPath);
+                return finalPath;
+            }
             return wrappedPath;
         }
 
