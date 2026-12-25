@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Awc.Core.Games;
+using Awc.Plugin.Lotus;
 using Awc.Plugin.Rage;
 using Awc.UI.Common.Services;
 
@@ -18,6 +19,7 @@ public partial class App : Application
     {
         CrashLogger.Initialize("GameAudioTool");
         GameRegistry.Register(new RagePlugin());
+        GameRegistry.Register(new LotusPlugin());
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var win = new MainWindow();

@@ -13,5 +13,6 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <ProjectReference Include="..\..\src\Plugins\Rage\Awc.Plugin.Rage.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\Lotus\Awc.Plugin.Lotus.csproj" />
   </ItemGroup>
 </Project>

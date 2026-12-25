@@ -14,5 +14,6 @@
     <ProjectReference Include="..\Awc.UI.Common\Awc.UI.Common.csproj" />
     <PackageReference Include="Avalonia.Desktop" />
     <ProjectReference Include="..\Plugins\Rage\Awc.Plugin.Rage.csproj" />
+    <ProjectReference Include="..\Plugins\Lotus\Awc.Plugin.Lotus.csproj" />
   </ItemGroup>
 </Project>

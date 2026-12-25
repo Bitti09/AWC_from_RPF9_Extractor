@@ -24,6 +24,7 @@ This project is a cross-platform C# / .NET 11 + Avalonia UI + SoundFlow desktop 
   and links OpenVI-CE wherever those names appear. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Leonida Project (ItsNotRexed)** — Audio config layout notes and `ttdb_ui.ttpf` UI texture pool documentation.
 - **SixFM (jaylikesbunda)** — Inspiration and insight into the game's radio programme and transition rule tables.
+- **LotusLib / lotus-lib** — [Puxtril/LotusLib](https://github.com/Puxtril/LotusLib) (C++ original) and [ymelois/lotus-lib](https://github.com/ymelois/lotus-lib) / [Bitti09/lotus-lib](https://github.com/Bitti09/lotus-lib) (Rust port, MIT). The `Awc.Plugin.Lotus` plugin is a C# port of the TOC, cache pair, package trio, compression framing, and raw audio header readers. No game data or Oodle binary is bundled.
 
 ## Open-Source Libraries & Technologies (.NET Cross-Platform Suite)
 
@@ -34,9 +35,11 @@ This project is a cross-platform C# / .NET 11 + Avalonia UI + SoundFlow desktop 
 | **[SoundFlow](https://github.com/LSXPrime/SoundFlow)** (`1.4.2`) & **miniaudio** | MIT | Native in-process audio engine (WASAPI, CoreAudio, PipeWire/PulseAudio/ALSA) |
 | **[Concentus](https://github.com/lostromb/concentus)** (`2.2.3`) | BSD-3 | Pure managed in-process Opus decoder |
 | **[BCnEncoder.Net](https://github.com/Nominom/BCnEncoder.NET)** (`2.3.0`) | MIT | BC1/BC7 station logo texture decoding |
+| **[K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4)** (`1.3.10`) | MIT | LZ4 block decompression for Lotus cache pairs |
 | **[CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet)** (`8.4.2`) | MIT | MVVM source generators |
 | **[xUnit.net](https://xunit.net/)** (`2.9.3`) | Apache-2.0 | Unit testing framework |
 | **[FFmpeg](https://ffmpeg.org/)** *(optional external)* | LGPL / GPL | Optional FLAC/MP3 conversion & cover-art muxing |
+| **Oodle (`liboo2core` / `oo2core_*_win64.dll`)** *(optional user-provided)* | Proprietary | Optional runtime decompression for post-ensmallening Lotus blocks; never bundled |
 
 ## License & Legal Notice
 
