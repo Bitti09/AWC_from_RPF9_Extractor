@@ -42,7 +42,7 @@ public static class AndroidPackExporter
     /// 3: the extraction carries the AWC headroom in the OpusHead output gain (as Python's 2 already did).
     /// </summary>
     private const int RadioAudio = 3;
-    private const int ScoreMix = 8;
+    private const int ScoreMix = 9;
     private const double ScoreMin = 0.0;
     private const string NewsName = "News";
     private const string AlbumName = "Grand Theft Auto VI: The Album";
@@ -149,25 +149,37 @@ public static class AndroidPackExporter
         int done = 0;
         int written = 0;
 
-        foreach (var job in write)
+        // Parse score automation (T112/T17 curves & T114 filters) once across all score packs.
+        var sharedAutomation = write.Any(j => j.Kind == PackKind.Score)
+            ? LoadScoreAutomation(rpfPath)
+            : (Curves: null, Filters: null);
+
+        int maxWorkers = write.Count <= 1 ? 1 : Math.Clamp(Environment.ProcessorCount - 1, 2, 6);
+        var options = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = maxWorkers,
+            CancellationToken = cancellationToken,
+        };
+
+        Parallel.ForEach(write, options, job =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             int count = 0;
             int n = JobUnitCount(job);
             void Step()
             {
-                count++;
-                done++;
-                onProgress?.Invoke(0.99 * (done - 1) / Math.Max(1, total),
+                int c = Interlocked.Increment(ref count);
+                int d = Interlocked.Increment(ref done);
+                onProgress?.Invoke(0.99 * (d - 1) / Math.Max(1, total),
                     job.Kind == PackKind.Score
-                        ? $"{job.Name}: mixing … {count}/{n}"
-                        : $"{job.Name}: reading … {count}/{n}");
+                        ? $"{job.Name}: mixing … {c}/{n}"
+                        : $"{job.Name}: reading … {c}/{n}");
             }
 
-            onProgress?.Invoke(0.99 * done / Math.Max(1, total), $"Packing {Path.GetFileName(job.PackPath)}…");
-            WritePack(job, rpfPath, ffmpeg, Step, cancellationToken);
-            written++;
-        }
+            onProgress?.Invoke(0.99 * Volatile.Read(ref done) / Math.Max(1, total), $"Packing {Path.GetFileName(job.PackPath)}…");
+            WritePack(job, rpfPath, ffmpeg, sharedAutomation.Curves, sharedAutomation.Filters, Step, cancellationToken);
+            Interlocked.Increment(ref written);
+        });
 
         onProgress?.Invoke(1.0, $"Exported {written} Android pack(s).");
         return written;
@@ -719,9 +731,18 @@ public static class AndroidPackExporter
     }
 
     // ------------------------------------------------------------------------------- writing a pack
-    private static void WritePack(PackJob job, string rpfPath, string? ffmpeg, Action step, CancellationToken ct)
+    private static void WritePack(
+        PackJob job,
+        string rpfPath,
+        string? ffmpeg,
+        Dictionary<uint, List<ScoreGainCurve>>? clipCurves,
+        Dictionary<uint, List<ScoreFilterMod>>? clipFilters,
+        Action step,
+        CancellationToken ct)
     {
-        string work = Path.Combine(Path.GetDirectoryName(job.PackPath)!, ".awc_pack_work");
+        string work = Path.Combine(
+            Path.GetDirectoryName(job.PackPath)!,
+            ".awc_pack_work_" + Path.GetFileNameWithoutExtension(job.PackPath));
         string partPath = job.PackPath + ".part";
         try
         {
@@ -734,7 +755,7 @@ public static class AndroidPackExporter
                 byte[] logo = job.Kind is PackKind.Station or PackKind.Podcast or PackKind.Playlist ? ReadLogo(job.Name) : [];
                 if (job.Kind == PackKind.Score)
                 {
-                    var (lengths, mixes) = WriteScorePack(writer, job.Pieces!, rpfPath, work, step, ct);
+                    var (lengths, mixes) = WriteScorePack(writer, job.Pieces!, rpfPath, work, clipCurves, clipFilters, step, ct);
                     entry = ScoreEntry(job.Name, job.Pieces!, hasLogo: false);
                     var outPieces = new List<object?>();
                     var pieces = (List<object?>)entry["pieces"]!;
@@ -1085,7 +1106,14 @@ public static class AndroidPackExporter
     /// on-device mixing in <c>ScoreMixPlayer</c>. FFmpeg is only needed for multi-layer copies.
     /// </summary>
     private static (Dictionary<string, double> Lengths, Dictionary<string, List<object?>> Mixes) WriteScorePack(
-        AwcPackWriter writer, List<ScorePiece> pieces, string rpfPath, string work, Action step, CancellationToken ct)
+        AwcPackWriter writer,
+        List<ScorePiece> pieces,
+        string rpfPath,
+        string work,
+        Dictionary<uint, List<ScoreGainCurve>>? clipCurves,
+        Dictionary<uint, List<ScoreFilterMod>>? clipFilters,
+        Action step,
+        CancellationToken ct)
     {
         var lengths = new Dictionary<string, double>();
         var mixes = new Dictionary<string, List<object?>>();
@@ -1140,17 +1168,8 @@ public static class AndroidPackExporter
                     double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0) * Math.Max(0.0001, c.StemGain), 5);
                     long fadeInF = (long)Math.Round(c.FadeInMs * (double)Rate / 1000.0);
                     string stemName = c.StemName ?? string.Empty;
-                    clips.Add(new List<object?>
-                    {
-                        "s/" + pos.ToString("x"),
-                        startF,
-                        durF,
-                        isLoop,
-                        gain,
-                        fadeInF,
-                        stemFrames,
-                        stemName,
-                    });
+                    clips.Add(BuildScoreClipEntry(pos, startF, durF, isLoop, gain, fadeInF, stemFrames, stemName,
+                        c.ClipHash, clipCurves, clipFilters, xfadeInFrames: 0, xfadeOutFrames: 0));
                     long endF = startF + (isLoop == 1 ? durF : Math.Min(durF, stemFrames));
                     if (endF > maxEnd) maxEnd = endF;
                 }
@@ -1217,23 +1236,65 @@ public static class AndroidPackExporter
         }
 
         var recipes = new List<(string Key, string Label, double Sec, List<object?> Clips)>();
+        var (clipCurves, clipFilters) = LoadScoreAutomation(rpfPath);
         var uniqueStems = new Dictionary<long, (long Size, long Frames)>();
         int index = 0;
         foreach (var (label, tokens) in branches)
         {
             ct.ThrowIfCancellationRequested();
-            var clips = new List<object?>();
-            double offset = 0.0;
+            // Resolve sequence first so Auto crossfade overlaps (1-bar beat-synced within ±2 BPM, else 1.5 s)
+            // can be computed between consecutive non-silence pieces.
+            var resolved = new List<ScorePiece?>();
             foreach (string token in tokens)
             {
                 if (token == MissionMixEngine.SilenceToken)
                 {
-                    offset += 2.0; // BPM transition pause, matching the branch builder
+                    resolved.Add(null);
                     continue;
                 }
 
                 if (!byId.TryGetValue(token, out var piece) && !byName.TryGetValue(token, out piece)) continue;
                 if (piece.IsDirectCopy || piece.Parts.Count == 0) continue;
+                resolved.Add(piece);
+            }
+
+            var overlapAfter = new double[resolved.Count];
+            for (int i = 0; i + 1 < resolved.Count; i++)
+            {
+                var prev = resolved[i];
+                var next = resolved[i + 1];
+                if (prev is null || next is null) continue;
+                double secs = 1.5;
+                if (prev.Bpm >= 20.0 && next.Bpm >= 20.0 && Math.Abs(prev.Bpm - next.Bpm) <= 2.0)
+                {
+                    double avgBpm = 0.5 * (prev.Bpm + next.Bpm);
+                    int bpb = prev.Parts[0].BeatsPerBar is >= 1 and <= 16 ? prev.Parts[0].BeatsPerBar : 4;
+                    secs = Math.Clamp(bpb * (60.0 / avgBpm), 0.5, 4.0);
+                }
+
+                double maxAllowed = Math.Min(prev.DurationSeconds, next.DurationSeconds) * 0.45;
+                overlapAfter[i] = Math.Max(0.0, Math.Min(secs, maxAllowed));
+            }
+
+            var clips = new List<object?>();
+            double offset = 0.0;
+            double maxEndSec = 0.0;
+            for (int i = 0; i < resolved.Count; i++)
+            {
+                var piece = resolved[i];
+                if (piece is null)
+                {
+                    offset += 2.0; // explicit silence pause
+                    continue;
+                }
+
+                long xfadeInFrames = i > 0 && overlapAfter[i - 1] > 0.0
+                    ? (long)Math.Round(overlapAfter[i - 1] * Rate)
+                    : 0;
+                long xfadeOutFrames = overlapAfter[i] > 0.0
+                    ? (long)Math.Round(overlapAfter[i] * Rate)
+                    : 0;
+
                 var (placed, _) = ScoreEngine.BuildTimeline(piece.Parts);
                 foreach (var pl in placed.OrderBy(p => p.BeginSeconds))
                 {
@@ -1251,25 +1312,18 @@ public static class AndroidPackExporter
                     // The clip's own AWC headroom (centibels) and the stem's mix level from the music chunk.
                     double gain = Math.Round(Math.Pow(10.0, -hr / 2000.0) * Math.Max(0.0001, c.StemGain), 5);
                     long fadeInF = (long)Math.Round(c.FadeInMs * (double)Rate / 1000.0);
-                    clips.Add(new List<object?>
-                    {
-                        "s/" + pos.ToString("x"),
-                        startF,
-                        durF,
-                        c.IsLoop ? 1 : 0,
-                        gain,
-                        fadeInF,
-                        stemFrames,
-                        c.StemName ?? string.Empty,
-                    });
+                    clips.Add(BuildScoreClipEntry(pos, startF, durF, c.IsLoop ? 1 : 0, gain, fadeInF, stemFrames,
+                        c.StemName ?? string.Empty, c.ClipHash, clipCurves, clipFilters, xfadeInFrames, xfadeOutFrames));
                 }
 
-                offset += piece.DurationSeconds;
+                double pieceEnd = offset + piece.DurationSeconds;
+                if (pieceEnd > maxEndSec) maxEndSec = pieceEnd;
+                offset = pieceEnd - overlapAfter[i];
             }
 
-            if (clips.Count == 0 || offset <= 0) continue;
+            if (clips.Count == 0 || maxEndSec <= 0) continue;
             recipes.Add(("b_" + index, string.IsNullOrWhiteSpace(label) ? $"Branch {index + 1}" : label,
-                Math.Round(offset, 2), clips));
+                Math.Round(maxEndSec, 2), clips));
             index++;
         }
 
@@ -1404,5 +1458,98 @@ public static class AndroidPackExporter
                 try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
             }
         }
+    }
+
+    private static (Dictionary<uint, List<ScoreGainCurve>>? Curves, Dictionary<uint, List<ScoreFilterMod>>? Filters)
+        LoadScoreAutomation(string rpfPath)
+    {
+        try
+        {
+            var cfg = new ScoreCatalogBuilder.Config(rpfPath);
+            var curves = ScoreCatalogBuilder.LoadAllClipCurves(cfg, rpfPath);
+            var filters = ScoreCatalogBuilder.LoadAllClipFilters(cfg);
+            return (curves, filters);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    private static List<object?> BuildScoreClipEntry(
+        long pos,
+        long startF,
+        long durF,
+        int isLoop,
+        double gain,
+        long fadeInF,
+        long stemFrames,
+        string stemName,
+        uint clipHash,
+        Dictionary<uint, List<ScoreGainCurve>>? clipCurves,
+        Dictionary<uint, List<ScoreFilterMod>>? clipFilters,
+        long xfadeInFrames,
+        long xfadeOutFrames)
+    {
+        var entry = new List<object?>
+        {
+            "s/" + pos.ToString("x"),
+            startF,
+            durF,
+            isLoop,
+            gain,
+            fadeInF,
+            stemFrames,
+            stemName,
+        };
+
+        List<object?>? serializedCurves = null;
+        if (clipHash != 0 && clipCurves is not null && clipCurves.TryGetValue(clipHash, out var cList) && cList.Count > 0)
+        {
+            foreach (var cv in cList)
+            {
+                if (!cv.IsVolumeDb && !cv.IsLpfCutoff && !cv.IsHpfCutoff) continue;
+                serializedCurves ??= [];
+                var pts = cv.Curve.Points.Select(p => (object?)new List<double> { Math.Round(p.T, 5), Math.Round(p.V, 5) }).ToList();
+                var mids = cv.Curve.MidPoints.Select(p => (object?)new List<double> { Math.Round(p.T, 5), Math.Round(p.V, 5) }).ToList();
+                serializedCurves.Add(new Dictionary<string, object?>
+                {
+                    ["m"] = cv.Mode,
+                    ["p"] = cv.ParamKind,
+                    ["f"] = cv.Flags,
+                    ["o"] = Math.Round(cv.OffsetSeconds, 5),
+                    ["l"] = Math.Round(cv.LoopStartSeconds, 5),
+                    ["t0"] = Math.Round(cv.Curve.StartSeconds, 5),
+                    ["t1"] = Math.Round(cv.Curve.EndSeconds, 5),
+                    ["pts"] = pts,
+                    ["mid"] = mids,
+                });
+            }
+        }
+
+        List<object?>? serializedFilters = null;
+        if (clipHash != 0 && clipFilters is not null && clipFilters.TryGetValue(clipHash, out var fList) && fList.Count > 0)
+        {
+            foreach (var fm in fList)
+            {
+                if (fm.Mode is not (0 or 1)) continue;
+                serializedFilters ??= [];
+                serializedFilters.Add(new List<object?> { fm.Mode, Math.Round(fm.CutoffHz, 2), Math.Round(fm.ResonanceQ, 4) });
+            }
+        }
+
+        bool hasExtras = clipHash != 0 || serializedCurves is not null || serializedFilters is not null
+            || xfadeInFrames > 0 || xfadeOutFrames > 0;
+        if (hasExtras)
+        {
+            entry.Add(clipHash); // index 8
+            entry.Add(serializedCurves); // index 9
+            entry.Add(serializedFilters); // index 10
+            entry.Add(xfadeInFrames > 0 || xfadeOutFrames > 0
+                ? new List<long> { xfadeInFrames, xfadeOutFrames }
+                : null); // index 11
+        }
+
+        return entry;
     }
 }
